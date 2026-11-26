@@ -146,7 +146,8 @@ Audit workflows opt in through `verification.execution`. The coordinator in
 identity before dispatch, enforces `maximumRuns` across candidates and resumes, and
 publishes redacted results for the verification ladder and model. Completed results
 are reused; interrupted reservations consume budget and are not retried. Audit snapshots
-include source files only, without repository manifests or installed dependencies.
+include source files only (and configuration or documentation when `scope.alsoRead` names them), never lock
+files or installed dependencies.
 Check dependencies must already exist in the pinned image. An exit code is a process
 result, not proof of a finding.
 

@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../src/app/App.js";
-import { getIn, lines, placeholders, roleSlots, setIn, withGraph, withPreset, withScopeKind } from "../../src/pages/new-run/draft.js";
+import { getIn, lines, placeholders, roleSlots, setIn, withAlsoRead, withGraph, withPreset, withScopeKind } from "../../src/pages/new-run/draft.js";
 import { SCRIPTED_AUDIT, TEMPLATES } from "../../src/pages/new-run/templates.js";
 import { offeredCatalog, withStrongestOffered } from "../../src/pages/new-run/model-catalog.js";
 import { address, json, stubBrowser, stubControlPlane, visit } from "../support.js";
@@ -55,6 +55,10 @@ describe("configuration drafts", () => {
     expect(getIn(withPreset(graph, "diff-fast"), ["workflow"])).toEqual({ preset: "diff-fast" });
     const scoped = setIn(setIn(SCRIPTED_AUDIT, ["scope", "modules"], ["src"]), ["scope", "exclude"], ["vendor"]);
     expect(getIn(withScopeKind(scoped, "diff"), ["scope"])).toEqual({ kind: "diff", diffMode: "range", head: "HEAD", exclude: ["vendor"] });
+    // The other kinds of file read hold whatever the scope's kind, in one order whatever order they were ticked in.
+    const also = withAlsoRead(withAlsoRead(scoped, "documentation", true), "configuration", true);
+    expect(getIn(withScopeKind(also, "module"), ["scope"])).toEqual({ kind: "module", exclude: ["vendor"], alsoRead: ["configuration", "documentation"] });
+    expect(getIn(withAlsoRead(withAlsoRead(also, "configuration", false), "documentation", false), ["scope", "alsoRead"])).toBeUndefined();
   });
 
   it("names each mode's model roles where the runtime reads them", () => {
@@ -176,6 +180,25 @@ describe("the new-run page", () => {
     expect(leftOutPaths()).toBe("");
     await new Promise((resolve) => { setTimeout(resolve, 900); });
     expect(calls.filter((call) => call === "POST /preflight")).toHaveLength(1);
+  });
+
+  it("reads configuration and documentation once each is ticked, and counts files rather than source files", async () => {
+    stubBrowser();
+    const bodies: Body[] = [];
+    stubControlPlane({ ...BASE_ROUTES, "POST /preflight": ({ body }: { body: Body }) => { bodies.push(body); return READY; } });
+    visit("?page=new-run");
+    render(<App />);
+    await screen.findByRole("radio", { name: "Deep" });
+    project("/work/fixture");
+    await screen.findByRole("table", { name: "folders" }, AFTER_CHECK);
+    expect(checked("also read configuration")).toBe(false);
+    expect(getIn(bodies.at(-1)?.config ?? {}, ["scope", "alsoRead"])).toBeUndefined();
+    expect(screen.getByText("3 source files · 900 lines")).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox", { name: "also read documentation" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "also read configuration" }));
+    await waitFor(() => { expect(getIn(bodies.at(-1)?.config ?? {}, ["scope", "alsoRead"])).toEqual(["configuration", "documentation"]); }, AFTER_CHECK);
+    expect(await screen.findByText("3 files · 900 lines", {}, AFTER_CHECK)).toBeTruthy();
+    expect(screen.getByText(/whole project with its configuration and documentation/u)).toBeTruthy();
   });
 
   it("leaves the files that look generated out, each with its reason, and reads one anyway when it is unticked", async () => {

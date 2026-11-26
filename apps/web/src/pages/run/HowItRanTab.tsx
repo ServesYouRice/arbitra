@@ -39,7 +39,7 @@ export function HowItRanTab({ runId, mode, run, overview, progress, events, arti
   const profiles = overview.configuration === null ? [] : modelProfiles(overview.configuration);
   // An incremental audit names its base in its settings (`workflow.incremental`).
   const base = record(record(record(overview.configuration)["workflow"])["incremental"])["baseRunId"];
-  const scope = Object.entries(overview.scope).filter(([key]) => key !== "kind").map(([key, value]) => `${key} ${Array.isArray(value) ? value.join(", ") : String(value)}`).join(" · ");
+  const scope = Object.entries(overview.scope).filter(([key]) => key !== "kind").map(([key, value]) => key === "alsoRead" && Array.isArray(value) ? `with its ${value.join(" and ")}` : `${key} ${Array.isArray(value) ? value.join(", ") : String(value)}`).join(" · ");
   return <div className="summary how-it-ran">
     <RanFacts runId={runId} mode={mode} overview={overview} progress={progress.value} confirmed={metrics.metrics?.confirmedYield ?? null} critique={critique} criticResult={criticResult} workflow={workflow} full />
     {stages === null || workflow === null ? null : <section aria-labelledby="how-stages-title" className="summary-section">

@@ -2,7 +2,7 @@ import type { SourceFinding } from "@arbitra/schemas/finding.js";
 import { modelDiscoveryResultSchema } from "@arbitra/schemas/model-results.js";
 import { redactSecrets } from "@arbitra/security/redaction";
 import { validateFindings, type RejectionStore, type ValidationResult } from "@arbitra/workflow/nodes/validate-findings.js";
-import type { RunConfig } from "@arbitra/schemas/config.js";
+import type { RunConfig, RunScope } from "@arbitra/schemas/config.js";
 import { FINDER_LEFT_OUT, type ModelActivities, type ModelActivityRequest, type ReadingPolicy } from "./model-activities.js";
 import type { ToolUse } from "./model-harness.js";
 import type { RepositorySnapshot, SourceFile } from "./repository.js";
@@ -78,6 +78,8 @@ export interface ModelDiscoveryOptions {
   readonly concurrency?: number;
   /** Records each unit's input identity and, for an incremental run, decides its reuse before dispatch. */
   readonly units?: DiscoveryUnitHooks;
+  /** The kinds of file besides source the run's scope reads (`scope.alsoRead`), each audited by its own rule. */
+  readonly alsoRead?: RunScope["alsoRead"];
 }
 
 interface LineRange { readonly path: string; readonly startLine: number; readonly endLine: number }
@@ -750,6 +752,17 @@ export function allocateLineWindows(lineCount: number, fits: (startLine: number,
   return { windows, unexaminedLines };
 }
 
+/**
+ * How the files besides source are audited, said only when the scope reads them, so a source-only run's prompt is
+ * unchanged. Configuration is the system on a deployment repository; documentation is what its readers carry out, so
+ * a step it leaves out is a defect only where the code or configuration shows the step is needed.
+ */
+export const CONFIGURATION_RULE = "Configuration files (YAML, JSON, TOML, .conf, Dockerfiles, systemd units, .example templates) are audited like code. A setting that exposes a service, weakens a control, loses data, breaks or slows a deployment, or contradicts the code or configuration that reads it is a defect, cited at its lines; so is a secret written in plain text. A template's placeholder is not a secret.";
+export const DOCUMENTATION_RULE = "Documentation files (Markdown and the like) are audited for what their readers would carry out or rely on: a step or claim that is wrong, unsafe, out of date, contradicted by the code or configuration, or that leaves out something the code or configuration shows is needed. Cite the documentation's lines and the lines that contradict it or need the missing step. Wording, style and formatting are not defects.";
+function alsoReadRules(kinds: RunScope["alsoRead"]): string[] {
+  return [...(kinds?.includes("configuration") === true ? [CONFIGURATION_RULE] : []), ...(kinds?.includes("documentation") === true ? [DOCUMENTATION_RULE] : [])];
+}
+
 function discoveryRequest(options: ScopeOptions): ModelActivityRequest<ReturnType<typeof modelDiscoveryResultSchema.parse>> {
   const { auditorId, modelProfileId, snapshot, signal } = options;
   const artifactAuditorId = options.scopeId === undefined ? auditorId : `${auditorId}/${options.scopeId}`;
@@ -780,6 +793,7 @@ function discoveryRequest(options: ScopeOptions): ModelActivityRequest<ReturnTyp
         "Matching source text establishes a citation, not proof that a defect is confirmed. Express uncertainty in status and confidence.",
         `The files array holds this unit's own source, which is what you audit. ${index === null ? "Every other file of the repository" : "repositoryIndex lists every file of the repository with its line count and its exported or top-level symbols; any of them"} can be read with the read-only source tools (${reading === undefined ? "repo_read_file, repo_search" : "repo_symbol, repo_read_file, repo_search"}), up to ${DISCOVERY_READ_BEYOND_UNIT_BYTES} bytes of other files in this call.`,
         ...(reading === undefined ? [] : ["Each turn of tools is costly, since the whole conversation is sent again with it: ask for every lookup you can already name in one reply, up to 8 names in one repo_symbol call. The last tool result of each turn carries toolTurnsLeft, the turns of tools you have left; when it is 0, reply with your final answer."]),
+        ...alsoReadRules(options.alsoRead),
         "Read before concluding: when a finding depends on code outside this unit, such as a caller or callee, or the other side of a boundary (client and server, producer and consumer, writer and reader), read that code first and decide on what it shows. Report a defect that spans the boundary with the lines on both sides.",
         "Do not report a limitation that a read would remove, such as a caller, callee or counterpart that was not supplied; report only what you could not read.",
         "A finding may cite lines you read from another file, quoted exactly as read, at their original line numbers.",

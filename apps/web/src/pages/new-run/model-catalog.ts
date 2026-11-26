@@ -21,6 +21,8 @@ const CLI_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 
 const CLAUDE: readonly CatalogModel[] = [
   { modelId: "claude-opus-5-5", family: "claude", tier: "frontier", note: "strongest, slowest", limits: { contextTokens: 320_000, maxOutputTokens: 128_000 }, efforts: CLI_EFFORTS },
+  // Fable 5.2 takes Opus 5.5's measured window through Claude Code; its API window is 1M, its output 128K.
+  { modelId: "claude-fable-5-2", family: "claude", tier: "frontier", note: "most capable, heaviest on usage", limits: { contextTokens: 320_000, maxOutputTokens: 128_000 }, efforts: CLI_EFFORTS },
   { modelId: "claude-sonnet-5-5", family: "claude", tier: "balanced", note: "balanced", efforts: CLI_EFFORTS },
   { modelId: "claude-haiku-5-5", family: "claude", tier: "fast", note: "fast, light on usage", efforts: CLI_EFFORTS },
   { modelId: "claude-sonnet-5", family: "claude", tier: "balanced", note: "previous Sonnet" },
@@ -31,6 +33,8 @@ const OPENAI: readonly CatalogModel[] = [
   // Codex lists the same windows for both Sols (500,000 tokens, 872,000 at most), so 6.2 takes 6.1's measured limits.
   // It stays second: the npm Codex (0.162.1, November 21, 2026) does not serve it yet.
   { modelId: "gpt-6.2-sol", family: "gpt", tier: "frontier", note: "newest, needs Codex 0.171 or later", limits: { contextTokens: 312_000, maxOutputTokens: 64_000 }, efforts: CLI_EFFORTS },
+  // Codex 0.167 serves 6.2 Astra beside Sol and gives no window for either, so it takes Sol's.
+  { modelId: "gpt-6.2-astra", family: "gpt", tier: "frontier", note: "most capable, heaviest on usage", limits: { contextTokens: 312_000, maxOutputTokens: 64_000 }, efforts: CLI_EFFORTS },
   { modelId: "gpt-6-luna", family: "gpt", tier: "balanced", note: "faster, lighter on usage", efforts: CLI_EFFORTS },
   { modelId: "gpt-5.6-luna", family: "gpt", tier: "balanced", note: "previous Luna" },
 ];
@@ -64,8 +68,8 @@ const thinking = (modelId: string): number => THINKING.indexOf(modelId.slice(mod
  * Gemini's families through Antigravity, strongest first, each with what it is. Google's Antigravity blog (November
  * 2026, https://antigravity.google/blog/gemini-4-neon-in-google-antigravity/): Gemini 4 Neon brings frontier-level
  * intelligence and "sits between Gemini 4 Carbon for your deepest long-horizon projects and Gemini 4 Hydrogen for rapid
- * everyday execution"; Gemini 4 Argon (September 30, 2026) is the earlier frontier model. Carbon is not offered to the
- * owner's account; it is ranked for when it is. A Gemini model of none of these families goes last.
+ * everyday execution"; Gemini 4 Argon (September 30, 2026) is the earlier frontier model. Carbon was first offered to the
+ * owner's account on agy 1.5.18 (November 26, 2026), at low, medium and high. A Gemini model of none of these families goes last.
  */
 const GEMINI_FAMILIES: readonly { readonly pattern: RegExp; readonly tier: CatalogModel["tier"]; readonly note: string }[] = [
   { pattern: /carbon/iu, tier: "frontier", note: "deepest, for long-horizon work" },

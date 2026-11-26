@@ -261,7 +261,7 @@ export class ModelAuditPipeline {
     };
     const activities = { invoke, estimateInitialTokens: (request: ModelActivityRequest<unknown>) => this.#activities.estimateInitialTokens(request, 1),
       readsBeyondSource: (activityId: string) => this.#activities.readsBeyondSource(activityId), toolUse: (activityId: string) => this.#activities.toolUse(activityId) };
-    return discoverWithModel({ auditorId, modelProfileId: auditorId, snapshot: this.context.snapshot, activities, store: this.context.store, signal, effort: stageEffort(this.config, "discovery", auditorId), protocol, depth: this.config.auditDepth, maximumInputTokens: Math.floor(contextLimit * 0.8), concurrency: execution.maximumParallelCalls ?? 1, ...(this.#units === undefined ? {} : { units: this.#units }) });
+    return discoverWithModel({ auditorId, modelProfileId: auditorId, snapshot: this.context.snapshot, activities, store: this.context.store, signal, effort: stageEffort(this.config, "discovery", auditorId), protocol, depth: this.config.auditDepth, maximumInputTokens: Math.floor(contextLimit * 0.8), concurrency: execution.maximumParallelCalls ?? 1, ...(this.#units === undefined ? {} : { units: this.#units }), ...(this.config.scope.alsoRead === undefined ? {} : { alsoRead: this.config.scope.alsoRead }) });
   }
 
   async converge(findings: Readonly<Record<string, readonly AuditFinding[]>>, signal: AbortSignal): Promise<ConvergenceResult> {

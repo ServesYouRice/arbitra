@@ -37,7 +37,7 @@ describe("the Settings page", () => {
     // The lists are the ones a lineup's profiles choose from, grouped by the route that reaches them.
     expect([...model.querySelectorAll("optgroup")].map(({ label }) => label)).toEqual(["through Claude Code", "through Anthropic API", "through Codex", "through OpenAI API", "through Antigravity", "through Gemini API"]);
     const claudeCode = model.querySelector("optgroup");
-    expect(claudeCode === null ? [] : within(claudeCode).getAllByRole("option").map(({ textContent }) => textContent)).toEqual(["Opus 5.5 (recommended) · strongest, slowest", "Sonnet 5.5 · balanced", "Haiku 5.5 · fast, light on usage", "Sonnet 5 · previous Sonnet", "Haiku 4.5 · previous Haiku"]);
+    expect(claudeCode === null ? [] : within(claudeCode).getAllByRole("option").map(({ textContent }) => textContent)).toEqual(["Opus 5.5 (recommended) · strongest, slowest", "Fable 5.2 · most capable, heaviest on usage", "Sonnet 5.5 · balanced", "Haiku 5.5 · fast, light on usage", "Sonnet 5 · previous Sonnet", "Haiku 4.5 · previous Haiku"]);
 
     fireEvent.click(resume);
     expect(await screen.findByRole("status")).toHaveProperty("textContent", "saved");

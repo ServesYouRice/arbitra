@@ -7,13 +7,19 @@ Checked against the code on October 24, 2026.
 
 ## What the models are sent
 
-- **Source files, and only those.** arbitra reads files with a source extension (TypeScript, JavaScript, Python,
-  Go, Rust, Java, C and C++, C#, PHP, Ruby, Swift, Kotlin, shell scripts, SQL, HTML, CSS, Vue, Svelte, Astro and
-  other languages), and web app manifests (`.webmanifest`). It never reads Markdown, JSON, YAML, `.env` files,
-  images or other data. The list is
-  `SCANNED_EXTENSIONS` in `packages/runtime/src/repository.ts`.
+- **Source files, and more only when you tick it.** arbitra reads files with a source extension (TypeScript,
+  JavaScript, Python, Go, Rust, Java, C and C++, C#, PHP, Ruby, Swift, Kotlin, shell scripts, SQL, HTML, CSS, Vue,
+  Svelte, Astro and other languages), and web app manifests (`.webmanifest`). Unless you ask, it reads no Markdown,
+  JSON, YAML, images or other data. Under What to read in New run (`scope.alsoRead` in a lineup file) you can also
+  tick **configuration** (YAML, JSON, TOML, `.conf`, Dockerfiles, systemd units and `.example` templates) and
+  **documentation** (Markdown and the like). Lock files are never read, and an environment file only as a template
+  (`.env.example`): a filled `.env` is never read, whether Git tracks it or not. The lists are `SCANNED_EXTENSIONS`
+  and `fileKind` in `packages/runtime/src/repository.ts`.
 - **Only files Git tracks or would track.** In a Git project, anything your `.gitignore` covers is left out, and so
-  are `node_modules`, build output, coverage and folders whose names start with a dot (except `.github`).
+  are `node_modules`, build output, coverage and folders whose names start with a dot (except `.github`). A folder
+  that is not a Git project but holds several (say a handbook and the deployment repository it describes) is read the
+  same way: each project inside it leaves out what its own `.gitignore` covers. Files outside every Git project are all
+  read.
 - **Secrets masked first.** Every message to a model passes the secret masker: AWS access keys, `sk-` API keys,
   GitHub tokens, bearer tokens, values assigned to secret-named fields such as `DB_PASSWORD` or `clientSecret`, and
   private keys (masked across the whole file). Saved results are masked the same way. Masking is pattern based: a

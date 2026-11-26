@@ -62,6 +62,19 @@ export function WhatToRead({ files, complete, wholeProject, suggestions, exclude
   </div>;
 }
 
+const ALSO_READ: readonly (readonly [string, string, string])[] = [
+  ["configuration", "Also read configuration", "YAML, JSON, TOML, .conf, Dockerfiles, systemd units and .example templates, audited like code: for a deployment or infrastructure project. Lock files and filled .env files are never read."],
+  ["documentation", "Also read documentation", "Markdown and the like, checked against the code and configuration for steps and claims that are wrong, unsafe or left out."],
+];
+
+/** A tick for each kind of file besides source the run also reads; ticking one reads the project again. */
+export function AlsoRead({ kinds, onChange }: { readonly kinds: readonly string[]; readonly onChange: (kind: string, on: boolean) => void }): ReactElement {
+  return <div className="also-read">{ALSO_READ.map(([kind, title, hint]) => <label className="box-row tick" key={kind}>
+    <input aria-label={`also read ${kind}`} checked={kinds.includes(kind)} type="checkbox" onChange={(event) => onChange(kind, event.target.checked)} />
+    <span><span className="mono box-row__title">{title}</span><span className="field__hint">{hint}</span></span>
+  </label>)}</div>;
+}
+
 /**
  * A project over the file limit: how many source files each folder holds, and one tick each to leave it out until the
  * rest fits. The page reads the project again after each tick; once it fits, the folder table above takes over.

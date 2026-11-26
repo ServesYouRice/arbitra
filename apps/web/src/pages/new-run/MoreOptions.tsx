@@ -4,7 +4,7 @@ import { tokens } from "../../app/token-limit.js";
 import { stepName } from "../../app/words.js";
 import { record } from "../run/models.js";
 import { DEPTHS, isSubscriptionAudit, withDepth, type Depth } from "./depth.js";
-import { getIn, graphOf, LIMITS, lines, presetOf, withGraph, withPreset, withScopeKind, type Draft, type Edit } from "./draft.js";
+import { alsoReadOf, everyKind, getIn, graphOf, LIMITS, lines, presetOf, withGraph, withPreset, withScopeKind, type Draft, type Edit } from "./draft.js";
 
 const CONSENSUS: readonly (readonly [string, string])[] = [
   ["full", "every finder reviews every issue"],
@@ -19,7 +19,8 @@ const ASK: readonly (readonly [string, string])[] = [["", "never"], ["interactiv
 /** The closed line of More options: what the options are set to now, so nothing in it is a surprise. */
 export function optionsSummary(draft: Draft): string {
   const scope = record(draft["scope"]);
-  const kind = scope["kind"] === "module" ? "some folders" : scope["kind"] === "diff" ? "a diff" : "whole project";
+  const also = alsoReadOf(draft);
+  const kind = `${scope["kind"] === "module" ? "some folders" : scope["kind"] === "diff" ? "a diff" : "whole project"}${also.length === 0 ? "" : ` with its ${also.join(" and ")}`}`;
   const limit = getIn(draft, TOKEN_LIMIT);
   const ask = getIn(draft, ["workflow", "checkpoints", "mode"]) === "interactive" ? "asks before going on without your answer" : "never stops to ask";
   return [kind, typeof limit === "number" ? `stop at ${tokens(limit)} tokens` : null, ask].filter((part) => part !== null).join(" · ");
@@ -83,7 +84,7 @@ function ScopeFields({ draft, edit, setDraft }: { readonly draft: Draft; readonl
     {kind !== "module" ? null : <LinesField label="folders, one per line" name="modules" rows={3} values={scope["modules"]} onChange={(values) => edit(["scope", "modules"], values)} />}
     {kind !== "diff" ? null : <>
       <label className="field">diff
-        <select aria-label="diff mode" value={String(scope["diffMode"] ?? "range")} onChange={(event) => edit(["scope"], { kind: "diff", diffMode: event.target.value, ...(event.target.value === "range" ? { head: "HEAD" } : {}), ...(Array.isArray(scope["exclude"]) ? { exclude: scope["exclude"] } : {}) })}>
+        <select aria-label="diff mode" value={String(scope["diffMode"] ?? "range")} onChange={(event) => edit(["scope"], { kind: "diff", diffMode: event.target.value, ...(event.target.value === "range" ? { head: "HEAD" } : {}), ...everyKind(draft) })}>
           <option value="range">between two revisions</option><option value="staged">staged changes</option><option value="working_tree">uncommitted changes</option>
         </select>
       </label>

@@ -25,7 +25,8 @@ export interface RepositorySnapshot {
 }
 
 const SKIPPED_DIRECTORIES = new Set([".git", "node_modules", "dist", "build", "coverage", ".pnpm-store", ".runs", ".vite"]);
-// Source a model can audit, not content or data: Markdown, MDX, JSON and YAML stay out. A test run on an Astro blog
+// Source a model can audit, not content or data: Markdown, MDX, JSON and YAML stay out unless the scope's `alsoRead`
+// names configuration or documentation (`fileKind` below). A test run on an Astro blog
 // (October 22, 2026) left out all 30 of its `.astro` pages, layouts and components, so single-file components, shell
 // scripts and the C family were added with the other common languages. A web app manifest is read with the page
 // source: on nextra (October 23, 2026) the app's "peer-to-peer" claim was only in `public/manifest.webmanifest`.
@@ -36,6 +37,39 @@ const SCANNED_EXTENSIONS = new Set([
   ".ex", ".exs", ".erl", ".hs", ".ml", ".clj", ".cljs", ".jl", ".lua", ".pl", ".pm", ".r", ".sol",
   ".sh", ".bash", ".ps1", ".psm1", ".sql", ".prisma", ".graphql", ".gql", ".proto", ".tf",
 ]);
+/**
+ * What `scope.alsoRead` adds. Configuration is read like code: on a deployment repository its manifests are the
+ * system. Lock files are written by their package manager, and one can pass the size limit and refuse the project.
+ * An environment file is read only as a template (`.env.example`); a filled one holds secrets, tracked or not.
+ */
+const CONFIGURATION_EXTENSIONS = new Set([".yaml", ".yml", ".json", ".jsonc", ".json5", ".toml", ".ini", ".cfg", ".conf", ".properties", ".hcl", ".nix", ".service", ".timer", ".socket"]);
+const CONFIGURATION_NAMES = /^(?:dockerfile|containerfile|caddyfile|makefile|gnumakefile|justfile|procfile|vagrantfile|jenkinsfile|tiltfile|\.htaccess|requirements(?:[-_.][\w.-]+)?\.txt|constraints\.txt)$|^(?:dockerfile|containerfile)\.[\w.-]+$|\.dockerfile$/u;
+const LOCK_FILES = new Set(["pnpm-lock.yaml", "package-lock.json", "npm-shrinkwrap.json", "packages.lock.json", "composer.lock", ".terraform.lock.hcl", "deno.lock", "flake.lock"]);
+const DOCUMENTATION_EXTENSIONS = new Set([".md", ".mdx", ".markdown", ".rst", ".adoc", ".asciidoc"]);
+const TEMPLATE_SUFFIX = /\.(?:example|sample|template|tpl|tmpl|dist|j2)$/u;
+const ENVIRONMENT_FILE = /^\.env(?:\..+)?$|\.env$/u;
+
+export type FileKind = "source" | "configuration" | "documentation";
+
+/** What a file is to a snapshot by its name, or null for a file no snapshot reads (data, images, a filled `.env`). */
+export function fileKind(path: string): FileKind | null {
+  const name = (path.split("/").at(-1) ?? "").toLowerCase();
+  const extension = (text: string): string => text.includes(".") ? text.slice(text.lastIndexOf(".")) : "";
+  if (SCANNED_EXTENSIONS.has(extension(name))) return "source";
+  const template = TEMPLATE_SUFFIX.test(name);
+  const inner = template ? name.replace(TEMPLATE_SUFFIX, "") : name;
+  if (ENVIRONMENT_FILE.test(inner)) return template ? "configuration" : null;
+  if (LOCK_FILES.has(inner)) return null;
+  if (CONFIGURATION_EXTENSIONS.has(extension(inner)) || CONFIGURATION_NAMES.test(inner)) return "configuration";
+  if (DOCUMENTATION_EXTENSIONS.has(extension(inner))) return "documentation";
+  return null;
+}
+
+/** Whether a scope reads a file of this path: source always, the other kinds when `alsoRead` names them. */
+function scopeReads(scope: RunScope): (path: string) => boolean {
+  const kinds = new Set<FileKind>(["source", ...(scope.alsoRead ?? [])]);
+  return (path) => { const kind = fileKind(path); return kind !== null && kinds.has(kind); };
+}
 const MAXIMUM_FILE_BYTES = 512 * 1024;
 /**
  * The most source files a snapshot reads before it refuses the scope. 400 refused veritra (October 25, 2026; 427
@@ -77,7 +111,8 @@ export async function snapshotRepository(root: string, maximumFiles = SNAPSHOT_F
   if (outside !== undefined) throw new Error(`SCOPE_EXCLUSION_NOT_IN_REPOSITORY:${outside}`);
   if (exclude.some((entry) => leaveOutPath(entry) === "")) throw new Error("SCOPE_EXCLUSION_COVERS_REPOSITORY");
   const excluded = (path: string): boolean => leftOut(exclude, path);
-  const eligible = (path: string): boolean => !excluded(path) && (SCANNED_EXTENSIONS.has(path.slice(path.lastIndexOf(".")).toLowerCase()) || options.includeTestMetadata === true && (TEST_METADATA.has(path.split("/").at(-1) ?? "") || additional.has(path)));
+  const reads = scopeReads(scope);
+  const eligible = (path: string): boolean => !excluded(path) && (reads(path) || options.includeTestMetadata === true && (TEST_METADATA.has(path.split("/").at(-1) ?? "") || additional.has(path)));
   if (scope.kind === "diff") return snapshotDiff(guard, scope, maximumFiles, options.git ?? defaultGit, eligible);
   const paths = await sourcePaths(root, guard, scope, maximumFiles + 1, options.git ?? defaultGit, eligible, excluded);
   if (paths.length > maximumFiles) throw new Error(`REPOSITORY_FILE_LIMIT_EXCEEDED:${maximumFiles}`);
@@ -87,7 +122,7 @@ export async function snapshotRepository(root: string, maximumFiles = SNAPSHOT_F
 }
 
 /**
- * How many source files each folder at the top of a whole-repository or folders scope holds, counted without reading
+ * How many files each folder at the top of a whole-repository or folders scope reads, counted without reading
  * them and without the scope's leave-outs: what New run shows when the scope is more than a run reads, so folders can
  * be left out until it fits. Counting stops at `maximumFiles`, and `complete` says whether it did; a diff scope is not
  * counted (null).
@@ -95,13 +130,13 @@ export async function snapshotRepository(root: string, maximumFiles = SNAPSHOT_F
 export async function sourceFolderCounts(root: string, scope: RunScope, maximumFiles = 50_000, git: RepositoryGit = defaultGit): Promise<{ readonly folders: readonly { readonly path: string; readonly files: number }[]; readonly complete: boolean } | null> {
   if (scope.kind === "diff") return null;
   const guard = await RepositoryPathGuard.create(root);
-  const paths = await sourcePaths(root, guard, scope, maximumFiles + 1, git, (path) => SCANNED_EXTENSIONS.has(path.slice(path.lastIndexOf(".")).toLowerCase()), () => false);
+  const paths = await sourcePaths(root, guard, scope, maximumFiles + 1, git, scopeReads(scope), () => false);
   const counts = new Map<string, number>();
   for (const path of paths.slice(0, maximumFiles)) { const folder = path.includes("/") ? path.slice(0, path.indexOf("/")) : ""; counts.set(folder, (counts.get(folder) ?? 0) + 1); }
   return Object.freeze({ folders: Object.freeze([...counts].map(([path, files]) => Object.freeze({ path, files })).sort((a, b) => b.files - a.files || a.path.localeCompare(b.path))), complete: paths.length <= maximumFiles });
 }
 
-/** The source files a whole-repository or folders scope reads, by path, up to `limit` of them. */
+/** The files a whole-repository or folders scope reads, by path, up to `limit` of them. */
 async function sourcePaths(root: string, guard: RepositoryPathGuard, scope: RunScope, limit: number, git: RepositoryGit, eligible: (path: string) => boolean, excluded: (path: string) => boolean): Promise<string[]> {
   const modules = scope.kind === "module" ? scope.modules : undefined;
   if (scope.kind === "module" && (modules === undefined || modules.length === 0)) throw new Error("MODULE_SCOPE_REQUIRED");
@@ -109,14 +144,41 @@ async function sourcePaths(root: string, guard: RepositoryPathGuard, scope: RunS
   const included = (path: string): boolean => modulePaths === undefined || modulePaths.some((prefix) => prefix === "" || path === prefix || path.startsWith(`${prefix}/`));
   // In a Git work tree, files Git ignores are left out: they are generated (test reports, coverage, builds), and one
   // oversized report refused a whole project (a beach-status map's playwright-report/index.html, October 20, 2026).
-  const listed = await gitListedFiles(guard.root, git);
-  const listedDirectories = listed === null ? null : new Set([...listed].flatMap((path) => path.split("/").slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join("/"))));
+  const listings = new GitListings(git);
+  await listings.add(guard.root, "");
   // A directory that cannot hold a file of the snapshot is not entered: an excluded, unselected or ignored tree costs
   // no traversal, and cannot fail the snapshot when it is unreadable (arbitra's audit of itself, October 19, 2026).
-  const entered = (path: string): boolean => !excluded(path) && (listedDirectories === null || listedDirectories.has(path)) && (included(path) || modulePaths?.some((prefix) => prefix.startsWith(`${path}/`)) === true);
+  const entered = (path: string): boolean => !excluded(path) && listings.directory(path) && (included(path) || modulePaths?.some((prefix) => prefix.startsWith(`${path}/`)) === true);
   const paths: string[] = [];
-  await walk(root, root, paths, limit, guard, (path) => (listed === null || listed.has(path)) && included(path) && eligible(path), entered);
+  await walk(root, root, paths, limit, guard, (path) => listings.file(path) && included(path) && eligible(path), entered, listings);
   return paths;
+}
+
+/**
+ * The files Git lists, by path from the snapshot's root. In a Git work tree that is its own listing. A folder that is
+ * not one can hold several projects, each its own work tree, and each then lists its own files: without that, every
+ * file their `.gitignore` covers was read, such as a deployment repository's decrypted secrets once configuration is
+ * read (a handbook and its deployment repository audited together, November 26, 2026).
+ */
+interface WorkTreeListing { readonly base: string; readonly files: ReadonlySet<string>; readonly directories: ReadonlySet<string> }
+class GitListings {
+  readonly #trees: WorkTreeListing[] = [];
+  constructor(private readonly git: RepositoryGit) {}
+
+  /** Adds the work tree at `directory`, `base` from the root, if Git lists it; a folder Git cannot list adds nothing. */
+  async add(directory: string, base: string): Promise<void> {
+    const listed = await gitListedFiles(directory, this.git);
+    if (listed === null) return;
+    const files = new Set([...listed].map((path) => base === "" ? path : `${base}/${path}`));
+    const directories = new Set([...files].flatMap((path) => path.split("/").slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join("/"))));
+    this.#trees.push({ base, files, directories });
+  }
+
+  #tree(path: string): WorkTreeListing | undefined { return this.#trees.find(({ base }) => base === "" || path === base || path.startsWith(`${base}/`)); }
+  /** Whether a work tree already lists `path`, so a `.git` below it is not a project of its own. */
+  covered(path: string): boolean { return this.#tree(path) !== undefined; }
+  file(path: string): boolean { const tree = this.#tree(path); return tree === undefined || tree.files.has(path); }
+  directory(path: string): boolean { const tree = this.#tree(path); return tree === undefined || path === tree.base || tree.directories.has(path); }
 }
 
 /** The files Git tracks or would track (untracked but not ignored), relative to `root`; null outside a work tree or without Git. */
@@ -125,9 +187,11 @@ async function gitListedFiles(root: string, git: RepositoryGit): Promise<Readonl
   catch { return null; }
 }
 
-async function walk(root: string, directory: string, into: string[], limit: number, guard: RepositoryPathGuard, included: (path: string) => boolean, entered: (path: string) => boolean): Promise<void> {
+async function walk(root: string, directory: string, into: string[], limit: number, guard: RepositoryPathGuard, included: (path: string) => boolean, entered: (path: string) => boolean, listings: GitListings): Promise<void> {
   if (into.length >= limit) return;
   const entries = await readdir(directory, { withFileTypes: true });
+  const here = relative(root, directory).split(sep).join("/");
+  if (here !== "" && !listings.covered(here) && entries.some(({ name }) => name === ".git")) await listings.add(directory, here);
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     if (into.length >= limit) return;
     const full = join(directory, entry.name);
@@ -135,7 +199,7 @@ async function walk(root: string, directory: string, into: string[], limit: numb
     if (entry.isDirectory()) {
       if (entry.name.startsWith(".") && entry.name !== ".github") continue;
       if (SKIPPED_DIRECTORIES.has(entry.name) || !entered(path)) continue;
-      await walk(root, full, into, limit, guard, included, entered);
+      await walk(root, full, into, limit, guard, included, entered, listings);
       continue;
     }
     // Dirent types are checked before extension and stat so file symlinks are never

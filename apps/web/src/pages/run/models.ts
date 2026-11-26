@@ -59,7 +59,7 @@ export function modelProfiles(config: Readonly<Record<string, unknown>>): readon
 
 /** A model ID as people say it: `claude-opus-5-5` → `Opus 5.5`, `gpt-6.1-sol` → `GPT-6.1 Sol`. Unknown IDs stay as they are. */
 export function modelName(modelId: string): string {
-  const claude = /^claude-(opus|sonnet|haiku)-(\d+)(?:-(\d+))?/u.exec(modelId);
+  const claude = /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d+))?/u.exec(modelId);
   if (claude !== null) return `${capitalise(claude[1] ?? "")} ${claude[2]}${claude[3] === undefined || claude[3].length > 2 ? "" : `.${claude[3]}`}`;
   const gpt = /^gpt-([\d.]+)(?:-([a-z]+))?$/u.exec(modelId);
   if (gpt !== null) return `GPT-${gpt[1]}${gpt[2] === undefined ? "" : ` ${capitalise(gpt[2])}`}`;

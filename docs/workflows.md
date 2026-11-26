@@ -500,7 +500,8 @@ Haiku reviewers accepted it both times. The requirements model, exploration and 
 carry `DOCUMENTED_BEHAVIOUR_RULE`. Exploration and each reviewer report every contradiction
 between documentation (a doc comment or the request) and the code that a requirement
 adopts or leaves undecided, as `documentedBehaviourConflicts`. A README is not named: the
-snapshot holds source files only, so no stage can read one. Each conflict gives:
+snapshot holds source files only unless the scope also reads documentation (`scope.alsoRead`),
+so by default no stage can read one. Each conflict gives:
 
 - the requirement IDs it bears on;
 - `contractPosition`: `adopts_code` when those requirements keep the code's contradicting

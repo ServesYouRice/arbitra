@@ -23,6 +23,13 @@ export const runScopeSchema = z.object({
   diffMode: z.enum(["staged", "working_tree", "range"]).optional(),
   /** Repository-relative path prefixes removed from the snapshot, whatever the scope kind. */
   exclude: z.array(z.string().min(1)).optional(),
+  /**
+   * Files besides source the snapshot also reads: `configuration` (YAML, JSON, TOML, `.conf`, Dockerfiles, systemd
+   * units, `.example` templates) and `documentation` (Markdown and the like). Left out, a snapshot reads source only:
+   * a deployment repository of Kubernetes manifests and a handbook in Markdown (November 26, 2026) read 11 of their
+   * 453 files, the shell and Python scripts.
+   */
+  alsoRead: z.array(z.enum(["configuration", "documentation"])).min(1).refine((kinds) => new Set(kinds).size === kinds.length, "each kind once").optional(),
 }).strict();
 
 export const runConfigSchema = z.object({

@@ -45,10 +45,24 @@ export function graphOf(draft: Draft): { readonly id: string; readonly version: 
 export function withPreset(draft: Draft, preset: string): Draft { return setIn(setIn(draft, ["workflow", "graph"], undefined), ["workflow", "preset"], preset); }
 export function withGraph(draft: Draft, graph: { readonly id: string; readonly version: string }): Draft { return setIn(setIn(draft, ["workflow", "preset"], undefined), ["workflow", "graph"], { id: graph.id, version: graph.version }); }
 
-/** A new scope keeps only what applies to its kind, plus the exclusions every kind honours. */
+/** A new scope keeps only what applies to its kind, plus what every kind honours: the exclusions and the other kinds of file read. */
 export function withScopeKind(draft: Draft, kind: string): Draft {
+  return setIn(draft, ["scope"], { kind, ...(kind === "diff" ? { diffMode: "range", head: "HEAD" } : {}), ...everyKind(draft) });
+}
+/** The parts of a scope that hold whatever its kind. */
+export function everyKind(draft: Draft): { readonly exclude?: unknown[]; readonly alsoRead?: unknown[] } {
   const exclude = getIn(draft, ["scope", "exclude"]);
-  return setIn(draft, ["scope"], { kind, ...(kind === "diff" ? { diffMode: "range", head: "HEAD" } : {}), ...(Array.isArray(exclude) && exclude.length > 0 ? { exclude } : {}) });
+  const alsoRead = getIn(draft, ["scope", "alsoRead"]);
+  return { ...(Array.isArray(exclude) && exclude.length > 0 ? { exclude } : {}), ...(Array.isArray(alsoRead) && alsoRead.length > 0 ? { alsoRead } : {}) };
+}
+/** The kinds of file besides source a scope reads, and a draft that reads these (none removes the field). */
+export const ALSO_READ_KINDS = ["configuration", "documentation"] as const;
+export function alsoReadOf(draft: Draft): readonly string[] { const value = getIn(draft, ["scope", "alsoRead"]); return Array.isArray(value) ? value.map(String) : []; }
+export function withAlsoRead(draft: Draft, kind: string, on: boolean): Draft {
+  const kinds = new Set(alsoReadOf(draft));
+  if (on) kinds.add(kind); else kinds.delete(kind);
+  const next = ALSO_READ_KINDS.filter((entry) => kinds.has(entry));
+  return setIn(draft, ["scope", "alsoRead"], next.length === 0 ? undefined : next);
 }
 
 /** One path per line; blank lines are dropped and an empty list removes the key. */

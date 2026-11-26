@@ -42,7 +42,8 @@ export async function suggestLeaveOuts(snapshot: RepositorySnapshot): Promise<re
     const vendor = vendored.find((directory) => file.path.startsWith(`${directory}/`));
     if (vendor !== undefined) return `vendored by Go modules (${vendor}/modules.txt)`;
     const longest = file.lines.reduce((most, line) => Math.max(most, line.length), 0);
-    if (/\.(?:[cm]?js|css)$/u.test(file.path) && longest > MINIFIED_LINE) return `a line of ${longest.toLocaleString("en-US")} characters: minified or bundled`;
+    // JSON is read only with configuration, where a file on one line is data a tool wrote, not settings.
+    if (/\.(?:[cm]?js|css|json)$/u.test(file.path) && longest > MINIFIED_LINE) return `a line of ${longest.toLocaleString("en-US")} characters: minified or bundled`;
     return null;
   };
   return snapshot.files.flatMap((file) => { const reason = reasonFor(file); return reason === null ? [] : [{ path: file.path, lines: file.lines.length, reason }]; })

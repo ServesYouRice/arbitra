@@ -8,7 +8,7 @@ import { ProtocolRegistry } from "@arbitra/protocols/registry.js";
 import { runConfigSchema } from "@arbitra/schemas/config.js";
 import type { HttpClient, HttpRequest } from "@arbitra/providers/transport-contract.js";
 import { ModelActivities, type ModelActivityRequest } from "../src/model-activities.js";
-import { discoverWithModel } from "../src/model-discovery.js";
+import { CONFIGURATION_RULE, DOCUMENTATION_RULE, discoverWithModel } from "../src/model-discovery.js";
 import { ModelHarness } from "../src/model-harness.js";
 import { frameUntrusted } from "@arbitra/security/framing";
 import { redactSecrets } from "@arbitra/security/redaction";
@@ -202,6 +202,23 @@ describe("a run on production-audit 2.1.0", () => {
     // The turns of tools, one more that asks and is told none remain, and the answer.
     expect(requests).toHaveLength(turns + 2);
     expect(await artifact(store, "discovery-validation-auditor-a")).toMatchObject({ toolUse: { toolTurnLimit: turns, turns: turns + 2, askedPastLimit: true } });
+  });
+});
+
+describe("a scope that also reads configuration or documentation", () => {
+  it("tells every unit how each kind is audited, and a source-only run's units are told nothing new", async () => {
+    const textOf = (requests: readonly HttpRequest[]) => firstCallsOf(requests).map((input) => input.map(({ content }) => content ?? "").join("\n"));
+    const plain = await harness(() => answer());
+    await discoverWithModel({ ...OWN, activities: perFile(plain.model), store: plain.store, protocol: await protocolAt("2.1.0") });
+    for (const text of textOf(plain.requests)) { expect(text).not.toContain(CONFIGURATION_RULE); expect(text).not.toContain(DOCUMENTATION_RULE); }
+    const configuration = await harness(() => answer());
+    await discoverWithModel({ ...OWN, activities: perFile(configuration.model), store: configuration.store, protocol: await protocolAt("2.1.0"), alsoRead: ["configuration"] });
+    for (const text of textOf(configuration.requests)) { expect(text).toContain(CONFIGURATION_RULE); expect(text).not.toContain(DOCUMENTATION_RULE); }
+    const both = await harness(() => answer());
+    await discoverWithModel({ ...OWN, activities: perFile(both.model), store: both.store, protocol: await protocolAt("2.1.0"), alsoRead: ["configuration", "documentation"] });
+    const texts = textOf(both.requests);
+    expect(texts).toHaveLength(2);
+    for (const text of texts) { expect(text).toContain(CONFIGURATION_RULE); expect(text).toContain(DOCUMENTATION_RULE); }
   });
 });
 

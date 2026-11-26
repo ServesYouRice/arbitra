@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 
-import { snapshotRepository, type RepositoryGit } from "../src/repository.js";
+import { fileKind, snapshotRepository, sourceFolderCounts, type RepositoryGit } from "../src/repository.js";
 
 // A directory with a name in this set cannot be read, as one without read permission cannot on a POSIX system.
 const unreadable = vi.hoisted(() => new Set<string>());
@@ -140,6 +140,53 @@ describe("runtime repository snapshots", () => {
       expect(snapshot.files.map(({ path }) => path)).toEqual(["Page.astro", "deploy.sh", "lib.mts", "main.c", "site.webmanifest"]);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
+  it("reads configuration and documentation only when the scope asks, and never a lock file or a filled environment file", async () => {
+    const root = await mkdtemp(join(tmpdir(), "arbitra-snapshot-also-read-"));
+    try {
+      await mkdir(join(root, "deploy"));
+      const names = ["app.ts", "README.md", "guide.mdx", "ci.yml", "deploy/app.yaml", "deploy/Dockerfile", "deploy/Dockerfile.worker", "deploy/Caddyfile", "deploy/valkey.conf", "deploy/users.sops.yaml.example",
+        "deploy/app.service", "pyproject.toml", "requirements.txt", ".env", ".env.production", "production.env", ".env.example", "pnpm-lock.yaml", "package-lock.json", "data.csv", "notes.txt", "logo.png"];
+      for (const name of names) await writeFile(join(root, name), "content\n");
+      const paths = async (alsoRead?: ("configuration" | "documentation")[]) => (await snapshotRepository(root, 50, { scope: { kind: "repository", ...(alsoRead === undefined ? {} : { alsoRead }) } })).files.map(({ path }) => path);
+      expect(await paths()).toEqual(["app.ts"]);
+      const configuration = [".env.example", "ci.yml", "deploy/Caddyfile", "deploy/Dockerfile", "deploy/Dockerfile.worker", "deploy/app.service", "deploy/app.yaml", "deploy/users.sops.yaml.example", "deploy/valkey.conf", "pyproject.toml", "requirements.txt"];
+      expect(await paths(["configuration"])).toEqual(["app.ts", ...configuration].sort());
+      expect(await paths(["documentation"])).toEqual(["README.md", "app.ts", "guide.mdx"]);
+      expect(await paths(["configuration", "documentation"])).toEqual(["README.md", "app.ts", ...configuration, "guide.mdx"].sort());
+      // New run's folder counts read the same kinds.
+      expect(await sourceFolderCounts(root, { kind: "repository", alsoRead: ["configuration"] })).toEqual({ folders: [{ path: "deploy", files: 7 }, { path: "", files: 5 }], complete: true });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it("names each file's kind, a template by what it fills in", () => {
+    expect(["src/a.ts", "x/Dockerfile", "nginx.conf.j2", "values.yaml", ".env.local.example", "docs/setup.rst", "CHANGELOG.md"].map(fileKind))
+      .toEqual(["source", "configuration", "configuration", "configuration", "configuration", "documentation", "documentation"]);
+    expect(["config.ts.example", ".env", "secrets.env", "yarn.lock", ".terraform.lock.hcl", "image.svg", "LICENSE"].map(fileKind)).toEqual([null, null, null, null, null, null, null]);
+  });
+
+  it("leaves out what each Git work tree inside a folder ignores, when the folder itself is not one", async () => {
+    const root = await mkdtemp(join(tmpdir(), "arbitra-snapshot-nested-"));
+    const execute = promisify(execFile);
+    try {
+      for (const project of ["handbook", "infra"]) {
+        await mkdir(join(root, project, "apps"), { recursive: true });
+        await execute("git", ["-C", join(root, project), "init"], { windowsHide: true });
+      }
+      await Promise.all([
+        writeFile(join(root, "infra", ".gitignore"), "*.dec.yaml\n.env\nbuild-output/\n"), writeFile(join(root, "infra", "apps", "app.yaml"), "kind: Deployment\n"),
+        writeFile(join(root, "infra", "apps", "secrets.dec.yaml"), "password: plain\n"), writeFile(join(root, "handbook", "README.md"), "# Handbook\n"),
+        writeFile(join(root, "handbook", ".gitignore"), "draft.md\n"), writeFile(join(root, "handbook", "draft.md"), "# Draft\n"), writeFile(join(root, "notes.md"), "# Loose\n"),
+      ]);
+      await mkdir(join(root, "infra", "build-output"));
+      await writeFile(join(root, "infra", "build-output", "report.yaml"), "x: 1\n");
+      const snapshot = await snapshotRepository(root, 50, { scope: { kind: "repository", alsoRead: ["configuration", "documentation"] } });
+      expect(snapshot.files.map(({ path }) => path)).toEqual(["handbook/README.md", "infra/apps/app.yaml", "notes.md"]);
+      // An ignored directory of a work tree inside the folder is not entered.
+      unreadable.add("build-output");
+      expect((await snapshotRepository(root, 50, { scope: { kind: "repository", alsoRead: ["configuration"] } })).files.map(({ path }) => path)).toEqual(["infra/apps/app.yaml"]);
+    } finally { unreadable.clear(); await rm(root, { recursive: true, force: true }); }
+  });
+
   it("restricts module scope and reads staged contents instead of unstaged edits", async () => {
     const root = await mkdtemp(join(tmpdir(), "arbitra-snapshot-scoped-"));
     try {

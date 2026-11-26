@@ -60,6 +60,14 @@ describe("files to suggest leaving out", () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it("suggests leaving out JSON on one long line when the scope reads configuration, and not settings", async () => {
+    const root = await repository({ "src/app.ts": "export const app = 1;\n", "config/settings.json": "{\n  \"port\": 8080\n}\n", "public/data.json": `[${"1,".repeat(3_000)}1]\n` });
+    try {
+      const snapshot = await snapshotRepository(root, 50, { scope: { kind: "repository", alsoRead: ["configuration"] } });
+      expect(await suggestLeaveOuts(snapshot)).toEqual([{ path: "public/data.json", lines: 2, reason: "a line of 6,003 characters: minified or bundled" }]);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it("suggests nothing in a project written by hand", async () => {
     const root = await repository({ "src/index.ts": "export const generated = 'not a marker';\n", "src/notes.py": "# do not edit the tests by hand\n" });
     try { expect(await suggestLeaveOuts(await snapshotRepository(root))).toEqual([]); }

@@ -11,12 +11,12 @@ import { counted } from "../../app/words.js";
 import { stableJson } from "../../graph/editor-model.js";
 import { modelProfiles, record } from "../run/models.js";
 import { withStrongestOffered, type OfferedModels } from "./model-catalog.js";
-import { getIn, modeOf, placeholders, setIn, suggestedName, withGraph, type Draft, type Mode } from "./draft.js";
+import { alsoReadOf, getIn, modeOf, placeholders, setIn, suggestedName, withAlsoRead, withGraph, type Draft, type Mode } from "./draft.js";
 import { DEFAULT_START, SCRIPTED_AUDIT, TEMPLATES } from "./templates.js";
 import { isDepthLineup } from "./depth.js";
 import { knownFiles, leftOut, reading, withPath, withTests } from "./reading.js";
 import { HowThorough, PlanScope, StepsList } from "./HowThorough.js";
-import { OverLimit, WhatToRead } from "./WhatToRead.js";
+import { AlsoRead, OverLimit, WhatToRead } from "./WhatToRead.js";
 import { antigravityState, missingClis, offeredModels, ThisComputer, type DetectedEnvironment } from "./ThisComputer.js";
 import type { UsageWindows, WindowsState } from "./windows.js";
 import { ChangeModels } from "./ChangeModels.js";
@@ -300,7 +300,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
       </div>
       <datalist id="recent-projects">{recentRepositories().map((path) => <option key={path} value={path} />)}</datalist>
       {recentRepositories().length === 0 ? null : <div className="recent"><span className="note">Recent</span>{recentRepositories().map((path) => <button className="button" key={path} title={path} type="button" onClick={() => setRepository(path)}>{projectName(path)}</button>)}</div>}
-      <ProjectLine project={project} checking={checking && !fresh} error={checkError} result={result} read={read} onLeaveOut={(path) => onSuggestion(path, true)} />
+      <ProjectLine project={project} checking={checking && !fresh} error={checkError} result={result} read={read} sourceOnly={alsoReadOf(draft).length === 0} onLeaveOut={(path) => onSuggestion(path, true)} />
       {pickFailure === null ? null : <p className="state" data-state="degraded" role="alert">{pickFailure}</p>}
     </Section>
 
@@ -338,6 +338,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
         exclude={exclude} onExclude={(next) => setDraft((current) => withExclude(current, next))} />
         : files === null ? <p className="note">{project === "" ? "Choose the project to see its folders, its tests and what each holds of the estimate." : result?.estimate == null ? "The folders show once the project is read." : `${counted(result.estimate.estimate.files, "file")} · ${result.estimate.estimate.lines.toLocaleString("en")} lines`}</p>
         : <WhatToRead files={files} complete={result?.estimate?.read?.complete === true} wholeProject={result?.estimate?.read?.complete === true && getIn(draft, ["scope", "kind"]) === "repository"} suggestions={result?.estimate?.suggestedLeaveOut ?? []} exclude={exclude} onExclude={(next) => setDraft((current) => withExclude(current, next))} onSuggestion={onSuggestion} onTestsChosen={() => { testsChosen.current = true; }} />}
+      {mode === "testing" ? null : <AlsoRead kinds={alsoReadOf(draft)} onChange={(kind, on) => setDraft((current) => withAlsoRead(current, kind, on))} />}
     </Section>
 
     {mode === "audit" && !scripted ? <Section number={number()} title="What goes into the plan" id="plan-scope">
@@ -393,7 +394,7 @@ function Section({ number, title, id, aside, children }: { readonly number?: num
 }
 
 /** The project in one line once it is read: how much the run reads, or what stopped the reading, in words. */
-function ProjectLine({ project, checking, error, result, read, onLeaveOut }: { readonly project: string; readonly checking: boolean; readonly error: string | null; readonly result: PreflightResult | null; readonly read: ReturnType<typeof reading> | null; readonly onLeaveOut: (path: string) => void }): ReactElement | null {
+function ProjectLine({ project, checking, error, result, read, sourceOnly, onLeaveOut }: { readonly project: string; readonly checking: boolean; readonly error: string | null; readonly result: PreflightResult | null; readonly read: ReturnType<typeof reading> | null; readonly sourceOnly: boolean; readonly onLeaveOut: (path: string) => void }): ReactElement | null {
   if (project === "") return null;
   if (error !== null) return <Problem words={readFailure(error, project)} code={error} />;
   if (result === null) return <p className="note" role="status">{checking ? "reading the project…" : ""}</p>;
@@ -404,7 +405,7 @@ function ProjectLine({ project, checking, error, result, read, onLeaveOut }: { r
   const estimate = result.estimate?.estimate;
   if (estimate === undefined) return <p className="note">{checking ? "reading the project…" : "Read once the lineup is valid."}</p>;
   const files = read?.files ?? estimate.files; const lines = read?.lines ?? estimate.lines;
-  return <p className="data project-line" role="status">{counted(files, "source file")} · {lines.toLocaleString("en")} lines{read === null || read.testLines === 0 ? "" : `, ${read.testLines.toLocaleString("en")} of them tests`}{checking ? " · reading again…" : ""}</p>;
+  return <p className="data project-line" role="status">{counted(files, sourceOnly ? "source file" : "file")} · {lines.toLocaleString("en")} lines{read === null || read.testLines === 0 ? "" : `, ${read.testLines.toLocaleString("en")} of them tests`}{checking ? " · reading again…" : ""}</p>;
 }
 
 /** What the check found in words, with the recorded code one click down. */

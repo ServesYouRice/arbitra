@@ -74,6 +74,7 @@
 
 /* What to read: the folder table, the tests and the generated files, each in a hairline box. */
 .reading { display: grid; gap: var(--s3); min-width: 0; }
+.also-read { display: grid; gap: var(--s3); min-width: 0; margin-block-start: var(--s3); }
 .reading .table-scroll, .box-row, .box-fold { background: var(--surface); border: var(--hairline) solid var(--line); }
 .reading-table th, .reading-table td { padding: var(--s2) var(--s4); }
 .reading-table td:first-child, .reading-table th:first-child { width: var(--s5); padding-inline-end: 0; }

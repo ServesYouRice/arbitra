@@ -448,11 +448,18 @@ such as `["src"]`) or `diff` (`diffMode` `staged`, `working_tree` or `range` wit
 `base`/`head` or `revisionRange`; `working_tree` includes new files not yet added, and a
 diff of a folder inside a larger Git work tree covers only that folder). Snapshots read source
 files with known source extensions and web app manifests (`.webmanifest`); Markdown, MDX,
-JSON and YAML are not read. Snapshots read up to 1,000 files and 512 KiB per file
+JSON and YAML are not read unless `scope.alsoRead` names `configuration` (YAML, JSON, TOML,
+`.conf`, `.properties`, HCL, Nix, Dockerfiles, Caddyfiles, Makefiles, systemd units,
+`requirements.txt`, and `.example`, `.sample`, `.template` and `.j2` templates of these),
+`documentation` (Markdown, MDX, reStructuredText, AsciiDoc) or both. Lock files are never read,
+and environment files only as templates (`.env.example`). Each finder is then told how
+configuration and documentation are audited (`CONFIGURATION_RULE`, `DOCUMENTATION_RULE` in
+`packages/runtime/src/model-discovery.ts`). Snapshots read up to 1,000 files and 512 KiB per file
 (`packages/runtime/src/repository.ts`). Snapshots skip hidden directories (except `.github`),
 `.git`, `node_modules`, `dist`, `build`, `coverage`, `.pnpm-store`, `.runs` and `.vite`, and
 in a Git work tree every file Git ignores: only files Git tracks or would track
-(`git ls-files --cached --others --exclude-standard`) are read. Symbolic links are not
+(`git ls-files --cached --others --exclude-standard`) are read. A folder that is not a work tree
+reads each work tree inside it by that tree's own listing, and everything outside them. Symbolic links are not
 followed, and private key blocks are masked. Testing snapshots also include test metadata
 such as `package.json`. `security` (including
 `excludeGlobs`) and `contextPolicies` are not applied by the runtime; preflight warns when
