@@ -1,3 +1,4 @@
+import { SOURCE_READ_BYTES } from "./context-budget.js";
 import { createHash } from "node:crypto";
 import { ToolRegistry, type LineDelivery, type LinesToDeliver } from "@arbitra/tools/registry.js";
 import { FootprintRecorder } from "@arbitra/tools/footprint/index.js";
@@ -75,7 +76,7 @@ export const READ_BUDGET_SPENT = "READ_BUDGET_SPENT";
  * deliver lines: each block of another file is charged to the same budget and recorded as a read, so it can be cited,
  * and a block the budget cannot hold is named by where it is.
  */
-export function snapshotTools(snapshot: RepositorySnapshot, store: RunStore, activityId: string, maximumBytes = 128_000, repositoryPaths?: ReadonlySet<string>, beyondUnit?: BeyondUnitPolicy): { runtime: HarnessToolRuntime; footprints: FootprintRecorder; archive(content: string): Promise<string>; readsBeyondUnit(): ReadsBeyondUnit | null } {
+export function snapshotTools(snapshot: RepositorySnapshot, store: RunStore, activityId: string, maximumBytes = SOURCE_READ_BYTES, repositoryPaths?: ReadonlySet<string>, beyondUnit?: BeyondUnitPolicy): { runtime: HarnessToolRuntime; footprints: FootprintRecorder; archive(content: string): Promise<string>; readsBeyondUnit(): ReadsBeyondUnit | null } {
   const byPath = new Map(snapshot.files.map((file) => [file.path, file]));
   const selected = (scope?: string) => snapshot.files.filter(({ path }) => scope === undefined || scope === "." || path === scope || path.startsWith(`${scope.replace(/\/$/u, "")}/`));
   const read: ReadRepository["readFile"] = async (path) => {

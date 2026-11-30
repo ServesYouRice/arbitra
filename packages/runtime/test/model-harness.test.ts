@@ -343,6 +343,28 @@ describe("durable canonical model harness", () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
+  it("lets a call read as much of the snapshot as its stage allows, and 128,000 bytes otherwise", async () => {
+    const files = Array.from({ length: 6 }, (_, index) => ({ path: `part-${index}.ts`, lines: Array.from({ length: 300 }, () => "x".repeat(99)), lineStartBytes: Array.from({ length: 300 }, (_line, line) => line * 100), byteLength: 30_000 }));
+    const source = { root: "fixture", files };
+    const { store, config } = await setup();
+    const execution = { ...config.workflow["modelExecution"] as object, maximumTokens: 10_000_000, maximumContextTokens: 1_000_000, rateLimits: { openai: { rpm: 100, tpm: 10_000_000, maxConcurrent: 4 } } };
+    const profile = config.models["auditor-a"]; if (profile === undefined) throw new Error("FIXTURE_PROFILE_ABSENT");
+    const wide = { ...config, models: { "auditor-a": { ...profile, limits: { ...profile.limits, contextTokens: 1_000_000 } } }, workflow: { modelExecution: execution } };
+    const refused = async (activityId: string, sourceReadBytes?: number) => {
+      const requests: HttpRequest[] = [];
+      const harness = new ModelHarness(new ModelActivities(store, wide, { credential: () => "fixture-credential", client: { async send(value) {
+        requests.push(value);
+        return { status: 200, headers: {}, body: requests.length === 1
+          ? { output_text: "", output: files.map(({ path }, index) => ({ type: "function_call", call_id: `call-${index}`, name: "repo_read_file", arguments: JSON.stringify({ path }) })), usage: { input_tokens: 10, output_tokens: 10 } }
+          : { output_text: '{"answer":"ok"}', usage: { input_tokens: 20, output_tokens: 10 } } };
+      } } }), wide, source, store);
+      await harness.invoke({ ...request(), activityId, ...(sourceReadBytes === undefined ? {} : { sourceReadBytes }) });
+      return JSON.stringify(requests[1]?.body).split("bytes remaining; narrow the path").length - 1;
+    };
+    expect(await refused("feature/other")).toBeGreaterThan(0);
+    expect(await refused("feature/review", 300_000)).toBe(0);
+  });
+
   it("restricts reads to the snapshot and artifact context and blocks undeclared tools", async () => {
     const { store } = await setup();
     const peer = await store.publish("findings-peer", { findings: ["private peer reasoning"] });

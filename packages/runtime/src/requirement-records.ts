@@ -3,6 +3,7 @@ import type { TestingRisk } from "@arbitra/schemas/testing.js";
 import { validateTraceability } from "@arbitra/workflow/nodes/planner/traceability.js";
 import { validateRequirementsPlanTraceability } from "@arbitra/workflow/nodes/requirements/planner.js";
 import type { TestGap } from "@arbitra/workflow/nodes/test-inventory.js";
+import type { OutsideFact } from "@arbitra/schemas/outside-facts.js";
 import type { PlannerRecordSet } from "./planner-context.js";
 
 /** Requirement IDs a plan must trace. Ambiguities, defaults, scope exclusions and the
@@ -39,8 +40,8 @@ function requirementDiagnostics(requirements: RequirementsContract, mode: "featu
   return (plan) => [...validateTraceability(plan, []), ...validateRequirementsPlanTraceability(requirements, plan, mode)];
 }
 
-export function featurePlannerRecords(requirements: RequirementsContract, exploration: FeatureExploration, repositoryCommands?: unknown): PlannerRecordSet {
-  const commands = repositoryCommands === undefined ? {} : { repositoryCommands };
+export function featurePlannerRecords(requirements: RequirementsContract, exploration: FeatureExploration, repositoryCommands?: unknown, factsToVerify: readonly OutsideFact[] = []): PlannerRecordSet {
+  const commands = { ...(repositoryCommands === undefined ? {} : { repositoryCommands }), ...(factsToVerify.length === 0 ? {} : { factsToVerify }) };
   return { mode: "feature", ids: requirementRecordIds(requirements),
     // featurePlannerNode also forwards the whole contract as a top-level planner field;
     // staged requests carry the scoped records once, inside projectContext.

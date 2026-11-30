@@ -1,0 +1,6 @@
+{
+  "author": "Arbitra",
+  "date": "2026-11-30",
+  "rationale": "An exploration records what no file of the repository settles (a provider's price, a server's state) as an outside fact the plan says to verify, not as a limitation, which withholds the handoff.",
+  "compatibilityNotes": ["Feature exploration schema version 1", "Requirements Contract version 1", "outsideFacts is added; a result without it stays valid", "a run pinned at 1.0.0 keeps its schema without it, so its recorded answers replay and its resume asks the same input"]
+}

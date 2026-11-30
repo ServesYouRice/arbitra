@@ -16,7 +16,8 @@ import { harnessStagePort } from "./staged-model-port.js";
 import { modelFeaturePlan } from "./model-feature-plan.js";
 import { modelFeatureCritic } from "./model-feature-critic.js";
 import { validateFeatureExploration } from "./feature-exploration.js";
-import { featureReviewInputFingerprint, requireFeatureReview } from "./feature-review.js";
+import { featureFactsToVerify, featureReviewInputFingerprint, requireFeatureReview } from "./feature-review.js";
+import { withFactsToVerify } from "./outside-facts.js";
 
 /** One coherent planner, independent criticism, and at most one revision/re-review.
  * Re-entering this composition replays the original stages before the revision, so
@@ -46,7 +47,7 @@ export async function modelFeaturePlanning(
   const maximum = Math.floor(Math.min(execution.maximumContextTokens ?? 128_000, profile.limits.contextTokens ?? Number.POSITIVE_INFINITY) * 0.8);
   const priorCritique = initialReview.result.critique;
   const revisionIdentity = createHash("sha256").update(canonicalJson({ plan, priorCritique })).digest("hex");
-  const revised = await revisePlanOnce(requirements.featureRequest, plan, priorCritique.items, { modelProfileId: options.plannerProfileId }, { revise: async (input) => {
+  const reply = await revisePlanOnce(requirements.featureRequest, plan, priorCritique.items, { modelProfileId: options.plannerProfileId }, { revise: async (input) => {
     // Keep the one-call revision when it fits; otherwise apply one atomic patch per
     // blocking critique over the complete selected tasks and their requirement records.
     const port = harnessStagePort({ store, harness, snapshot, protocol, modelProfileId: options.plannerProfileId, signal: options.signal, maximumInputTokens: maximum,
@@ -70,6 +71,8 @@ export async function modelFeaturePlanning(
         return { requirements: scopedRequirements(requirements, ids), exploration: scopedExploration(exploration, ids) };
       } }, { rechecked: true }));
   } });
+  // A revising planner may reword a fact to verify, so the facts are put back as they were recorded.
+  const revised = { ...reply, plan: withFactsToVerify(reply.plan, await featureFactsToVerify(store, requirements, exploration, snapshot)) };
   if (validateTraceability(revised.plan, []).length > 0 || validateFeaturePlanTraceability(requirements, revised.plan).length > 0) throw new Error("FEATURE_REVISION_TRACEABILITY_INVALID");
   if (canonicalJson(revised.plan.premiseReport) !== canonicalJson(plan.premiseReport)) throw new Error("FEATURE_PLAN_PREMISE_CHANGED");
   for (const question of plan.unresolvedQuestions) {

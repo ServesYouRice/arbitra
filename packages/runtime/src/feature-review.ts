@@ -5,6 +5,8 @@ import { featureComplexityGate, type RequirementsContract } from "@arbitra/workf
 import type { RunStore } from "./run-store.js";
 import { anchorLineEvidence } from "./evidence-grounding.js";
 import { blocksRequirements, groundRequirementConflicts } from "./documented-behaviour.js";
+import { checkOutsideFacts, mergeOutsideFacts } from "./outside-facts.js";
+import type { OutsideFact } from "@arbitra/schemas/outside-facts.js";
 import type { RepositorySnapshot } from "./repository.js";
 import { createHash } from "node:crypto";
 import { canonicalJson } from "@arbitra/core/config/config-store.js";
@@ -22,6 +24,14 @@ export async function requireFeatureReview(store: RunStore, requirements: Requir
   if (saved.inputFingerprint !== featureReviewInputFingerprint(requirements, exploration, snapshot)) throw new Error("FEATURE_PLAN_REVIEW_STALE");
   const review = featureReviewConsensus(requirements, snapshot, saved.reviewers, saved.explorationConflicts);
   if (review.blockingRequirementIds.length > 0 || review.limitations.length > 0) throw new Error("FEATURE_PLAN_REVIEW_UNRESOLVED");
+}
+
+/** The facts the plan says to verify: the exploration's, and those of the review of this contract when there was one. */
+export async function featureFactsToVerify(store: RunStore, requirements: RequirementsContract, exploration: FeatureExploration, snapshot: RepositorySnapshot): Promise<readonly OutsideFact[]> {
+  const descriptor = (await store.listArtifacts()).find(({ kind }) => kind === "feature-review-consensus");
+  const saved = descriptor === undefined ? undefined : await store.artifacts.get<FeatureReviewRecord>(descriptor.ref);
+  const reviewed = saved?.inputFingerprint === featureReviewInputFingerprint(requirements, exploration, snapshot) ? saved.reviewers : [];
+  return mergeOutsideFacts(exploration.outsideFacts, ...reviewed.map(({ review }) => review.outsideFacts));
 }
 
 export async function reviewFeatureRounds(requirements: RequirementsContract, snapshot: RepositorySnapshot,
@@ -89,6 +99,7 @@ export function groundFeatureReview(value: unknown, requirements: RequirementsCo
     if (anchored === null) throw new Error(`FEATURE_REVIEW_UNGROUNDED_EVIDENCE: evidence for ${decision.requirementId} must quote whole lines of ${path} exactly`);
     return anchored;
   });
+  checkOutsideFacts(review.outsideFacts, ids);
   review.documentedBehaviourConflicts = groundRequirementConflicts(review.documentedBehaviourConflicts, ids, snapshot, requirements.featureRequest);
   return review;
 }

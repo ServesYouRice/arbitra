@@ -41,6 +41,22 @@ export function inputBytesPerToken(config: RunConfig): { readonly usual: number;
   return { usual, required: Math.max(usual, REQUIRED_INPUT_BYTES_PER_TOKEN) };
 }
 
+/** Bytes of tool results a call may take from the repository unless its stage allows more. */
+export const SOURCE_READ_BYTES = 128_000;
+
+/**
+ * Bytes of tool results a call may take when it judges the whole project: as much as its model's context holds at the
+ * run's bytes a token, up to the project's size, and never less than any call may. Observed live (November 30, 2026): on
+ * a project of 1.0 MB an exploration and each of two reviewers spent 128,000 bytes, could no longer read even their own
+ * archived results, and listed the unread files as limitations, which blocked the run.
+ */
+export function wholeProjectReadBytes(config: RunConfig, modelProfileId: string, projectBytes: number): number {
+  const execution = providerExecutionSchema.parse(config.workflow["modelExecution"]);
+  const profile = Object.hasOwn(config.models, modelProfileId) ? config.models[modelProfileId] : undefined;
+  const context = Math.min(execution.maximumContextTokens ?? 128_000, profile?.limits.contextTokens ?? Number.POSITIVE_INFINITY);
+  return Math.max(SOURCE_READ_BYTES, Math.min(projectBytes, Math.floor(context * inputBytesPerToken(config).usual)));
+}
+
 /** The model stages whose effort a run may set on its own (`stageEffort`). */
 export type { EffortStage } from "./stage-effort.js";
 

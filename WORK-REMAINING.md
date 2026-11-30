@@ -219,6 +219,11 @@ From the research review; each decides a cut or a build.
   before it, so Argon's weekly limit left its units undone): watch the first live switch (the
   `model_route_switched` event on the run page, Neon's discovery units after it, no finder left out) and whether
   Antigravity's limits hold as observed (Argon's own weekly limit, the others shared).
+- **A Feature run on a large project** (built November 30, feature-exploration and feature-review 1.1.0): whether an
+  exploration and reviewers that may read more leave no limitation on a project of 1.0 MB, and what goes into
+  `outsideFacts` (nothing that a file states). Two things to decide from it: the shipped Feature templates size calls at
+  one byte a token (the audits set 2), so a stage carried 9 of 406 files; and an exploration, a Testing analysis and a
+  critic past the output ceiling still drop one record a call where a review now halves.
 - **Claude Code's cache on first calls:** 72 first calls in one run wrote 1.18M tokens and read none.
 - **Whether the critic still lacks its source** (`critic-result.citedSourceLeftOut`), if it stays: on veritra's
   227-task plan its 12 batches carried none of the 254 files the plan cites.

@@ -5,6 +5,7 @@ import { anchorLineEvidence } from "./evidence-grounding.js";
 import { groundRequirementConflicts } from "./documented-behaviour.js";
 import { NEW_FILES_ARE_NOT_SURFACES } from "./prompt-conventions.js";
 import type { PlannerCompositionPort, PlannerStage } from "./planner-context.js";
+import { checkOutsideFacts, mergeOutsideFacts, outsideFactsOutputSchema } from "./outside-facts.js";
 import type { RepositorySnapshot } from "./repository.js";
 import { requirementIndex } from "./requirement-records.js";
 
@@ -29,6 +30,7 @@ export function validateFeatureExploration(value: unknown, requirements: Require
     if (anchored === null) throw new Error(`FEATURE_EXPLORATION_UNGROUNDED_EVIDENCE: evidence for surface ${evidence.surfaceId} at ${evidence.path} lines ${evidence.startLine}-${evidence.endLine} must quote whole lines of a path that surface lists, exactly`);
     return anchored;
   });
+  checkOutsideFacts(exploration.outsideFacts, requirementIds);
   exploration.documentedBehaviourConflicts = groundRequirementConflicts(exploration.documentedBehaviourConflicts, requirementIds, snapshot, contract.featureRequest);
   return exploration;
 }
@@ -45,14 +47,14 @@ function explorationRequirements(requirements: RequirementsContract, ids: readon
 /** One exploration when it fits; otherwise durable requirement batches. Surfaces sharing an ID
  * merge by union of paths, categories and requirement links; exact evidence is retained and
  * batch metrics merge as conservative upper bounds so routing never under-reports risk. */
-export async function exploreWithContext(requirements: RequirementsContract, snapshot: RepositorySnapshot, port: PlannerCompositionPort, maximumRecords: number): Promise<FeatureExploration> {
+export async function exploreWithContext(requirements: RequirementsContract, snapshot: RepositorySnapshot, port: PlannerCompositionPort, maximumRecords: number, jsonSchema: unknown = outsideFactsOutputSchema(featureExplorationSchema.toJSONSchema(), "1.0.0")): Promise<FeatureExploration> {
   const grounded = { parse: (value: unknown) => validateFeatureExploration(value, requirements, snapshot) };
-  const full: PlannerStage = { activityId: "exploration/full", instruction: "", input: { requirements }, schema: grounded, jsonSchema: featureExplorationSchema.toJSONSchema() };
+  const full: PlannerStage = { activityId: "exploration/full", instruction: "", input: { requirements }, schema: grounded, jsonSchema };
   if (await port.fits(full)) return validateFeatureExploration(await port.call(full), requirements, snapshot);
   const ids = [...requirements.assumptions, ...requirements.ambiguities, ...requirements.acceptance].map(({ id }) => id);
   const request = (batch: readonly string[]): PlannerStage => ({ activityId: `exploration/batch/${createHash("sha256").update(JSON.stringify(batch)).digest("hex").slice(0, 24)}`,
     instruction: "Explore affected surfaces for one batch of approved Feature requirements: the complete requirement set cannot share one exploration context or response. Explore the requirement records in requirementScope.requirementIds and map every surface to recorded requirement IDs from the complete requirementIndex. Other batches are explored separately; surfaces with the same ID are merged by union, so reuse a surface ID only for the same code surface. Report the risk metrics for this batch.",
-    input: { requirements: explorationRequirements(requirements, batch) }, schema: grounded, jsonSchema: featureExplorationSchema.toJSONSchema() });
+    input: { requirements: explorationRequirements(requirements, batch) }, schema: grounded, jsonSchema });
   const batches: string[][] = []; let current: string[] = [];
   for (const id of ids) {
     if (current.length < maximumRecords && await port.fits(request([...current, id]))) { current.push(id); continue; }
@@ -74,7 +76,7 @@ export async function exploreWithContext(requirements: RequirementsContract, sna
   const evidence = [...new Map(parts.flatMap((part) => part.evidence).map((entry) => [JSON.stringify(entry), entry])).values()];
   const sum = (select: (part: FeatureExploration) => number) => parts.reduce((total, part) => total + select(part), 0);
   const conflicts = [...new Map(parts.flatMap((part) => part.documentedBehaviourConflicts).map((entry) => [JSON.stringify(entry), entry])).values()];
-  const merged = validateFeatureExploration({ summary: parts.map(({ summary }) => summary).join("\n"), evidence, limitations: [...new Set(parts.flatMap(({ limitations }) => limitations))], documentedBehaviourConflicts: conflicts,
+  const merged = validateFeatureExploration({ summary: parts.map(({ summary }) => summary).join("\n"), evidence, limitations: [...new Set(parts.flatMap(({ limitations }) => limitations))], documentedBehaviourConflicts: conflicts, ...(parts.every(({ outsideFacts }) => outsideFacts === undefined) ? {} : { outsideFacts: mergeOutsideFacts(...parts.map(({ outsideFacts }) => outsideFacts)) }),
     preflight: { affectedSurfaces: [...surfaces.values()], securitySensitiveSurfaceCount: Math.min(surfaces.size, sum(({ preflight }) => preflight.securitySensitiveSurfaceCount)),
       migrationInvolvement: parts.some(({ preflight }) => preflight.migrationInvolvement), architectureBreadth: sum(({ preflight }) => preflight.architectureBreadth), testingComplexity: sum(({ preflight }) => preflight.testingComplexity) } }, requirements, snapshot);
   await port.publish("exploration-composition", { kind: "requirement_batches_merged_by_surface", batches: batches.length, surfaces: surfaces.size, metrics: "conservative_upper_bound_of_batch_metrics" });

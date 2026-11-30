@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { requirementBehaviourConflictSchema } from "./documented-behaviour.js";
+import { outsideFactsSchema } from "./outside-facts.js";
 
 const text = z.string().refine((value) => value.trim().length > 0, "Expected nonempty text");
 const line = z.number().int().positive();
@@ -21,6 +22,7 @@ export const featureReviewSchema = z.strictObject({
   })),
   limitations: z.array(text),
   documentedBehaviourConflicts: z.array(requirementBehaviourConflictSchema).default([]),
+  outsideFacts: outsideFactsSchema,
 }).superRefine((value, context) => {
   // Naming the repeated IDs lets a repair fix them (observed live: a reviewer repeated one decision through every repair).
   const ids = value.decisions.map(({ requirementId }) => requirementId);

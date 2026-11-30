@@ -78,6 +78,13 @@ describe("Feature requirements review consensus", () => {
     expect(() => validateFeatureReview({ ...review(), decisions: [...review().decisions, ...review().decisions.slice(1)] }, requirements, snapshot)).toThrow("decided more than once: ACC");
   });
 
+  it("blocks on a limitation but not on an outside fact, which must name recorded requirements", () => {
+    const facts = { ...review(), outsideFacts: [{ toVerify: "The provider's current price", requirementIds: ["ACC"] }] };
+    expect(featureReviewConsensus(requirements, snapshot, [reviewer("a", facts), reviewer("b")])).toMatchObject({ blockingRequirementIds: [], limitations: [] });
+    expect(featureReviewConsensus(requirements, snapshot, [reviewer("a", { ...facts, limitations: ["b.ts was not read"] }), reviewer("b")]).limitations).toEqual([{ reviewerId: "a", limitation: "b.ts was not read" }]);
+    expect(() => validateFeatureReview({ ...facts, outsideFacts: [{ toVerify: "Price", requirementIds: ["invented"] }] }, requirements, snapshot)).toThrow("OUTSIDE_FACT_UNKNOWN_REQUIREMENT:invented");
+  });
+
   it("rejects a single reviewer or duplicated independence groups", () => {
     expect(() => featureReviewConsensus(requirements, snapshot, [reviewer("a")])).toThrow("FEATURE_REVIEW_INDEPENDENCE_REQUIRED");
     expect(() => featureReviewConsensus(requirements, snapshot, [reviewer("a"), { ...reviewer("b"), independenceGroup: "a" }])).toThrow("FEATURE_REVIEW_INDEPENDENCE_REQUIRED");

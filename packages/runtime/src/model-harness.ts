@@ -231,7 +231,7 @@ export class ModelHarness {
       ...(sharedStart === undefined ? {} : { sharedStart: { length: sharedStart, hash: createHash("sha256").update(compiled.text.slice(0, sharedStart)).digest("hex") } }) }, input.activityId);
     const allowedPaths = input.sourcePaths === undefined ? null : new Set(input.sourcePaths);
     const beyond = input.readBeyondSource;
-    const toolSet = allowedPaths === null ? snapshotTools(this.snapshot, this.store, input.activityId)
+    const toolSet = allowedPaths === null ? snapshotTools(this.snapshot, this.store, input.activityId, input.sourceReadBytes)
       : beyond !== undefined ? snapshotTools(this.snapshot, this.store, input.activityId, undefined, undefined, { unitPaths: allowedPaths, maximumBytes: beyond.maximumBytes, ...(beyond.reading === undefined ? {} : { reading: { unitSuppliedWhole: beyond.reading.unitSuppliedWhole } }) })
       : snapshotTools({ ...this.snapshot, files: this.snapshot.files.filter(({ path }) => allowedPaths.has(path)) }, this.store, input.activityId, undefined, new Set(this.snapshot.files.map(({ path }) => path)));
     const maximumContext = Math.min(execution.maximumContextTokens ?? 128_000, profile.limits.contextTokens ?? Number.POSITIVE_INFINITY);
@@ -254,7 +254,7 @@ export class ModelHarness {
         // a call left unrun because the tool turns were spent.
         repairCount: context.turn === 0 ? input.repairCount ?? 0 : 0,
         toolCallErrors: events.filter((event) => event.type === "tool_result" && event.turn === context.turn - 1 && !event.result.ok && event.result.error?.code !== "ZERO_RESULTS" && event.result.error?.code !== TOOL_TURN_LIMIT_REACHED).length,
-        harnessIdentity: { id: harnessProfile.id, version: harnessProfile.version, policyHash: createHash("sha256").update(JSON.stringify({ policy: harnessProfile.policy, sourcePaths: input.sourcePaths === undefined ? null : [...input.sourcePaths].sort(), historyPolicy: "archive-complete-exchanges-v1", maximumContext, ...(this.testing === undefined ? {} : { testingWritePolicy: this.testing.policyIdentity }), ...(beyond === undefined ? {} : { readBeyondSource: beyond }) })).digest("hex") },
+        harnessIdentity: { id: harnessProfile.id, version: harnessProfile.version, policyHash: createHash("sha256").update(JSON.stringify({ policy: harnessProfile.policy, sourcePaths: input.sourcePaths === undefined ? null : [...input.sourcePaths].sort(), historyPolicy: "archive-complete-exchanges-v1", maximumContext, ...(this.testing === undefined ? {} : { testingWritePolicy: this.testing.policyIdentity }), ...(beyond === undefined ? {} : { readBeyondSource: beyond }), ...(input.sourceReadBytes === undefined ? {} : { sourceReadBytes: input.sourceReadBytes }) })).digest("hex") },
       });
       return answered;
     } }, harnessProfile);

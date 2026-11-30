@@ -34,7 +34,7 @@ import { testingExecutionSchema } from "@arbitra/schemas/testing.js";
 import { requirementsApprovalSchema } from "@arbitra/schemas/feature-execution.js";
 import { requirementsDraftSchema } from "@arbitra/schemas/requirements.js";
 import { RequirementsCheckpoint } from "./requirements-checkpoint.js";
-import { AUDIT_PROTOCOL_DEFAULTS, ModelProtocols } from "./model-protocols.js";
+import { AUDIT_PROTOCOL_DEFAULTS, FEATURE_PROTOCOL_DEFAULTS, ModelProtocols } from "./model-protocols.js";
 import { readRequirementsProposal } from "./requirements-revision.js";
 import { GraphCheckpoints, validateGraphCheckpoints, type CheckpointView, type GatePolicyRegistry } from "@arbitra/core/runner/graph-checkpoints.js";
 import { checkpointPolicySchema, checkpointResponseSchema, PLAN_QUESTIONS_CHECKPOINT_ID, type CheckpointPolicy } from "@arbitra/schemas/checkpoint-policy.js";
@@ -494,12 +494,13 @@ export class Orchestrator {
     const snapshot = await snapshotRepository(original.repository, SNAPSHOT_FILE_LIMIT, { scope: config.scope, ...testingSnapshotOptions(config) });
     const repositoryDigest = snapshotDigest(snapshot);
     const mode = request.mode;
+    const protocolDefaults = mode === "feature" ? FEATURE_PROTOCOL_DEFAULTS : {};
     const targetPins = new Map<string, ProtocolPin>();
     const target = await stageIdentities(mode, config, { repositoryDigest, scope: config.scope, protocol: async (id) => {
-      const pin = await registryProtocolPin(config.protocols, id); targetPins.set(id, pin); return pin;
+      const pin = await registryProtocolPin(config.protocols, id, protocolDefaults); targetPins.set(id, pin); return pin;
     } });
     const sourceIdentities = await stageIdentities(mode, sourceConfig, { repositoryDigest: original.repositoryDigest, scope: original.scope,
-      protocol: (id) => storedProtocolPin(source, id), unpinned: async (id) => targetPins.get(id) ?? registryProtocolPin(config.protocols, id) });
+      protocol: (id) => storedProtocolPin(source, id), unpinned: async (id) => targetPins.get(id) ?? registryProtocolPin(config.protocols, id, protocolDefaults) });
     const stages = decideStages(mode, sourceIdentities, target);
     const requirements: ReplayContract["requirements"] = request.mode === "feature" && request.requirements?.decision === "reuse_approved"
       ? { decision: "reuse_approved", artifactId: request.requirements.artifactId } : { decision: "reapprove" };
@@ -513,7 +514,7 @@ export class Orchestrator {
     await store.publish(SNAPSHOT_IDENTITY_KIND, await captureSnapshotIdentity(snapshot, repositoryDigest, defaultGit));
     await this.#recordVersions(store, cliVersions);
     // Pin the exact protocol bytes the decisions were made against into the new run.
-    const protocols = new ModelProtocols(store, config.protocols);
+    const protocols = new ModelProtocols(store, config.protocols, undefined, protocolDefaults);
     for (const [id, pin] of targetPins) {
       const pinned = await protocols.resolve(id);
       if (pinned.protocolVersion !== pin.protocolVersion || pinned.protocolHash !== pin.protocolHash) throw new Error(`REPLAY_PROTOCOL_PIN_CHANGED:${id}`);

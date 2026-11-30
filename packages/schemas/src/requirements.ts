@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { requirementBehaviourConflictSchema } from "./documented-behaviour.js";
+import { outsideFactsSchema } from "./outside-facts.js";
 
 const text = z.string().refine((value) => value.trim().length > 0, "Expected nonempty text");
 const assumption = z.strictObject({ id: text, statement: text, confidence: z.enum(["low", "medium", "high"]) });
@@ -75,5 +76,6 @@ export const featureExplorationSchema = z.strictObject({
   evidence: z.array(z.strictObject({ surfaceId: text, path: text, startLine: z.number().int().positive(), endLine: z.number().int().positive(), text })),
   limitations: z.array(text),
   documentedBehaviourConflicts: z.array(requirementBehaviourConflictSchema).default([]),
+  outsideFacts: outsideFactsSchema,
 });
 export type FeatureExploration = z.infer<typeof featureExplorationSchema>;

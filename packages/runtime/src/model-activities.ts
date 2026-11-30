@@ -71,6 +71,9 @@ export interface ModelActivityRequest<T> {
    * as its stage sizes a first attempt, so optional source gives way to what is appended (an output repair's reason
    * and rejected reply). Without it, a repair is the request's own messages with `appended` added. */
   readonly refit?: (appended: readonly TransportMessage[], activityId: string) => Promise<{ readonly messages: readonly TransportMessage[]; readonly admittedAsRequired: boolean }>;
+  /** Bytes of tool results the call may take from the whole snapshot, when its stage allows more than any call may
+   * (`SOURCE_READ_BYTES`). Part of the harness policy, so of the identity. */
+  readonly sourceReadBytes?: number;
   /** Never part of the identity: the stage that composed this request splits it when a call of it runs past the time
    * limit (`timeoutMs`), so that call is not sent again whole; it fails with ModelTimeLimitError. */
   readonly splitOnTimeLimit?: boolean;

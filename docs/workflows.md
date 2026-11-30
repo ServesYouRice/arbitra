@@ -525,6 +525,22 @@ conflict. Reviewers are also told to judge each requirement, not the current cod
 live rerun, a reviewer voted to revise a correct requirement and proposed the code fix as the
 change.
 
+**What no file settles.** A limitation (something in the repository a stage could not inspect) blocks the review and
+withholds the handoff. A fact that no file can settle, such as a provider's current price or the state of a server, is
+not one: from `feature-exploration` and `feature-review` 1.1.0 (the defaults since November 30, 2026; a run pinned at
+1.0.0 goes on as it was) it goes into `outsideFacts`, as what to verify and the requirement IDs it bears on. It blocks
+nothing. The planner reads the exploration's and both reviewers' facts as `factsToVerify` and must not state one as
+settled, and `withFactsToVerify` (`packages/runtime/src/outside-facts.ts`) adds each to the plan as an open question
+that does not block (`outside-fact-001`, "Verify before relying on it: …"), again after a revision, so none is lost. An
+unread file stays a limitation. Observed live (a deployment handbook and its infrastructure, November 30, 2026): three
+reviews in a row blocked on prices and on a server that did not exist yet, beside their real objections.
+
+**Reading and splitting.** From the same versions an exploration and each reviewer may take as many bytes of tool
+results as their model's context holds at the run's `estimatedBytesPerToken`, up to the project's size, and never less
+than the 128,000 of any other call (`wholeProjectReadBytes`); the same run's stages had spent those on a project of
+1.0 MB and reported the rest as unread. A review that stops at the output ceiling goes on in halves, each a durable
+batch; a review of 36 requirements had been sent again whole and would then have dropped one requirement a call.
+
 `maximumRequirementsRevisions` defaults to one proposal per run and accepts 0–3; zero
 keeps operator-only revision. A complete independent review with unresolved requirements
 can trigger a proposal from the configured requirements model. Proposals retain explicit
