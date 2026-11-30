@@ -83,9 +83,15 @@ export function assertImplementationManifest(value: ImplementationManifest): voi
     if (!/^TASK-[0-9]{3}$/u.test(task.id) || taskIds.has(task.id)) throw new Error(`INVALID_OR_DUPLICATE_TASK_ID:${task.id}`);
     taskIds.add(task.id);
     if (task.addresses.validation.length === 0 || task.addresses.validation.some((id) => !validationIds.has(id))) throw new Error(`INVALID_TASK_VALIDATION_MAPPING:${task.id}`);
-    if (task.verification.commands.length === 0) throw new Error(`TASK_WITHOUT_VERIFICATION_COMMAND:${task.id}`);
+    // A task is proven by a command or, where none can prove it, by checks its executor reads for. Observed live (a
+    // handbook and its deployment repository, November 28, 2026): 7 of 104 tasks edit Markdown only and carry checks and
+    // no command, and the whole handoff was refused over the first.
+    if (task.verification.commands.length === 0 && verificationChecks(task).length === 0) throw new Error(`TASK_WITHOUT_VERIFICATION:${task.id}`);
   }
 }
+
+/** What an executor checks by reading, besides a task's commands; a blank entry checks nothing. */
+export function verificationChecks(task: ManifestTask): readonly string[] { return (task.verification.checks ?? []).filter((check) => check.trim() !== ""); }
 
 export function executionPolicy(value: string): ExecutionPolicy {
   return (EXECUTION_POLICIES as readonly string[]).includes(value) ? value as ExecutionPolicy : "requires_approval";

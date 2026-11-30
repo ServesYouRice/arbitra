@@ -56,6 +56,17 @@ describe("deterministic implementation renderer", () => {
     expect(tree["tasks/TASK-001/task.md"]).not.toContain("```instructions```");
   });
 
+  it("takes a task its checks prove when no command can, and refuses one with neither", () => {
+    const withVerification = (verification: ImplementationManifest["tasks"][number]["verification"]): ImplementationManifest => ({ ...fixture, tasks: fixture.tasks.map((task) => task.id === "TASK-001" ? { ...task, verification } : task) });
+    const tree = renderImplementation(withVerification({ preconditions: [], commands: [], checks: ["Read the changed passage <script>.", "  "] }), options);
+    expect(tree["tasks/TASK-001/task.md"]).toContain("No command proves this task.");
+    expect(tree["tasks/TASK-001/task.md"]).toContain("Read the changed passage &lt;script&gt;.");
+    expect(tree["AGENTS.md"]).toContain("Verification contract: no command; carry out the checks under Verification in the task contract.");
+    // A task with a command reads as before.
+    expect(renderImplementation(fixture, options)["tasks/TASK-001/task.md"]).not.toContain("No command proves this task.");
+    for (const verification of [{ commands: [] }, { commands: [], checks: [] }, { commands: [], checks: [" "] }]) expect(() => renderImplementation(withVerification(verification), options)).toThrow("TASK_WITHOUT_VERIFICATION:TASK-001");
+  });
+
   it("uses the shared glyph import and exposes dissent, provenance, null and degraded labels without colour", () => {
     const source = readFileSync(new URL("../../src/render/markdown/index.ts", import.meta.url), "utf8");
     expect(source).toContain('from "@arbitra/schemas/glyphs"');

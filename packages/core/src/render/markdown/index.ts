@@ -1,7 +1,7 @@
 import { NODE_GLYPHS, STATE_LABELS } from "@arbitra/schemas/glyphs";
 
 import type { ImplementationManifest, ManifestTask } from "../manifest.js";
-import { executionPolicy } from "../manifest.js";
+import { executionPolicy, verificationChecks } from "../manifest.js";
 import { TRUST_WARNING } from "../entrypoints/index.js";
 import { frameUntrusted, inlineCode, markdownFile } from "./neutralize.js";
 
@@ -87,7 +87,8 @@ export function renderTask(task: ManifestTask, writeScope: readonly string[], re
     "## Context", (task.context ?? []).map(frameUntrusted).join("\n\n"),
     "## Invariants", (task.invariants ?? []).map(frameUntrusted).join("\n\n"),
     "## Acceptance", task.acceptanceCriteria.map(frameUntrusted).join("\n\n"),
-    "## Verification", commands,
+    "## Verification", ...(task.verification.commands.length > 0 ? [commands]
+      : ["No command proves this task. Carry out each check below and record what it showed as the task's evidence.", verificationChecks(task).map(frameUntrusted).join("\n\n")]),
     "## Rollback", (task.rollbackPlan ?? []).map(frameUntrusted).join("\n\n"),
     "## Escalate if", (task.escalateIf ?? []).map(frameUntrusted).join("\n\n"),
   ]);

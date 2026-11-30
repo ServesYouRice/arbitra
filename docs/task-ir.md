@@ -19,7 +19,7 @@ Every link is a persisted ID reference, never a relationship re-derived by a rea
 | issue → validation | `planIR.traceability.issueToValidation` (`packages/schemas/src/plan.ts`) |
 | validation → task | `taskIR.addresses.validation` (`packages/schemas/src/task-ir.ts`) |
 | requirement → validation → task | `planIR.traceability.requirementLinks` |
-| task → evidence | `planTaskIR.expectedEvidence` and `verification.commands` |
+| task → evidence | `planTaskIR.expectedEvidence` and `verification.commands`; `verification.checks` where no command can prove the task (documentation). The handoff refuses a task with neither (`TASK_WITHOUT_VERIFICATION`) |
 
 The planner writes these links, and `packages/workflow/src/nodes/planner/traceability.ts`
 (`validateTraceability`) checks them. The Planner fails hard (`PlannerTraceabilityError`)
