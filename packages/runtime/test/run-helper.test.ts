@@ -43,6 +43,7 @@ class FakeOrchestrator implements HelperOrchestrator {
   afterResume: (runId: string) => Promise<void> = async (runId) => { await this.end(runId, "COMPLETED"); };
   readonly #observers = new Set<RunObserver>();
   readonly #live = new Map<string, () => void>();
+  readonly #endings: Promise<void>[] = [];
   constructor(readonly stateDirectory: string) {}
   store(runId: string): RunStore { return new RunStore(runsDirectoryOf(this.stateDirectory), runId); }
   async runIds(): Promise<readonly string[]> { return await listRunIds(runsDirectoryOf(this.stateDirectory)); }
@@ -66,9 +67,11 @@ class FakeOrchestrator implements HelperOrchestrator {
     if (this.#live.has(runId)) throw new Error(`RUN_ALREADY_LIVE:${runId}`);
     this.resumed.push(runId);
     await this.begin(runId, "resumed");
-    void Promise.resolve().then(() => this.afterResume(runId));
+    this.#endings.push(Promise.resolve().then(() => this.afterResume(runId)));
     return {};
   }
+  /** Every resumed run has written how it ended. */
+  async ended(): Promise<void> { while (this.#endings.length > 0) await Promise.all(this.#endings.splice(0)); }
   observe(observer: RunObserver): () => void { this.#observers.add(observer); return () => { this.#observers.delete(observer); }; }
   /** The owner's cancel, as `Orchestrator.cancel` tells its observers. */
   async cancel(runId: string): Promise<boolean> {
@@ -99,6 +102,7 @@ describe("the run helper", () => {
   let directory: string;
   let clock: FakeClock;
   let orchestrator: FakeOrchestrator;
+  let fakes: FakeOrchestrator[];
   let helpers: RunHelper[];
   const helper = async (options: Partial<ConstructorParameters<typeof RunHelper>[0]> = {}, on = orchestrator): Promise<RunHelper> => {
     const made = new RunHelper({ orchestrator: on, clock, windows: codex(room), ...options });
@@ -120,9 +124,16 @@ describe("the run helper", () => {
 
   beforeEach(async () => {
     directory = await mkdtemp(join(tmpdir(), "arbitra-helper-"));
-    clock = new FakeClock(); orchestrator = new FakeOrchestrator(directory); helpers = [];
+    clock = new FakeClock(); orchestrator = new FakeOrchestrator(directory); fakes = [orchestrator]; helpers = [];
   });
-  afterEach(async () => { for (const made of helpers) made.stop(); await rm(directory, { recursive: true, force: true }); });
+  // A test can be over while a helper is still resuming, or the run it resumed is still writing its end: removing the
+  // folder under that write was an unhandled ENOENT (seen once on a loaded machine, November 30, 2026).
+  afterEach(async () => {
+    for (const made of helpers) made.stop();
+    for (const made of helpers) for (const runId of await orchestrator.runIds()) await made.idle(runId);
+    for (const fake of fakes) await fake.ended();
+    await rm(directory, { recursive: true, force: true });
+  });
 
   it("resumes a run paused on a usage limit a minute after the reset the provider gave", async () => {
     const made = await helper();
@@ -344,7 +355,7 @@ describe("the run helper", () => {
     // The server stops: its timers go with it; the wait stays on disk.
     before.stop();
     clock.advance(10 * MINUTE);
-    const restarted = new FakeOrchestrator(directory);
+    const restarted = new FakeOrchestrator(directory); fakes.push(restarted);
     await helper({}, restarted);
     expect(clock.pending()).toBe(1);
     clock.advance(21 * MINUTE);
