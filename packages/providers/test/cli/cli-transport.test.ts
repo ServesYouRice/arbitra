@@ -166,7 +166,7 @@ describe.each(VENDORS)("%s subscription CLI transport", { timeout: 30_000 }, (ve
     // Claude Code refuses before any assistant output, so the attempt provably consumed nothing.
     expect((error as { evidence?: unknown }).evidence).toEqual(vendor === "claude-code" ? { consumption: "none", rule: "cli_usage_limit_refused" } : { consumption: "unknown" });
     // The Antigravity CLI's limits are per model, so its limit is the model's (see the Antigravity CLI specifics below).
-    const perModel = vendor === "antigravity";
+    const perModel = vendor === "antigravity" || vendor === "claude-code";
     const recorded = await f.ledger.current(f.support.transport, Date.now(), perModel ? "model-x" : undefined);
     expect(recorded).toMatchObject({ transport: f.support.transport, ...(perModel ? { modelId: "model-x" } : {}) });
     if (vendor !== "gemini") expect(recorded?.resetsAt).toBeGreaterThan(Date.now());

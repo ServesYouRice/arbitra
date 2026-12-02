@@ -52,6 +52,10 @@ export const CLI_TRANSPORT_SUPPORT: readonly CliTransportSupport[] = Object.free
     authModes: Object.freeze(["subscription_login", "oauth_token"] as const),
     loginInstruction: "Run `claude auth login` (or start `claude` and use /login) and sign in with your Claude Pro or Max account. For a separate token, run `claude setup-token` and use auth \"oauth_token\".",
     installInstruction: "Install Claude Code (https://docs.claude.com/en/docs/claude-code) so `claude` is on PATH, or set ARBITRA_CLAUDE_CODE_EXECUTABLE to its absolute path.",
+    // Observed live (December 2, 2026, Claude Code 2.1.332): Claude Fable 5.2 met its weekly limit ("You've hit your Fable
+    // limit · resets Dec 5"), while Claude Opus 5.5 on the same login still answered. Kept for the whole CLI, Fable's
+    // limit refused for three days a run whose Fable work had another route and whose reviewer was Opus.
+    limitsPerModel: true,
   }),
   Object.freeze({
     transport: "codex-cli", vendor: "codex", displayName: "Codex CLI", endpoint: "cli://codex",
