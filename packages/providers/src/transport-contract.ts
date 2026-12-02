@@ -130,8 +130,10 @@ export interface HttpRequest {
   readonly method?: "GET" | "POST";
   /** Defaults to JSON. Multipart bodies must be {@link MultipartBody}. */
   readonly bodyEncoding?: "json" | "multipart";
-  /** Defaults to JSON. Text responses (for example JSONL result files) return the raw string. */
-  readonly responseEncoding?: "json" | "text";
+  /** Defaults to JSON. Text responses (for example JSONL result files) return the raw string. A server-sent event
+   * stream (`sse`) returns the data of its events, each parsed as JSON, in order; a response that is not an event
+   * stream (an error) is read as JSON. */
+  readonly responseEncoding?: "json" | "text" | "sse";
 }
 export interface MultipartBody {
   readonly fields: Readonly<Record<string, string>>;
@@ -167,7 +169,40 @@ export class FetchHttpClient implements HttpClient {
       if (error instanceof DOMException && error.name === "TimeoutError") throw new TransportError("TIMEOUT", "Provider request timed out", true);
       throw error;
     }
-    const parsed: unknown = request.responseEncoding === "text" ? await response.text().catch(() => null) : await response.json().catch(() => null);
+    const streamed = request.responseEncoding === "sse" && (response.headers.get("content-type") ?? "").includes("text/event-stream") && response.body !== null;
+    const parsed: unknown = streamed ? await eventStreamData(response, request.signal)
+      : request.responseEncoding === "text" ? await response.text().catch(() => null) : await response.json().catch(() => null);
     return { status: response.status, headers: Object.fromEntries(response.headers.entries()), body: parsed };
   }
+}
+
+/**
+ * The data of a server-sent event stream, each event's parsed as JSON, in order; comments and events without data are
+ * skipped. A stream cut before its end throws, as a lost connection does, so the call is retried.
+ */
+async function eventStreamData(response: Response, signal: AbortSignal): Promise<unknown[]> {
+  const events: unknown[] = [];
+  const take = (block: string) => {
+    const data = block.split(/\r?\n/u).filter((line) => line.startsWith("data:")).map((line) => line.slice(line.startsWith("data: ") ? 6 : 5)).join("\n");
+    if (data !== "" && data !== "[DONE]") events.push(JSON.parse(data) as unknown);
+  };
+  const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      for (let end = /\r?\n\r?\n/u.exec(buffer); end !== null; end = /\r?\n\r?\n/u.exec(buffer)) {
+        take(buffer.slice(0, end.index));
+        buffer = buffer.slice(end.index + end[0].length);
+      }
+      if (done) break;
+    }
+  } catch (error) {
+    if (signal.aborted) throw new TransportError("CANCELLED", "Provider request cancelled", false);
+    throw error;
+  }
+  if (buffer.trim() !== "") take(buffer);
+  return events;
 }

@@ -13,6 +13,8 @@ export interface ProtocolCodec {
   encode(request: TransportRequest): unknown;
   parse(body: unknown, request: TransportRequest, headers: Readonly<Record<string, string>>): TransportResponse;
   authHeaders(apiKey: string): Readonly<Record<string, string>>;
+  /** Asks for the answer as a server-sent event stream (`stream: true`), whose events `parse` is given in order. */
+  readonly stream?: boolean;
 }
 
 export class JsonProtocolTransport implements ProviderTransport {
@@ -45,14 +47,15 @@ export class JsonProtocolTransport implements ProviderTransport {
     let url: string; let body: unknown;
     try {
       url = new URL(typeof this.codec.path === "string" ? this.codec.path : this.codec.path(request), this.endpoint).toString();
-      body = this.codec.encode(request);
+      const encoded = this.codec.encode(request);
+      body = this.codec.stream === true ? { ...encoded as Record<string, unknown>, stream: true } : encoded;
     } catch (error) {
       throw new TransportError("INVALID_REQUEST", error instanceof Error ? error.message : "Invalid provider request", false, null, noUsage("request_not_encoded"));
     }
     let response: HttpResponse;
     try {
       response = await this.client.send({
-        url, headers: this.codec.authHeaders(apiKey), body, signal,
+        url, headers: this.codec.authHeaders(apiKey), body, signal, ...(this.codec.stream === true ? { responseEncoding: "sse" as const } : {}),
       });
     } catch (error) {
       if (signal.aborted || (error instanceof Error && error.name === "AbortError")) throw new TransportError("CANCELLED", "Provider request cancelled", false);

@@ -512,8 +512,9 @@ first model of the other group that the CLI lists as its fallback (Argon for Neo
 Argon), on the same endpoint; a person can take it away there, and then the finder is left out as before. The
 fallback is another model by design (`FALLBACK_IS_ANOTHER_MODEL` says so): Neon and Argon are not offered
 through Gemini's API. Both share Google's `rateLimits` in the scheduler. The CLI limit ledger
-(`packages/providers/src/transports/cli/limits.ts`) records the Antigravity CLI's limits per model
-(`limitsPerModel` in `support.ts`), and preflight says a model at its limit as a warning, refusing the run only
+(`packages/providers/src/transports/cli/limits.ts`) records the Antigravity CLI's and Claude Code's limits per model
+(`limitsPerModel` in `support.ts`; Claude Fable 5.2 met a weekly limit of its own on December 2, 2026, while Claude
+Opus 5.5 on the same login still answered), and preflight says a model at its limit as a warning, refusing the run only
 when every model it calls through that CLI is out until a known time
 (`SUBSCRIPTION_CLI_USAGE_LIMIT_REACHED`).
 
@@ -714,6 +715,11 @@ engine support and unsuccessful checks remain visible as coverage gaps.
   scheduler: runs side by side (one process each, as the P20 runners are) do not share
   `maxConcurrent`, the per-minute rates or a retry hint. Only an exhausted usage window is
   shared, through the CLI limit ledger.
+- The Anthropic Messages codec asks for its answer as a stream (`stream: true`) and builds the message from the
+  events (`messageFromEvents`); a stream cut short or broken off by an `error` event is retried. Node's fetch gives up
+  on a reply whose headers take more than five minutes, and a whole answer sends them only when it is done: observed
+  live (December 2, 2026), every Claude Fable 5.2 call that wrote for longer failed as "fetch failed". A batch request
+  carries no stream.
 - Only the Anthropic Messages codec marks the prompt cache (`cache_control`, five minutes): at
   the end of the system prompt, at the end of the start every call of a stage sends alike, and at
   the request's end, which each later turn of a tool loop reads back. The shared start is the

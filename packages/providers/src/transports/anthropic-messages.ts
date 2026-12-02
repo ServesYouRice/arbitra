@@ -1,4 +1,4 @@
-import type { HttpClient, TransportConfiguration, TransportMessage } from "../transport-contract.js";
+import { TransportError, type HttpClient, type TransportConfiguration, type TransportMessage } from "../transport-contract.js";
 import { JsonProtocolTransport, assertOutputComplete, array, number, object, response, string, type ProtocolCodec } from "./json-transport.js";
 
 /**
@@ -40,8 +40,67 @@ function sharedStartBlocks(message: TransportMessage): string | readonly unknown
   return end === message.content.length ? [shared] : [shared, { type: "text", text: message.content.slice(end) }];
 }
 
+/**
+ * The message a streamed answer builds, from its events in order: the same object a request without `stream` returns.
+ * A stream that ends before `message_stop`, or carries an `error` event (an overload mid-answer), throws a retryable
+ * error, as a lost connection does.
+ */
+export function messageFromEvents(events: readonly unknown[]): Record<string, unknown> {
+  // Typed by assertion, so the checker does not narrow it to null from its first value inside the loop.
+  let message = null as Record<string, unknown> | null;
+  const blocks: Record<string, unknown>[] = [];
+  const json: string[] = [];
+  let stopped = false;
+  for (const event of events) {
+    const entry = object(event, "anthropic stream event");
+    switch (entry["type"]) {
+      case "message_start": message = { ...object(entry["message"], "message_start message"), content: blocks }; break;
+      case "content_block_start": {
+        const index = number(entry["index"]) ?? blocks.length;
+        blocks[index] = { ...object(entry["content_block"], "content block") };
+        json[index] = "";
+        break;
+      }
+      case "content_block_delta": {
+        const index = number(entry["index"]) ?? -1;
+        const block = blocks[index]; const delta = object(entry["delta"], "content block delta");
+        if (block === undefined) throw new Error("anthropic stream delta before its block");
+        if (delta["type"] === "text_delta") block["text"] = `${string(block["text"]) ?? ""}${string(delta["text"]) ?? ""}`;
+        else if (delta["type"] === "thinking_delta") block["thinking"] = `${string(block["thinking"]) ?? ""}${string(delta["thinking"]) ?? ""}`;
+        else if (delta["type"] === "signature_delta") block["signature"] = `${string(block["signature"]) ?? ""}${string(delta["signature"]) ?? ""}`;
+        else if (delta["type"] === "input_json_delta") json[index] = `${json[index] ?? ""}${string(delta["partial_json"]) ?? ""}`;
+        break;
+      }
+      case "content_block_stop": {
+        const index = number(entry["index"]) ?? -1;
+        const block = blocks[index];
+        if (block?.["type"] === "tool_use" && (json[index] ?? "") !== "") block["input"] = JSON.parse(json[index] ?? "") as unknown;
+        break;
+      }
+      case "message_delta": {
+        if (message === null) throw new Error("anthropic stream delta before message_start");
+        message = { ...message, ...object(entry["delta"] ?? {}, "message delta"), usage: { ...object(message["usage"] ?? {}, "usage"), ...object(entry["usage"] ?? {}, "usage") } };
+        break;
+      }
+      case "message_stop": stopped = true; break;
+      case "error": {
+        const error = object(entry["error"] ?? {}, "stream error");
+        throw new TransportError("HTTP", `anthropic stream error: ${string(error["type"]) ?? "unknown"}: ${string(error["message"]) ?? ""}`.slice(0, 400), true);
+      }
+      default: break;
+    }
+  }
+  if (message === null || !stopped) throw new TransportError("HTTP", "anthropic stream ended before message_stop", true);
+  return message;
+}
+
 export const anthropicMessagesCodec: ProtocolCodec = {
   id: "anthropic-messages", path: "messages",
+  // Streamed, so a long answer is not cut off. Node's fetch gives up on a reply whose headers take more than five
+  // minutes, and an answer sent whole sends its headers only when it is done: observed live (December 2, 2026), every
+  // Claude Fable 5.2 call through the API that wrote for longer failed three times as "fetch failed" and paused its
+  // run, while short ones answered. A stream sends its headers at once and keeps the connection busy with its events.
+  stream: true,
   authHeaders: (key) => ({ "x-api-key": key, "anthropic-version": "2023-06-01" }),
   encode(request) {
     const system = request.messages.filter(({ role }) => role === "system").map(({ content }) => content).join("\n");
@@ -80,7 +139,7 @@ export const anthropicMessagesCodec: ProtocolCodec = {
       cache_control: { type: "ephemeral" } };
   },
   parse(body, request, headers) {
-    const root = object(body, "anthropic response");
+    const root = Array.isArray(body) ? messageFromEvents(body) : object(body, "anthropic response");
     assertOutputComplete(root["stop_reason"] === "max_tokens");
     if (!Array.isArray(root["content"])) throw new Error("anthropic response content must be an array");
     let text: string | null = null; const calls: { id: string; name: string; arguments: unknown; providerState?: AnthropicState }[] = []; const thinking: unknown[] = [];
