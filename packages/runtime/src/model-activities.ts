@@ -74,6 +74,10 @@ export interface ModelActivityRequest<T> {
   /** Bytes of tool results the call may take from the whole snapshot, when its stage allows more than any call may
    * (`SOURCE_READ_BYTES`). Part of the harness policy, so of the identity. */
   readonly sourceReadBytes?: number;
+  /** Not itself part of the identity: this call's stage records what it left unread. So an output repair, a new
+   * conversation that has read nothing itself, is told which files the rejected attempts read (`filesRead`), and where
+   * tool exchanges are archived to fit, that what they read counts. */
+  readonly keepsReads?: boolean;
   /** Never part of the identity: the stage that composed this request splits it when a call of it runs past the time
    * limit (`timeoutMs`), so that call is not sent again whole; it fails with ModelTimeLimitError. */
   readonly splitOnTimeLimit?: boolean;

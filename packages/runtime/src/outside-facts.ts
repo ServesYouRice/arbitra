@@ -1,6 +1,7 @@
 import { compareSemver } from "@arbitra/protocols/versioning.js";
 import type { OutsideFact } from "@arbitra/schemas/outside-facts.js";
 import type { PlanIR } from "@arbitra/schemas/plan.js";
+import { LIMITATIONS_DEFINITION } from "./prompt-conventions.js";
 
 /**
  * Facts a Feature run cannot read in the repository.
@@ -16,6 +17,27 @@ export const OUTSIDE_FACTS_FROM = "1.1.0";
 
 export function asksOutsideFacts(protocolVersion: string): boolean {
   try { return compareSemver(protocolVersion, OUTSIDE_FACTS_FROM) >= 0; } catch { return false; }
+}
+
+/**
+ * What 1.2.0 adds: what reading leaves that is no gap. Observed live (November 30, 2026): an exploration that had read
+ * every file recorded that it counted line numbers by hand, and others that a template's values were masked. Each withholds
+ * the handoff, though arbitra corrects line numbers itself and no model can see a masked value.
+ */
+export const NOT_LIMITATIONS_FROM = "1.2.0";
+/** Whether what a call read counts through its output repairs and its archived history (`keepsReads`), at this protocol version. */
+export function countsWhatWasRead(protocolVersion: string): boolean {
+  try { return compareSemver(protocolVersion, NOT_LIMITATIONS_FROM) >= 0; } catch { return false; }
+}
+
+export function notLimitationsRule(voting: boolean): string {
+  return `arbitra ${voting ? "finds each quotation in its file and corrects its line numbers: quote exactly, give the closest line numbers you have, do not search only to find them," : "checks each quotation against its file and corrects line numbers that are a few lines off: quote exactly"} and do not record line numbers as a limitation. A value shown as [REDACTED:...] was masked on purpose before any model saw it. It is not a limitation: where a requirement turns on it, record in outsideFacts what its owner must check in the file.`;
+}
+
+/** How a stage is told to record limitations and outside facts, at its protocol's version. `voting`: it also decides requirements. */
+export function limitationsRule(protocolVersion: string, voting: boolean): string {
+  if (!asksOutsideFacts(protocolVersion)) return LIMITATIONS_DEFINITION;
+  return `${LIMITATIONS_DEFINITION} ${outsideFactsRule(voting)}${compareSemver(protocolVersion, NOT_LIMITATIONS_FROM) >= 0 ? ` ${notLimitationsRule(voting)}` : ""}`;
 }
 
 /** What 1.1.0 adds to the instruction of an exploration or a review. `voting`: the stage also decides requirements. */

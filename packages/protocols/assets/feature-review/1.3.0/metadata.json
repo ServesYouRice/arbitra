@@ -1,0 +1,6 @@
+{
+  "author": "Arbitra",
+  "date": "2026-12-01",
+  "rationale": "A reviewer's precision of a requirement it accepts is a refinement the plan carries, not a vote to revise. Observed on a real project (November and December 2026): each review asked for a few requirements to be more precise, which blocks, and the next review asked for others.",
+  "compatibilityNotes": ["Feature review schema version 1", "Requirements Contract version 1", "the output schema gains refinements, absent from 1.0.0 to 1.2.0", "a run pinned at 1.0.0, 1.1.0 or 1.2.0 is sent what it was sent"]
+}

@@ -10,11 +10,11 @@ import { OUTPUT_TOKENS_PER_RECORD, outputRecordLimit, replanOnOutputLimit, stage
 import { exploreWithContext, validateFeatureExploration } from "./feature-exploration.js";
 import { harnessStagePort } from "./staged-model-port.js";
 import { featureReviewInputFingerprint } from "./feature-review.js";
-import { asksOutsideFacts, outsideFactsOutputSchema, outsideFactsRule } from "./outside-facts.js";
+import { asksOutsideFacts, countsWhatWasRead, limitationsRule, outsideFactsOutputSchema } from "./outside-facts.js";
 import type { RequirementsCheckpoint } from "./requirements-checkpoint.js";
 import type { RepositorySnapshot } from "./repository.js";
 import type { RunStore } from "./run-store.js";
-import { DOCUMENTED_BEHAVIOUR_RULE, documentedBehaviourConflicts, LIMITATIONS_DEFINITION, NEW_FILES_ARE_NOT_SURFACES, REQUIREMENT_BEHAVIOUR_CONFLICTS } from "./prompt-conventions.js";
+import { DOCUMENTED_BEHAVIOUR_RULE, documentedBehaviourConflicts, NEW_FILES_ARE_NOT_SURFACES, REQUIREMENT_BEHAVIOUR_CONFLICTS } from "./prompt-conventions.js";
 
 export async function modelFeatureExploration(store: RunStore, config: RunConfig, snapshot: RepositorySnapshot,
   checkpoint: RequirementsCheckpoint, options: { readonly modelProfileId: string; readonly signal: AbortSignal; readonly harness?: ModelHarness; readonly transport?: TransportFactoryOptions }) {
@@ -28,14 +28,15 @@ export async function modelFeatureExploration(store: RunStore, config: RunConfig
   const maximum = Math.floor(Math.min(execution.maximumContextTokens ?? 128_000, profile.limits.contextTokens ?? Number.POSITIVE_INFINITY) * 0.8);
   const identity = featureReviewInputFingerprint(requirements, {}, snapshot);
   const conflicts = `${DOCUMENTED_BEHAVIOUR_RULE} ${documentedBehaviourConflicts("request")} ${REQUIREMENT_BEHAVIOUR_CONFLICTS}`;
-  // What 1.1.0 changes; a run pinned earlier sends and reads what it always did.
+  // What 1.1.0 and 1.2.0 change; a run pinned earlier sends and reads what it always did.
   const asksFacts = asksOutsideFacts(protocol.protocolVersion);
-  const limitations = asksFacts ? `${LIMITATIONS_DEFINITION} ${outsideFactsRule(false)}` : LIMITATIONS_DEFINITION;
+  const limitations = limitationsRule(protocol.protocolVersion, false);
   const outputSchema = outsideFactsOutputSchema(featureExplorationSchema.toJSONSchema(), protocol.protocolVersion);
   // The one-call exploration keeps its identity when it fits; otherwise complete requirement
   // records are explored in durable batches and surfaces merge by identity without omission.
   const port = harnessStagePort({ store, harness, snapshot, protocol, modelProfileId: options.modelProfileId, signal: options.signal, effort: "medium", maximumInputTokens: maximum,
     ...(asksFacts ? { sourceReadBytes: wholeProjectReadBytes(config, options.modelProfileId, snapshot.files.reduce((sum, { byteLength }) => sum + byteLength, 0)) } : {}),
+    ...(countsWhatWasRead(protocol.protocolVersion) ? { keepsReads: true } : {}),
     stagePrefix: `feature/exploration/${identity}`, artifactPrefix: "feature-", nodeId: "targeted_exploration",
     instructionSuffix: `Ground every existing path in exact source evidence and report limitations honestly. ${conflicts} ${NEW_FILES_ARE_NOT_SURFACES} ${limitations}`,
     full: { stageActivityId: "exploration/full", activityId: `feature/exploration/${identity}`, input: { requirements }, schema: { parse: (value: unknown) => validateFeatureExploration(value, requirements, snapshot) }, outputSchema, contextArtifact: "feature-exploration-context",

@@ -32,5 +32,15 @@ describe("documented-behaviour conflicts", () => {
     expect(() => groundBehaviourConflicts([conflict({ ...docComment, text: "A session never expires." })], snapshot)).toThrow("documentedBehaviourConflicts[0].documentation.text");
     expect(() => groundRequirementConflicts([{ requirementIds: ["AC-9"], contractPosition: "adopts_code", ...conflict(docComment) }], new Set(["AC-1"]), snapshot, request)).toThrow("DOCUMENTED_BEHAVIOUR_CONFLICT_UNKNOWN_REQUIREMENT");
     expect(documentedBehaviourConflictSchema.safeParse({ documentation: { path: null, startLine: 1, endLine: null, text: "x" }, code: docComment, explanation: "x" }).success).toBe(false);
+    expect(documentedBehaviourConflictSchema.safeParse({ documentation: { path: "src/session.js", startLine: 1, endLine: null, text: "x" }, code: docComment, explanation: "x" }).success).toBe(false);
+  });
+
+  it("finds documentation that names its file and no lines, and far quotations only where a stage asks for it", () => {
+    expect(groundBehaviourConflicts([conflict({ ...docComment, startLine: null, endLine: null, text: "valid strictly before its expiry" })], snapshot)[0]).toMatchObject({ documentation: docComment });
+    expect(() => groundBehaviourConflicts([conflict({ ...docComment, startLine: null, endLine: null, text: "A session never expires." })], snapshot)).toThrow("in the file once when its lines are null");
+    const far = { ...snapshot, files: [{ path: "src/session.js", lines: [...lines, ...Array.from({ length: 20 }, () => "")], lineStartBytes: [0], byteLength: 1 }] };
+    const cited = [conflict({ ...docComment, startLine: 20, endLine: 20 })];
+    expect(() => groundBehaviourConflicts(cited, far)).toThrow("documentedBehaviourConflicts[0].documentation.text");
+    expect(groundBehaviourConflicts(cited, far, undefined, true)[0]).toMatchObject({ documentation: docComment });
   });
 });

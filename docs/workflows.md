@@ -533,7 +533,26 @@ nothing. The planner reads the exploration's and both reviewers' facts as `facts
 settled, and `withFactsToVerify` (`packages/runtime/src/outside-facts.ts`) adds each to the plan as an open question
 that does not block (`outside-fact-001`, "Verify before relying on it: …"), again after a revision, so none is lost. An
 unread file stays a limitation. Observed live (a deployment handbook and its infrastructure, November 30, 2026): three
-reviews in a row blocked on prices and on a server that did not exist yet, beside their real objections.
+reviews in a row blocked on prices and on a server that did not exist yet, beside their real objections. From 1.2.0 (the
+same day) a stage is also told that line numbers and values arbitra masked are not limitations: an exact excerpt is
+located in its file (`locateLineEvidence`: near the stated lines, and for a reviewer anywhere it is the only one) and
+grounded as the whole lines it is on, and a masked value a requirement turns on is an
+outside fact for the owner to check. A quotation that stopped inside its last line had been refused, and its repair sent
+the whole review again. A quotation that names its file and leaves its lines null is located the same way where the file
+holds it once (`locateUnstated`), and from 1.2.0 an output repair is told which files the rejected attempts read
+(`keepsReads`), and a call whose earlier tool exchanges were archived to fit its context that they count as read.
+Observed live (December 1, 2026): a review that had read every file was refused for three quotations without line
+numbers, and its repair, a new conversation, recorded those files as unread, which blocks; another recorded the files of
+its archived exchanges.
+
+**What a reviewer would add.** A vote to revise blocks. From `feature-review` 1.3.0 (the default since December 1, 2026)
+a reviewer votes so when a requirement, as written, is wrong, unsafe, cannot be checked or leaves out something the
+request asks for. A requirement that is right and could only be more precise is accepted, and the precision goes into
+`refinements` (what must also hold, and the requirement IDs). It blocks nothing: the planner must carry every refinement
+in a task for its requirements, a revision of the plan keeps to the same rule, and the critic reports each one that no
+task carries (`packages/runtime/src/refinements.ts`). Observed live (the same run as above): one reviewer accepted 31 of
+34 requirements and asked for three more precise; with those words in, it accepted 30 and asked for four others, and
+each round reads the whole project again.
 
 **Reading and splitting.** From the same versions an exploration and each reviewer may take as many bytes of tool
 results as their model's context holds at the run's `estimatedBytesPerToken`, up to the project's size, and never less

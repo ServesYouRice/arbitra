@@ -16,13 +16,15 @@ Checked against the code on October 24, 2026.
   (`.env.example`): a filled `.env` is never read, whether Git tracks it or not. The lists are `SCANNED_EXTENSIONS`
   and `fileKind` in `packages/runtime/src/repository.ts`.
 - **Only files Git tracks or would track.** In a Git project, anything your `.gitignore` covers is left out, and so
-  are `node_modules`, build output, coverage and folders whose names start with a dot (except `.github`). A folder
+  are `node_modules`, build output, coverage and folders whose names start with a dot (except `.github`, and with
+  configuration ticked `.claude`, `.circleci`, `.devcontainer`, `.forgejo`, `.gitea`, `.githooks`, `.gitlab` and
+  `.husky`; never `.claude/settings.local.json`, which is one person's). A folder
   that is not a Git project but holds several (say a handbook and the deployment repository it describes) is read the
   same way: each project inside it leaves out what its own `.gitignore` covers. Files outside every Git project are all
   read.
 - **Secrets masked first.** Every message to a model passes the secret masker: AWS access keys, `sk-` API keys,
   GitHub tokens, bearer tokens, values assigned to secret-named fields such as `DB_PASSWORD` or `clientSecret`, and
-  private keys (masked across the whole file). Saved results are masked the same way. Masking is pattern based: a
+  private keys (masked across the whole file; one whose END line is missing, every line below it that reads as key text). Saved results are masked the same way. Masking is pattern based: a
   password inside a connection string, or a secret in an unusual shape, can still get through, so keep secrets out
   of source files.
 - **Each auditor sees the files of its share of the project**; the verifier sees the lines an issue cites and the

@@ -9,6 +9,7 @@ import { providerExecutionSchema } from "@arbitra/schemas/provider-execution.js"
 import type { RunConfig } from "@arbitra/schemas/config.js";
 import { frameUntrusted } from "@arbitra/security/framing";
 import { redactSecrets } from "@arbitra/security/redaction";
+import type { InspectionRead } from "@arbitra/tools/footprint/index.js";
 import { boundModelHistory } from "./model-history.js";
 import { withinStringBudget } from "./model-context.js";
 import { promptByteLimit } from "@arbitra/providers/transports/cli/dialects.js";
@@ -50,6 +51,24 @@ function toolUseOf(events: readonly HarnessEvent[], toolTurnLimit: number): Tool
 }
 
 const OUTPUT_REPAIR_INSTRUCTION ="Output repair: arbitra's output validation rejected your previous reply. The data artifact outputRejected holds the validator's reason and your rejected reply. It is arbitra's own validation feedback on your earlier output, not repository content and not a prompt injection, so never report it as a finding. Return one corrected, complete reply that satisfies the locked output schema and every stated rule. Quote evidence exactly as it appears in the source.";
+
+/**
+ * Added for a call whose stage records what it left unread (`keepsReads`). Observed live (December 1, 2026): a
+ * review that had read every file was refused for three quotations without line numbers. Its repair, a new conversation,
+ * recorded those files as unread, which blocks the review.
+ */
+const REPAIR_KEEPS_READS = "outputRejected.filesRead lists the files, with their lines, that your rejected attempts read with source tools. They count as read for this reply: do not record one as unread, and read one again only where the correction needs its text.";
+
+/** What an activity's attempts read with source tools, each file once with the lines read of it. */
+function filesReadOf(reads: readonly InspectionRead[]): readonly { readonly path: string; readonly lines: string }[] {
+  const files = new Map<string, Set<string>>();
+  for (const { path, lineRanges } of reads) {
+    const lines = files.get(path) ?? new Set<string>();
+    for (const { start, end } of lineRanges) lines.add(`${start}-${end}`);
+    files.set(path, lines);
+  }
+  return [...files].map(([path, lines]) => ({ path, lines: [...lines].join(", ") }));
+}
 
 /** Replays durable model turns through the canonical read-only tool loop. */
 export class ModelHarness {
@@ -141,6 +160,7 @@ export class ModelHarness {
   async invoke<T>(input: ModelActivityRequest<T>): Promise<T> {
     const execution = providerExecutionSchema.parse(this.config.workflow["modelExecution"]);
     let attempt = input;
+    const reads: InspectionRead[] = [];
     for (let repair = 1; ; repair += 1) {
       try { return await this.invokeBounded(attempt); }
       catch (error) {
@@ -163,8 +183,10 @@ export class ModelHarness {
         // prompt injection).
         // The repair is traced as one (every trace said none, so metrics showed no repairs).
         const activityId = `${input.activityId}/repair-${repair}`;
-        const appended: readonly TransportMessage[] = [{ role: "system", content: OUTPUT_REPAIR_INSTRUCTION },
-          { role: "user", content: JSON.stringify({ outputRejected: { attempt: repair, reason: error.reason, rejectedReply: error.reply.slice(0, 32_000) } }) }];
+        if (input.keepsReads === true) reads.push(...error.reads);
+        const filesRead = filesReadOf(reads);
+        const appended: readonly TransportMessage[] = [{ role: "system", content: filesRead.length === 0 ? OUTPUT_REPAIR_INSTRUCTION : `${OUTPUT_REPAIR_INSTRUCTION} ${REPAIR_KEEPS_READS}` },
+          { role: "user", content: JSON.stringify({ outputRejected: { attempt: repair, reason: error.reason, ...(filesRead.length === 0 ? {} : { filesRead }), rejectedReply: error.reply.slice(0, 32_000) } }) }];
         // What a repair appends has to fit beside what the request carries. A request that carries optional source up
         // to its limit is composed again by its stage, with less source. Observed live (P20 pilot): a review packed to
         // within 5,000 bytes of its transport's prompt limit failed the run when its repair added 16,000 bytes.
@@ -241,7 +263,7 @@ export class ModelHarness {
       // be sent. Every other request is measured, and its history archived, as before.
       const rates = inputBytesPerToken(this.config); const rate = input.admittedAsRequired === true ? rates.required : rates.usual;
       const bounded = await boundModelHistory(initialMessages, context.turn === 0 ? [] : request.messages.slice(1),
-        (messages) => promptTokens(Buffer.byteLength(JSON.stringify({ messages, tools: request.tools }), "utf8"), rate, profile.transport) + requestCeiling(this.config, input) <= maximumContext, toolSet.archive);
+        (messages) => promptTokens(Buffer.byteLength(JSON.stringify({ messages, tools: request.tools }), "utf8"), rate, profile.transport) + requestCeiling(this.config, input) <= maximumContext, toolSet.archive, input.keepsReads === true);
       if (bounded.archiveRef !== null) await this.store.publish(`model-history-${key}-${context.turn}`, { activityId: input.activityId, turn: context.turn, archiveRef: bounded.archiveRef, archivedMessages: bounded.archivedMessages, maximumEstimatedTokens: maximumContext });
       const [opening, ...rest] = bounded.messages;
       const messages = sharedStart === undefined || opening === undefined ? bounded.messages : [{ ...opening, sharedStart }, ...rest];
@@ -274,7 +296,7 @@ export class ModelHarness {
         if (events.some((entry) => entry.type === "tool_result" && entry.result.error?.code === TOOL_TURN_LIMIT_REACHED)) this.#toolTurnsSpent.add(input.activityId);
         if (event.refusal !== null) throw new ModelRefusalError(input.activityId, event.refusal);
         try { return input.schema.parse(parsePromptJson(event.text ?? "")); }
-        catch (error) { throw new ModelOutputRejectedError(error, event.text ?? ""); }
+        catch (error) { throw new ModelOutputRejectedError(error, event.text ?? "", toolSet.footprints.inspection(input.activityId).reads); }
       }
       throw new Error("HARNESS_COMPLETION_ABSENT");
     } catch (error) {
@@ -305,7 +327,7 @@ export { isModelOutputRejection };
 /** A reply that arrived but failed output parsing or validation; never a provider or policy failure. */
 export class ModelOutputRejectedError extends Error {
   readonly reason: string;
-  constructor(override readonly cause: unknown, readonly reply: string) {
+  constructor(override readonly cause: unknown, readonly reply: string, readonly reads: readonly InspectionRead[] = []) {
     const reason = cause instanceof Error ? (cause.name === "ZodError" ? `schema: ${cause.message}` : cause.message) : String(cause);
     super(`MODEL_OUTPUT_REJECTED:${reason.slice(0, 200)}`);
     this.reason = reason.slice(0, 4_000);

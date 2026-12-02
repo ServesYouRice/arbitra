@@ -122,6 +122,32 @@ describe("durable canonical model harness", () => {
   });
 
 
+  it("tells a repair what the rejected attempts read, where the stage records what it left unread", async () => {
+    // Observed live: a repair reads nothing itself, so a review that had read every file came back with those files unread.
+    const two = { root: "fixture", files: [...snapshot.files, { path: "b.ts", lines: ["const other = 1;", "const third = 2;"], lineStartBytes: [0, 17], byteLength: 33 }] };
+    for (const keeps of [true, false]) {
+      const { create, send, requests } = await setup(2, 0, 2, two);
+      const call = (path: string) => ({ output_text: "", output: [{ type: "function_call", call_id: `call-${path}`, name: "repo_read_file", arguments: JSON.stringify({ path }) }], usage: { input_tokens: 10, output_tokens: 10 } });
+      const text = (value: string) => ({ output_text: value, usage: { input_tokens: 10, output_tokens: 10 } });
+      // It reads a.ts and is rejected, reads b.ts in the repair and is rejected again, then answers.
+      const replies = [call("a.ts"), text("No JSON here."), call("b.ts"), text("Still none."), text('{"answer":"repaired"}')];
+      send.mockImplementation(async (value) => { requests.push(value); return { status: 200, headers: {}, body: replies[requests.length - 1] }; });
+      const review = { ...request(), activityId: "auditor-a/review", ...(keeps ? { keepsReads: true } : {}) };
+      expect(await create().invoke(review)).toEqual({ answer: "repaired" });
+      const sent = requests.map(({ body }) => JSON.stringify(body));
+      expect(sent[2]?.includes("They count as read for this reply")).toBe(keeps);
+      expect(sent[2]?.includes("filesRead")).toBe(keeps);
+      if (keeps) {
+        const read = (body: string | undefined) => body?.replaceAll("\\", "") ?? "";
+        expect(read(sent[2])).toContain('"filesRead":[{"path":"a.ts","lines":"1-1"}]');
+        expect(read(sent[4])).toContain('"filesRead":[{"path":"a.ts","lines":"1-1"},{"path":"b.ts","lines":"1-2"}]');
+      }
+      // A restarted harness composes the same repairs and replays every turn without new spend.
+      expect(await create().invoke(review)).toEqual({ answer: "repaired" });
+      expect(requests).toHaveLength(5);
+    }
+  });
+
   it("has a request with a refit compose its output repair again, under the repair's own activity", async () => {
     // A stage that carries optional source up to its limit sends its repair with less of it.
     const { create, send, requests } = await setup(2, 0, 1);

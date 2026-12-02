@@ -215,19 +215,41 @@ export function redactNamedValue(name: string, value: string): string {
   return assigned.startsWith(prefix) ? assigned.slice(prefix.length) : own;
 }
 
+const KEY_BEGIN = /-----BEGIN [A-Z ]*PRIVATE KEY-----/u;
+const KEY_END = /-----END [A-Z ]*PRIVATE KEY-----/u;
+/** A line that can only be part of a key: base64 and nothing else, whatever indents, comments or quotes it, or a PEM header. */
+function readsAsKeyText(line: string): boolean {
+  const core = line.replace(/^[\s#*;|>"'`/+-]+/u, "").replace(/(?:\\[nr]|[\s"'`,;+\\])+$/u, "");
+  return /^[A-Za-z0-9+/=]*$/u.test(core) || /^(?:Proc-Type|DEK-Info):/u.test(core);
+}
+/** A line holding a run of key text long enough to be one: base64 of 40 characters, or of 24 that mix cases and digits. */
+function holdsKeyText(line: string): boolean {
+  return [...line.matchAll(/[A-Za-z0-9+/=]{24,}/gu)].some(([run]) => run.length >= 40 || /[a-z]/u.test(run) && /[A-Z]/u.test(run) && /[0-9]/u.test(run));
+}
+
 /**
  * Masks every line of a private key block in a whole file, keeping the line count, so that redaction applied later to
  * one line at a time (a line of a discovery prompt, a range a tool reads) never sees a key's body without its BEGIN
- * and END markers. A block without its END runs to the end of the file.
+ * and END markers.
+ *
+ * A block without its END masks the lines after it that read as key text, and any later line that holds some. It once
+ * masked the rest of the file. Observed live (November 30, 2026): a template's comment shows only a key's BEGIN line, so
+ * the fields below it were hidden, and a reviewer could not check a list of them.
  */
 export function maskPrivateKeyBlocks(text: string): string {
-  if (!/-----BEGIN [A-Z ]*PRIVATE KEY-----/u.test(text)) return text;
+  if (!KEY_BEGIN.test(text)) return text;
   const lines = text.split("\n");
+  const lastEnd = lines.findLastIndex((line) => KEY_END.test(line));
   let inside = false;
-  return lines.map((line) => {
-    const begins = /-----BEGIN [A-Z ]*PRIVATE KEY-----/u.test(line);
-    if (!inside && !begins) return line;
-    inside = !/-----END [A-Z ]*PRIVATE KEY-----/u.test(line);
+  let unfinished = false;
+  let following = false;
+  return lines.map((line, index) => {
+    if (inside || KEY_BEGIN.test(line)) {
+      if (index > lastEnd) { unfinished = true; following = true; } else inside = !KEY_END.test(line);
+    } else if (unfinished) {
+      following = following && readsAsKeyText(line) || holdsKeyText(line);
+      if (!following) return line;
+    } else return line;
     return line.endsWith("\r") ? "[REDACTED:private_key]\r" : "[REDACTED:private_key]";
   }).join("\n");
 }

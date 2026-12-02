@@ -78,6 +78,50 @@ describe("Feature requirements review consensus", () => {
     expect(() => validateFeatureReview({ ...review(), decisions: [...review().decisions, ...review().decisions.slice(1)] }, requirements, snapshot)).toThrow("decided more than once: ACC");
   });
 
+  it("takes an exact excerpt of lines as the whole lines it is on, wherever its file holds it", () => {
+    // Observed live: a quotation that stopped inside its last line refused a whole review, and its repair sent it all again.
+    const lines = ["# Holds the public certificate and nothing else.", "# NEVER put a private key here. The key stays in the", "# manager and the offline copy, next to the age key. The cluster never needs it.", ...Array.from({ length: 20 }, (_, index) => `value-${index}: repeated text`), "repeated text of one line", "    indented: statement"];
+    const long = { root: "unused", files: [...snapshot.files, { path: "b.yaml", lines, byteLength: 1, lineStartBytes: [0] }] };
+    const evidence = (startLine: number, endLine: number, text: string) => ({ ...review(), decisions: review().decisions.map((decision) => ({ ...decision, evidence: [{ path: "b.yaml", startLine, endLine, text }] })) });
+    const quoted = (startLine: number, endLine: number, text: string) => validateFeatureReview(evidence(startLine, endLine, text), requirements, long).decisions[0]?.evidence[0];
+    const whole = { path: "b.yaml", startLine: 2, endLine: 3, text: lines.slice(1, 3).join("\n") };
+    const cut = "# NEVER put a private key here. The key stays in the\n# manager and the offline copy, next to the age key.";
+    expect(quoted(2, 3, cut)).toEqual(whole);
+    expect(quoted(40, 41, cut)).toEqual(whole);
+    // What it grounds is whole lines, so it grounds again unchanged.
+    expect(quoted(whole.startLine, whole.endLine, whole.text)).toEqual(whole);
+    expect(quoted(1, 1, "indented: statement")).toEqual({ path: "b.yaml", startLine: 25, endLine: 25, text: "    indented: statement" });
+    // Invented, reworded, too short to say which line, or in several places with none or several near: refused as before.
+    for (const [start, text] of [[2, "# NEVER put a secret key here. The key stays in the"], [1, "Holds  the public certificate"], [1, "# Holds"], [1, ": repeated text\nvalue-"], [60, ": repeated text\nvalue-"], [12, ": repeated text\nvalue-"]] as const)
+      expect(() => quoted(start, start, text)).toThrow("FEATURE_REVIEW_UNGROUNDED_EVIDENCE");
+  });
+
+  it("finds a quotation that names its file and no lines, when the file holds it once", () => {
+    // Observed live: a reviewer told not to search for line numbers left them null, and the schema refused its whole review.
+    const lines = ["short", ...Array.from({ length: 20 }, (_, index) => `value-${index}: repeated text`), "only line of its kind", "    indented: statement", "  key: \"[REDACTED:assigned_secret]\""];
+    const long = { root: "unused", files: [...snapshot.files, { path: "b.yaml", lines, byteLength: 1, lineStartBytes: [0] }] };
+    const quoted = (evidence: object) => validateFeatureReview({ ...review(), decisions: review().decisions.map((decision) => ({ ...decision, evidence: [{ path: "b.yaml", startLine: null, endLine: null, text: "only line of its kind", ...evidence }] })) }, requirements, long).decisions[0]?.evidence[0];
+    const found = { path: "b.yaml", startLine: 22, endLine: 22, text: "only line of its kind" };
+    expect(quoted({})).toEqual(found);
+    // What it grounds has its lines, so it grounds again unchanged.
+    expect(quoted(found)).toEqual(found);
+    expect(quoted({ text: "indented: statement" })).toEqual({ path: "b.yaml", startLine: 23, endLine: 23, text: "    indented: statement" });
+    expect(quoted({ text: "only line of its kind\n    indented: statement" })).toMatchObject({ startLine: 22, endLine: 23 });
+    // In several places, too short to say which, invented, or of a file not in the snapshot: refused, and the repair is told.
+    for (const evidence of [{ text: ": repeated text" }, { text: "short" }, { text: "an invented line of text" }, { path: "c.yaml" }]) expect(() => quoted(evidence)).toThrow("text that is in the file once when its lines are null");
+    // Half a location is none, with a file or without.
+    for (const evidence of [{ startLine: 22 }, { endLine: 22 }, { path: null, startLine: 22, endLine: 22 }]) expect(() => quoted(evidence)).toThrow("with startLine and endLine or both null");
+  });
+
+  it("finds the quotations of a conflict in a review as it finds evidence", () => {
+    const lines = ["// Sessions end at their expiry.", ...Array.from({ length: 20 }, (_, index) => `const value${index} = ${index};`), "return now > session.expiresAt;"];
+    const long = { root: "unused", files: [...snapshot.files, { path: "b.ts", lines, byteLength: 1, lineStartBytes: [0] }] };
+    const conflict = { requirementIds: ["ACC"], contractPosition: "follows_documentation" as const, documentation: { path: "b.ts", startLine: null, endLine: null, text: "Sessions end at their expiry." }, code: { path: "b.ts", startLine: 3, endLine: 3, text: "return now > session.expiresAt;" }, explanation: "The code ends them later." };
+    const [grounded] = validateFeatureReview({ ...review(), documentedBehaviourConflicts: [conflict] }, requirements, long).documentedBehaviourConflicts;
+    expect(grounded).toMatchObject({ documentation: { startLine: 1, endLine: 1 }, code: { startLine: 22, endLine: 22, text: "return now > session.expiresAt;" } });
+    expect(() => validateFeatureReview({ ...review(), documentedBehaviourConflicts: [{ ...conflict, code: { ...conflict.code, text: "return now >= session.expiresAt;" } }] }, requirements, long)).toThrow("DOCUMENTED_BEHAVIOUR_CONFLICT_UNGROUNDED");
+  });
+
   it("blocks on a limitation but not on an outside fact, which must name recorded requirements", () => {
     const facts = { ...review(), outsideFacts: [{ toVerify: "The provider's current price", requirementIds: ["ACC"] }] };
     expect(featureReviewConsensus(requirements, snapshot, [reviewer("a", facts), reviewer("b")])).toMatchObject({ blockingRequirementIds: [], limitations: [] });

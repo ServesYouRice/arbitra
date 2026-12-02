@@ -59,6 +59,55 @@ function anchorIn<T extends LineEvidence>(evidence: T, file: Lines): T | null {
   return null;
 }
 
+/** A shorter excerpt of a line reads as many lines do, so it does not say which one it quotes. */
+const MINIMUM_EXCERPT = 16;
+
+/**
+ * Evidence grounded as `anchorLineEvidence` grounds it, or else by an exact excerpt, which then quotes the whole lines it
+ * is on. Observed live (November 30, 2026): a reviewer stopped a five-line quotation at the end of a sentence, inside the
+ * last line, and the repair of that one quotation sent the whole 460 KB review again, past its subscription's limit. The
+ * excerpt must be in the file character for character, and once near the stated lines; with `anywhere`, once in the file
+ * is enough, whatever lines are stated.
+ */
+export function locateLineEvidence<T extends LineEvidence>(evidence: T, file: SnapshotFile | undefined, anywhere = false): T | null {
+  const anchored = anchorLineEvidence(evidence, file);
+  if (anchored !== null || file === undefined || evidence.startLine < 1 || evidence.endLine < evidence.startLine) return anchored;
+  return locatedExcerpt(evidence, file, anywhere);
+}
+
+/**
+ * A quotation that names its file and no lines: the whole lines its text is on, when it is there exactly once. Observed
+ * live (December 1, 2026): told that arbitra finds each quotation and not to search for line numbers, a reviewer left
+ * them null on 3 of its quotations, and the schema refused its complete review for it.
+ */
+export function locateUnstated(quote: { readonly path: string; readonly text: string }, file: SnapshotFile | undefined): LineEvidence | null {
+  // No line is near an infinite one, so only an occurrence that is alone in its file counts.
+  return file === undefined ? null : locatedExcerpt({ path: quote.path, startLine: Number.POSITIVE_INFINITY, endLine: Number.POSITIVE_INFINITY, text: quote.text }, file, true);
+}
+
+function locatedExcerpt<T extends LineEvidence>(evidence: T, file: SnapshotFile, anywhere: boolean): T | null {
+  return excerptIn(evidence, file, anywhere) ?? (quotesMasked(evidence.text) ? excerptIn(evidence, asShown(file), anywhere) : null);
+}
+
+function excerptIn<T extends LineEvidence>(evidence: T, file: Lines, anywhere: boolean): T | null {
+  const content = file.lines.map((line) => line.normalize("NFC")).join("\n");
+  for (const text of [...new Set([evidence.text, unframedQuote(evidence.text)].map((candidate) => candidate.normalize("NFC").replace(/\n+$/u, "")))]) {
+    if (text.trim().length < MINIMUM_EXCERPT) continue;
+    const starts: number[] = [];
+    let line = 1; let counted = 0;
+    for (let index = content.indexOf(text); index !== -1; index = content.indexOf(text, index + 1)) {
+      for (let next = content.indexOf("\n", counted); next !== -1 && next < index; next = content.indexOf("\n", counted)) { line += 1; counted = next + 1; }
+      starts.push(line);
+    }
+    const near = starts.filter((start) => Math.abs(start - evidence.startLine) <= MAXIMUM_ANCHOR_DISTANCE);
+    const [start] = anywhere && starts.length === 1 ? starts : near.length === 1 ? near : [];
+    if (start === undefined) continue;
+    const endLine = start + text.split("\n").length - 1;
+    return { ...evidence, startLine: start, endLine, text: file.lines.slice(start - 1, endLine).join("\n") };
+  }
+  return null;
+}
+
 /**
  * A cited range widened to cover its quotation. Audit evidence must appear within the lines of
  * a location it cites; real models quote the right code but cite a range that stops short

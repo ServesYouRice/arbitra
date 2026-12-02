@@ -455,7 +455,10 @@ JSON and YAML are not read unless `scope.alsoRead` names `configuration` (YAML, 
 and environment files only as templates (`.env.example`). Each finder is then told how
 configuration and documentation are audited (`CONFIGURATION_RULE`, `DOCUMENTATION_RULE` in
 `packages/runtime/src/model-discovery.ts`). Snapshots read up to 1,000 files and 512 KiB per file
-(`packages/runtime/src/repository.ts`). Snapshots skip hidden directories (except `.github`),
+(`packages/runtime/src/repository.ts`). Snapshots skip hidden directories (except `.github`
+and, with `configuration`, the folders of a project's own checks and settings: `.claude`, `.circleci`, `.devcontainer`,
+`.forgejo`, `.gitea`, `.githooks`, `.gitlab` and `.husky`, without `.claude/settings.local.json` and
+`.claude/worktrees`),
 `.git`, `node_modules`, `dist`, `build`, `coverage`, `.pnpm-store`, `.runs` and `.vite`, and
 in a Git work tree every file Git ignores: only files Git tracks or would track
 (`git ls-files --cached --others --exclude-standard`) are read. A folder that is not a work tree

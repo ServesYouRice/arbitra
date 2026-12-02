@@ -1,7 +1,7 @@
 import { featureExplorationSchema, requirementsContractSchema, type FeatureExploration } from "@arbitra/schemas/requirements.js";
 import { createHash } from "node:crypto";
 import type { RequirementsContract } from "@arbitra/workflow/nodes/requirements/index.js";
-import { anchorLineEvidence } from "./evidence-grounding.js";
+import { locateLineEvidence } from "./evidence-grounding.js";
 import { groundRequirementConflicts } from "./documented-behaviour.js";
 import { NEW_FILES_ARE_NOT_SURFACES } from "./prompt-conventions.js";
 import type { PlannerCompositionPort, PlannerStage } from "./planner-context.js";
@@ -25,9 +25,9 @@ export function validateFeatureExploration(value: unknown, requirements: Require
   }
   exploration.evidence = exploration.evidence.map((evidence) => {
     const surface = surfaces.get(evidence.surfaceId);
-    const anchored = surface === undefined || !surface.paths.includes(evidence.path) ? null : anchorLineEvidence(evidence, files.get(evidence.path));
+    const anchored = surface === undefined || !surface.paths.includes(evidence.path) ? null : locateLineEvidence(evidence, files.get(evidence.path));
     // Named, so an output repair can correct the one quotation that failed.
-    if (anchored === null) throw new Error(`FEATURE_EXPLORATION_UNGROUNDED_EVIDENCE: evidence for surface ${evidence.surfaceId} at ${evidence.path} lines ${evidence.startLine}-${evidence.endLine} must quote whole lines of a path that surface lists, exactly`);
+    if (anchored === null) throw new Error(`FEATURE_EXPLORATION_UNGROUNDED_EVIDENCE: evidence for surface ${evidence.surfaceId} at ${evidence.path} lines ${evidence.startLine}-${evidence.endLine} must quote lines of a path that surface lists, exactly`);
     return anchored;
   });
   checkOutsideFacts(exploration.outsideFacts, requirementIds);

@@ -7,7 +7,8 @@ const line = z.number().int().positive();
  * Documentation that the current code contradicts. Current code shows what the code does, not
  * what it should do (observed live: a Testing writer pinned a seeded expiry bug as correct, and
  * a Feature requirements model wrote the same wrong contract twice). The documentation is a
- * repository excerpt, or a quotation of the request with a null path and null lines.
+ * repository excerpt, its lines null when only its file is known, or a quotation of the request
+ * with a null path and null lines.
  */
 const conflictShape = {
   documentation: z.strictObject({ path: text.nullable(), startLine: line.nullable(), endLine: line.nullable(), text }),
@@ -15,11 +16,14 @@ const conflictShape = {
   explanation: text,
 };
 
+export const LOCATED_QUOTATION = "A repository quotation needs its path, with startLine and endLine or both null; a quotation of the request has all three null";
+/** Whether a quotation says where it is: a path with both lines or neither, or none of the three for the request. */
+export function locatedQuotation({ path, startLine, endLine }: { readonly path: string | null; readonly startLine: number | null; readonly endLine: number | null }): boolean {
+  return (startLine === null) === (endLine === null) && (path !== null || startLine === null);
+}
+
 function locatedTogether(value: { readonly documentation: { readonly path: string | null; readonly startLine: number | null; readonly endLine: number | null } }, context: z.RefinementCtx): void {
-  const { path, startLine, endLine } = value.documentation;
-  if ((path === null) !== (startLine === null) || (path === null) !== (endLine === null)) {
-    context.addIssue({ code: "custom", path: ["documentation"], message: "A repository quotation needs path, startLine and endLine; a quotation of the request has all three null" });
-  }
+  if (!locatedQuotation(value.documentation)) context.addIssue({ code: "custom", path: ["documentation"], message: LOCATED_QUOTATION });
 }
 
 export const documentedBehaviourConflictSchema = z.strictObject(conflictShape).superRefine(locatedTogether);

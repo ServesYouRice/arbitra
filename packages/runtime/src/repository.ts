@@ -48,11 +48,22 @@ const LOCK_FILES = new Set(["pnpm-lock.yaml", "package-lock.json", "npm-shrinkwr
 const DOCUMENTATION_EXTENSIONS = new Set([".md", ".mdx", ".markdown", ".rst", ".adoc", ".asciidoc"]);
 const TEMPLATE_SUFFIX = /\.(?:example|sample|template|tpl|tmpl|dist|j2)$/u;
 const ENVIRONMENT_FILE = /^\.env(?:\..+)?$|\.env$/u;
+/**
+ * Hidden folders that hold a project's own checks and settings, entered when the scope reads configuration. Any other
+ * stays out (`.aws`, `.ssh` and `.kube` hold credentials, `.terraform` downloads); `.github` was always entered. Observed
+ * live (November 30, 2026): a deployment repository's checks are in `.claude/hooks`, so an exploration and both reviewers
+ * of a Feature recorded them as files they could not read, which blocked the review and withheld the plan.
+ */
+const CONFIGURATION_FOLDERS = new Set([".claude", ".circleci", ".devcontainer", ".forgejo", ".gitea", ".githooks", ".gitlab", ".husky"]);
+/** One person's own settings, which can hold keys, and an agent's checkouts of the whole project. */
+const PERSONAL_SETTINGS = /(?:^|\/)\.claude\/settings\.local\.json$/u;
+const AGENT_WORKTREES = /(?:^|\/)\.claude\/worktrees$/u;
 
 export type FileKind = "source" | "configuration" | "documentation";
 
 /** What a file is to a snapshot by its name, or null for a file no snapshot reads (data, images, a filled `.env`). */
 export function fileKind(path: string): FileKind | null {
+  if (PERSONAL_SETTINGS.test(path)) return null;
   const name = (path.split("/").at(-1) ?? "").toLowerCase();
   const extension = (text: string): string => text.includes(".") ? text.slice(text.lastIndexOf(".")) : "";
   if (SCANNED_EXTENSIONS.has(extension(name))) return "source";
@@ -69,6 +80,11 @@ export function fileKind(path: string): FileKind | null {
 function scopeReads(scope: RunScope): (path: string) => boolean {
   const kinds = new Set<FileKind>(["source", ...(scope.alsoRead ?? [])]);
   return (path) => { const kind = fileKind(path); return kind !== null && kinds.has(kind); };
+}
+/** Whether a scope enters a hidden folder. */
+function entersHidden(scope: RunScope): (name: string) => boolean {
+  const configuration = scope.alsoRead?.includes("configuration") === true;
+  return (name) => name === ".github" || configuration && CONFIGURATION_FOLDERS.has(name);
 }
 const MAXIMUM_FILE_BYTES = 512 * 1024;
 /**
@@ -150,7 +166,7 @@ async function sourcePaths(root: string, guard: RepositoryPathGuard, scope: RunS
   // no traversal, and cannot fail the snapshot when it is unreadable (arbitra's audit of itself, October 19, 2026).
   const entered = (path: string): boolean => !excluded(path) && listings.directory(path) && (included(path) || modulePaths?.some((prefix) => prefix.startsWith(`${path}/`)) === true);
   const paths: string[] = [];
-  await walk(root, root, paths, limit, guard, (path) => listings.file(path) && included(path) && eligible(path), entered, listings);
+  await walk(root, root, paths, limit, guard, (path) => listings.file(path) && included(path) && eligible(path), entered, entersHidden(scope), listings);
   return paths;
 }
 
@@ -187,7 +203,7 @@ async function gitListedFiles(root: string, git: RepositoryGit): Promise<Readonl
   catch { return null; }
 }
 
-async function walk(root: string, directory: string, into: string[], limit: number, guard: RepositoryPathGuard, included: (path: string) => boolean, entered: (path: string) => boolean, listings: GitListings): Promise<void> {
+async function walk(root: string, directory: string, into: string[], limit: number, guard: RepositoryPathGuard, included: (path: string) => boolean, entered: (path: string) => boolean, hidden: (name: string) => boolean, listings: GitListings): Promise<void> {
   if (into.length >= limit) return;
   const entries = await readdir(directory, { withFileTypes: true });
   const here = relative(root, directory).split(sep).join("/");
@@ -197,9 +213,9 @@ async function walk(root: string, directory: string, into: string[], limit: numb
     const full = join(directory, entry.name);
     const path = relative(root, full).split(sep).join("/");
     if (entry.isDirectory()) {
-      if (entry.name.startsWith(".") && entry.name !== ".github") continue;
+      if (entry.name.startsWith(".") && !hidden(entry.name) || AGENT_WORKTREES.test(path)) continue;
       if (SKIPPED_DIRECTORIES.has(entry.name) || !entered(path)) continue;
-      await walk(root, full, into, limit, guard, included, entered, listings);
+      await walk(root, full, into, limit, guard, included, entered, hidden, listings);
       continue;
     }
     // Dirent types are checked before extension and stat so file symlinks are never

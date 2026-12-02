@@ -168,6 +168,29 @@ describe("secret redaction", () => {
     expect(maskPrivateKeyBlocks("x\n-----BEGIN RSA PRIVATE KEY-----\nbody")).toBe("x\n[REDACTED:private_key]\n[REDACTED:private_key]");
   });
 
+  it("masks every key line of a block without its END, and shows the lines after it that hold none", () => {
+    const M = "[REDACTED:private_key]";
+    const masked = (...lines: string[]) => maskPrivateKeyBlocks(lines.join("\n")).split("\n");
+    const BEGIN = "-----BEGIN PRIVATE KEY-----";
+    const END = "-----END PRIVATE KEY-----";
+    const body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+    // A template's comment that shows only the marker (observed live).
+    expect(masked("  # key: |", `  #   ${BEGIN}`, "  # or as a file:", `  #   ${BEGIN}`, "  API_URL: https://example.test", "  mode: strict"))
+      .toEqual(["  # key: |", M, "  # or as a file:", M, "  API_URL: https://example.test", "  mode: strict"]);
+    // A truncated key, in the shapes it is pasted in.
+    for (const wrap of [(line: string) => line, (line: string) => `    ${line}`, (line: string) => `  # ${line}`, (line: string) => `"${line}\\n" +`, (line: string) => `- ${line}`, (line: string) => `> ${line}`, (line: string) => `${line}\r`]) {
+      const lines = masked(wrap(BEGIN), wrap(body), "", wrap("dGFpbA=="), "name: shown");
+      expect(lines.slice(0, 2).concat(lines.slice(3)).map((line) => line.replace(/\r$/u, ""))).toEqual([M, M, M, "name: shown"]);
+    }
+    expect(masked(BEGIN, "Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-256-CBC,00112233445566778899AABBCCDDEEFF", "", body, "done: yes")).toEqual([M, M, M, M, M, "done: yes"]);
+    // Key text after a line that is none is still masked, and so is all that is contiguous with it.
+    expect(masked(BEGIN, "(paste the key here)", "note: below", `<line>${body}</line>`, "dGFpbA==", "end: yes", body.slice(0, 28))).toEqual([M, "(paste the key here)", "note: below", M, M, "end: yes", M]);
+    // A block with its END is masked whole, whatever it holds, and one without it after that by the rule above.
+    expect(masked(BEGIN, "any: text", END, "a: b", BEGIN, body, "c: d")).toEqual([M, M, M, "a: b", M, M, "c: d"]);
+    expect(masked(BEGIN, "any: text", BEGIN, body, END, body)).toEqual([M, M, M, M, M, body]);
+    expect(masked(`${BEGIN}\\n${body}\\n${END}`, "a: b")).toEqual([M, "a: b"]);
+  });
+
   it.each([
     "token budget = 12000",
     "password policy requires twelve characters",

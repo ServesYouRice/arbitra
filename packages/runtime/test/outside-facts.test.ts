@@ -7,7 +7,8 @@ import { featureReviewSchema } from "@arbitra/schemas/feature-review.js";
 import type { PlanIR } from "@arbitra/schemas/plan.js";
 import { featureExplorationSchema } from "@arbitra/schemas/requirements.js";
 import { SOURCE_READ_BYTES, wholeProjectReadBytes } from "../src/context-budget.js";
-import { FACTS_TO_VERIFY_RULE, mergeOutsideFacts, outsideFactsOutputSchema, outsideFactsRule, withFactsToVerify } from "../src/outside-facts.js";
+import { FACTS_TO_VERIFY_RULE, limitationsRule, mergeOutsideFacts, notLimitationsRule, outsideFactsOutputSchema, outsideFactsRule, withFactsToVerify } from "../src/outside-facts.js";
+import { LIMITATIONS_DEFINITION } from "../src/prompt-conventions.js";
 import { featureFixture } from "./feature-fixture.js";
 
 const roots: string[] = [];
@@ -41,6 +42,14 @@ describe("facts no file settles", () => {
     expect(asked.properties["outsideFacts"]).toEqual(whole.properties["outsideFacts"]);
   });
 
+  it("says from 1.2.0 that line numbers and masked values are no limitation, and sends an earlier pin what it was sent", () => {
+    for (const voting of [true, false]) {
+      expect(limitationsRule("1.0.0", voting)).toBe(LIMITATIONS_DEFINITION);
+      expect(limitationsRule("1.1.0", voting)).toBe(`${LIMITATIONS_DEFINITION} ${outsideFactsRule(voting)}`);
+      expect(limitationsRule("1.2.0", voting)).toBe(`${LIMITATIONS_DEFINITION} ${outsideFactsRule(voting)} ${notLimitationsRule(voting)}`);
+    }
+  });
+
   it("merges a fact recorded twice and puts each into the plan once, whatever the planner did with it", () => {
     const facts = mergeOutsideFacts([{ toVerify: "Price", requirementIds: ["A"] }], undefined, [{ toVerify: "Price", requirementIds: ["A", "B"] }, { toVerify: "Server", requirementIds: ["C"] }]);
     expect(facts).toEqual([{ toVerify: "Price", requirementIds: ["A", "B"] }, { toVerify: "Server", requirementIds: ["C"] }]);
@@ -61,11 +70,13 @@ describe("facts no file settles", () => {
     expect((await read<PlanIR>(core, result.runId, "plan-ir")).unresolvedQuestions).toEqual(FACTS);
     const sent = (stage: string) => f.calls.filter((call) => call.stage === stage);
     expect(sent("exploration").every(({ system }) => system.includes(outsideFactsRule(false)))).toBe(true);
+    expect(sent("exploration").every(({ system }) => system.includes(notLimitationsRule(false)))).toBe(true);
+    expect(sent("review").every(({ system }) => system.includes(notLimitationsRule(true)))).toBe(true);
     expect(sent("review")).toHaveLength(2);
     expect(sent("review").every(({ system }) => system.includes(outsideFactsRule(true)) && system.includes('"outsideFacts"'))).toBe(true);
     expect(sent("planner").every(({ system }) => system.includes(FACTS_TO_VERIFY_RULE))).toBe(true);
     expect(JSON.stringify(sent("planner")[0]?.input)).toContain("Whether the server exists");
-    expect(await read<{ protocolVersion: string }>(core, result.runId, "model-protocol-feature-review")).toMatchObject({ protocolVersion: "1.1.0" });
+    expect(await read<{ protocolVersion: string }>(core, result.runId, "model-protocol-feature-review")).toMatchObject({ protocolVersion: "1.3.0" });
   });
 
   it("keeps them through a plan revision that drops them", async () => {

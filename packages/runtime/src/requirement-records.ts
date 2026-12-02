@@ -4,6 +4,8 @@ import { validateTraceability } from "@arbitra/workflow/nodes/planner/traceabili
 import { validateRequirementsPlanTraceability } from "@arbitra/workflow/nodes/requirements/planner.js";
 import type { TestGap } from "@arbitra/workflow/nodes/test-inventory.js";
 import type { OutsideFact } from "@arbitra/schemas/outside-facts.js";
+import type { Refinement } from "@arbitra/schemas/refinements.js";
+import { scopedRefinements } from "./refinements.js";
 import type { PlannerRecordSet } from "./planner-context.js";
 
 /** Requirement IDs a plan must trace. Ambiguities, defaults, scope exclusions and the
@@ -40,14 +42,14 @@ function requirementDiagnostics(requirements: RequirementsContract, mode: "featu
   return (plan) => [...validateTraceability(plan, []), ...validateRequirementsPlanTraceability(requirements, plan, mode)];
 }
 
-export function featurePlannerRecords(requirements: RequirementsContract, exploration: FeatureExploration, repositoryCommands?: unknown, factsToVerify: readonly OutsideFact[] = []): PlannerRecordSet {
+export function featurePlannerRecords(requirements: RequirementsContract, exploration: FeatureExploration, repositoryCommands?: unknown, factsToVerify: readonly OutsideFact[] = [], refinements: readonly Refinement[] = []): PlannerRecordSet {
   const commands = { ...(repositoryCommands === undefined ? {} : { repositoryCommands }), ...(factsToVerify.length === 0 ? {} : { factsToVerify }) };
   return { mode: "feature", ids: requirementRecordIds(requirements),
     // featurePlannerNode also forwards the whole contract as a top-level planner field;
     // staged requests carry the scoped records once, inside projectContext.
-    scoped: (ids) => ({ canonicalIssues: [], projectContext: { context: { exploration: scopedExploration(exploration, ids) }, requirements: scopedRequirements(requirements, ids), ...commands }, requirements: undefined }),
+    scoped: (ids) => ({ canonicalIssues: [], projectContext: { context: { exploration: scopedExploration(exploration, ids) }, requirements: scopedRequirements(requirements, ids), ...commands, ...(refinements.length === 0 ? {} : { refinements: scopedRefinements(refinements, ids) }) }, requirements: undefined }),
     outlineContext: {
-      ...commands,
+      ...commands, ...(refinements.length === 0 ? {} : { refinements }),
       requirements: { featureRequest: requirements.featureRequest, ambiguities: requirements.ambiguities, outOfScope: requirements.outOfScope, decision: requirements.decision, requirementIndex: requirementIndex(requirements) },
       exploration: { summary: exploration.summary, preflight: { ...exploration.preflight, affectedSurfaces: explorationIndex(exploration) }, limitations: exploration.limitations,
         evidence: "Exact exploration evidence is supplied with each requirement brief and task expansion." },

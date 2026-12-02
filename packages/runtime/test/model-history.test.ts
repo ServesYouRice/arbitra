@@ -30,4 +30,15 @@ describe("bounded tool history", () => {
     await expect(boundModelHistory(initial, history.slice(0, 1), () => false, async () => "ref")).rejects.toThrow("INCOMPLETE_TOOL_HISTORY_EXCHANGE");
     await expect(boundModelHistory(initial, [], () => false, async () => "ref")).rejects.toThrow("MODEL_REQUIRED_CONTEXT_LIMIT_EXCEEDED");
   });
+
+  it("says that what was archived counts as read only to a call whose stage records what it left unread", async () => {
+    const bound = async (keepsReads?: boolean) => {
+      const { messages } = await boundModelHistory(initial, [...exchange("old", 3000), ...exchange("recent", 10)], (sent) => JSON.stringify(sent).length <= 1600, async () => "ref", keepsReads);
+      return JSON.stringify(messages);
+    };
+    expect(await bound(true)).toContain("What those exchanges read counts as read");
+    expect(await bound()).toContain("were archived to fit context");
+    expect(await bound()).not.toContain("counts as read");
+    expect(await bound(false)).toBe(await bound());
+  });
 });

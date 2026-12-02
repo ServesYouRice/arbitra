@@ -1,0 +1,6 @@
+{
+  "author": "Arbitra",
+  "date": "2026-11-30",
+  "rationale": "Line numbers counted by hand and values arbitra masked are not limitations: arbitra checks each quotation itself, and no model can see a masked value, so it goes to the owner as an outside fact. Observed on a real project (November 2026): a complete exploration recorded one of them, which withholds the handoff.",
+  "compatibilityNotes": ["Feature exploration schema version 1", "Requirements Contract version 1", "the output schema of 1.1.0 is unchanged", "a run pinned at 1.0.0 or 1.1.0 is sent what it was sent"]
+}

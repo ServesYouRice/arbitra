@@ -35,6 +35,14 @@ describe("grounded Feature exploration", () => {
     expect(validateFeatureExploration(result, requirements, snapshot).evidence).toEqual(original);
   });
 
+  it("takes an exact excerpt near the stated lines as the whole lines it is on, and none far from them", () => {
+    const result = exploration(); const original = structuredClone(result.evidence);
+    const excerpt = (startLine: number) => ({ ...result, evidence: result.evidence.map((evidence) => ({ ...evidence, startLine, endLine: startLine, text: "const session = true;" })) });
+    expect(validateFeatureExploration(excerpt(1), requirements, snapshot).evidence).toEqual(original);
+    expect(validateFeatureExploration(excerpt(3), requirements, snapshot).evidence).toEqual(original);
+    expect(() => validateFeatureExploration(excerpt(40), requirements, snapshot)).toThrow("FEATURE_EXPLORATION_UNGROUNDED_EVIDENCE");
+  });
+
   it.each([{ text: "fabricated quotation" }, { startLine: 40, endLine: 40 }, { startLine: 2 }, { surfaceId: "unknown" }])("rejects ungrounded citations: %j", (patch) => {
     const result = exploration(); result.evidence = result.evidence.map((evidence) => ({ ...evidence, ...patch }));
     expect(() => validateFeatureExploration(result, requirements, snapshot)).toThrow();

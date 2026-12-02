@@ -158,6 +158,22 @@ describe("runtime repository snapshots", () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it("enters a hidden folder of a project's own checks with configuration, and no other, nor one person's settings", async () => {
+    const root = await mkdtemp(join(tmpdir(), "arbitra-snapshot-hidden-"));
+    try {
+      const names = [".claude/hooks/check.sh", ".claude/settings.json", ".claude/settings.local.json", ".claude/worktrees/copy/app.ts", ".husky/lint.sh", ".github/workflows/ci.yml", ".aws/config.json", ".ssh/deploy.sh", ".terraform/modules/main.tf", "template/.claude/settings.json", "app.ts"];
+      for (const name of names) { await mkdir(join(root, name, ".."), { recursive: true }); await writeFile(join(root, name), "content\n"); }
+      const paths = async (alsoRead?: ("configuration" | "documentation")[], exclude?: string[]) => (await snapshotRepository(root, 50, { scope: { kind: "repository", ...(alsoRead === undefined ? {} : { alsoRead }), ...(exclude === undefined ? {} : { exclude }) } })).files.map(({ path }) => path);
+      expect(await paths()).toEqual(["app.ts"]);
+      expect(await paths(["documentation"])).toEqual(["app.ts"]);
+      const read = [".claude/hooks/check.sh", ".claude/settings.json", ".github/workflows/ci.yml", ".husky/lint.sh", "app.ts", "template/.claude/settings.json"];
+      expect(await paths(["configuration"])).toEqual(read);
+      expect(await paths(["configuration"], [".claude"])).toEqual(read.filter((path) => !path.startsWith(".claude/")));
+      expect((await sourceFolderCounts(root, { kind: "repository", alsoRead: ["configuration"] }))?.folders).toContainEqual({ path: ".claude", files: 2 });
+      expect(fileKind(".claude/settings.local.json")).toBeNull();
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it("names each file's kind, a template by what it fills in", () => {
     expect(["src/a.ts", "x/Dockerfile", "nginx.conf.j2", "values.yaml", ".env.local.example", "docs/setup.rst", "CHANGELOG.md"].map(fileKind))
       .toEqual(["source", "configuration", "configuration", "configuration", "configuration", "documentation", "documentation"]);

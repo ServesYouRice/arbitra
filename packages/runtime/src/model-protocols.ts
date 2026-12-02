@@ -14,8 +14,10 @@ import type { RunStore } from "./run-store.js";
 export const AUDIT_PROTOCOL_DEFAULTS: Readonly<Record<string, string>> = Object.freeze({ "plan-critic": "1.1.0", planner: "1.1.0", "production-audit": "2.1.0", "targeted-verification": "1.1.0" });
 
 /** The same for a Feature run. Its exploration and reviews record what no file settles apart from what they could not
- * read, and may read more of a large project, from 1.1.0 (November 30, 2026); a run pinned at 1.0.0 goes on as it was. */
-export const FEATURE_PROTOCOL_DEFAULTS: Readonly<Record<string, string>> = Object.freeze({ "feature-exploration": "1.1.0", "feature-review": "1.1.0" });
+ * read, and may read more of a large project, from 1.1.0 (November 30, 2026), and are told that line numbers and masked
+ * values are not limitations from 1.2.0 (the same day). A reviewer's precision of a requirement it accepts goes to the plan
+ * instead of blocking, from feature-review 1.3.0 (December 1, 2026). A run pinned earlier goes on as it was. */
+export const FEATURE_PROTOCOL_DEFAULTS: Readonly<Record<string, string>> = Object.freeze({ "feature-exploration": "1.2.0", "feature-review": "1.3.0" });
 
 /**
  * Pins trusted bytes once per run. Restarts and replays read the recorded content. `selections` are the run's own

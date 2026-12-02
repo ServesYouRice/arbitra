@@ -3,10 +3,12 @@ import type { RequirementBehaviourConflict } from "@arbitra/schemas/documented-b
 import { requirementsContractSchema, type FeatureExploration } from "@arbitra/schemas/requirements.js";
 import { featureComplexityGate, type RequirementsContract } from "@arbitra/workflow/nodes/requirements/index.js";
 import type { RunStore } from "./run-store.js";
-import { anchorLineEvidence } from "./evidence-grounding.js";
+import { locateLineEvidence, locateUnstated } from "./evidence-grounding.js";
 import { blocksRequirements, groundRequirementConflicts } from "./documented-behaviour.js";
 import { checkOutsideFacts, mergeOutsideFacts } from "./outside-facts.js";
 import type { OutsideFact } from "@arbitra/schemas/outside-facts.js";
+import type { Refinement } from "@arbitra/schemas/refinements.js";
+import { checkRefinements, mergeRefinements } from "./refinements.js";
 import type { RepositorySnapshot } from "./repository.js";
 import { createHash } from "node:crypto";
 import { canonicalJson } from "@arbitra/core/config/config-store.js";
@@ -28,10 +30,19 @@ export async function requireFeatureReview(store: RunStore, requirements: Requir
 
 /** The facts the plan says to verify: the exploration's, and those of the review of this contract when there was one. */
 export async function featureFactsToVerify(store: RunStore, requirements: RequirementsContract, exploration: FeatureExploration, snapshot: RepositorySnapshot): Promise<readonly OutsideFact[]> {
+  return mergeOutsideFacts(exploration.outsideFacts, ...(await reviewsOf(store, requirements, exploration, snapshot)).map(({ outsideFacts }) => outsideFacts));
+}
+
+/** What the reviewers of this contract, accepting it, say must also hold. */
+export async function featureRefinements(store: RunStore, requirements: RequirementsContract, exploration: FeatureExploration, snapshot: RepositorySnapshot): Promise<readonly Refinement[]> {
+  return mergeRefinements(...(await reviewsOf(store, requirements, exploration, snapshot)).map(({ refinements }) => refinements));
+}
+
+/** The reviews of this contract; none when it had none, or the recorded ones are of another. */
+async function reviewsOf(store: RunStore, requirements: RequirementsContract, exploration: FeatureExploration, snapshot: RepositorySnapshot): Promise<readonly FeatureReview[]> {
   const descriptor = (await store.listArtifacts()).find(({ kind }) => kind === "feature-review-consensus");
   const saved = descriptor === undefined ? undefined : await store.artifacts.get<FeatureReviewRecord>(descriptor.ref);
-  const reviewed = saved?.inputFingerprint === featureReviewInputFingerprint(requirements, exploration, snapshot) ? saved.reviewers : [];
-  return mergeOutsideFacts(exploration.outsideFacts, ...reviewed.map(({ review }) => review.outsideFacts));
+  return saved?.inputFingerprint === featureReviewInputFingerprint(requirements, exploration, snapshot) ? saved.reviewers.map(({ review }) => review) : [];
 }
 
 export async function reviewFeatureRounds(requirements: RequirementsContract, snapshot: RepositorySnapshot,
@@ -91,16 +102,17 @@ export function groundFeatureReview(value: unknown, requirements: RequirementsCo
   const files = new Map(snapshot.files.map((file) => [file.path, file]));
   for (const decision of review.decisions) decision.evidence = decision.evidence.map((evidence) => {
     const { path, startLine, endLine } = evidence;
-    if (path === null || startLine === null || endLine === null) {
+    if (path === null) {
       if (!requirements.featureRequest.includes(evidence.text)) throw new Error(`FEATURE_REVIEW_UNGROUNDED_EVIDENCE: evidence for ${decision.requirementId} has a null path, so its text must be an exact excerpt of the request`);
       return evidence;
     }
-    const anchored = anchorLineEvidence({ ...evidence, path, startLine, endLine }, files.get(path));
-    if (anchored === null) throw new Error(`FEATURE_REVIEW_UNGROUNDED_EVIDENCE: evidence for ${decision.requirementId} must quote whole lines of ${path} exactly`);
+    const anchored = startLine === null || endLine === null ? locateUnstated({ path, text: evidence.text }, files.get(path)) : locateLineEvidence({ ...evidence, path, startLine, endLine }, files.get(path), true);
+    if (anchored === null) throw new Error(`FEATURE_REVIEW_UNGROUNDED_EVIDENCE: evidence for ${decision.requirementId} must quote lines of ${path} exactly${startLine === null ? ", as text that is in the file once when its lines are null" : ""}`);
     return anchored;
   });
   checkOutsideFacts(review.outsideFacts, ids);
-  review.documentedBehaviourConflicts = groundRequirementConflicts(review.documentedBehaviourConflicts, ids, snapshot, requirements.featureRequest);
+  checkRefinements(review.refinements, ids);
+  review.documentedBehaviourConflicts = groundRequirementConflicts(review.documentedBehaviourConflicts, ids, snapshot, requirements.featureRequest, true);
   return review;
 }
 
