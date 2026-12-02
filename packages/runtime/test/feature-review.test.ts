@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { featureReviewConsensus, validateFeatureReview, reviewFeatureRounds } from "../src/feature-review.js";
+import { checkReviewCoverage, featureReviewConsensus, groundFeatureReview, validateFeatureReview, reviewFeatureRounds } from "../src/feature-review.js";
 import type { FeatureReview } from "@arbitra/schemas/feature-review.js";
 import type { RequirementsContract } from "@arbitra/workflow/nodes/requirements/index.js";
 
 const requirements: RequirementsContract = { schemaVersion: 1, featureRequest: "Feature", assumptions: [{ id: "ASM", statement: "Keep compatibility", confidence: "high" }], ambiguities: [], acceptance: [{ id: "ACC", assertion: "Feature works" }], outOfScope: [], decision: { mode: "automatic", acceptedDefaults: [] } };
 const snapshot = { root: "unused", files: [{ path: "a.ts", lines: ["const version = 1;"], byteLength: 18, lineStartBytes: [0] }] };
 const review = (): FeatureReview => ({ summary: "Reviewed", decisions: ["ASM", "ACC"].map((requirementId) => ({ requirementId, disposition: "accept", reason: "Consistent with request", proposedChange: null, evidence: [{ path: "a.ts", startLine: 1, endLine: 1, text: "const version = 1;" }] })), limitations: [], documentedBehaviourConflicts: [] });
+const validateFeatureReviewShape = (value: unknown) => groundFeatureReview(value, requirements, snapshot);
 const reviewer = (id: string, result = review()) => ({ reviewerId: id, independenceGroup: id, review: result });
 
 describe("Feature requirements review consensus", () => {
@@ -120,6 +121,13 @@ describe("Feature requirements review consensus", () => {
     const [grounded] = validateFeatureReview({ ...review(), documentedBehaviourConflicts: [conflict] }, requirements, long).documentedBehaviourConflicts;
     expect(grounded).toMatchObject({ documentation: { startLine: 1, endLine: 1 }, code: { startLine: 22, endLine: 22, text: "return now > session.expiresAt;" } });
     expect(() => validateFeatureReview({ ...review(), documentedBehaviourConflicts: [{ ...conflict, code: { ...conflict.code, text: "return now >= session.expiresAt;" } }] }, requirements, long)).toThrow("DOCUMENTED_BEHAVIOUR_CONFLICT_UNGROUNDED");
+  });
+
+  it("names what a review left out or invented, for its repair", () => {
+    const decided = (ids: string[]) => ({ ...review(), decisions: review().decisions.filter(({ requirementId }) => ids.includes(requirementId)) });
+    expect(() => checkReviewCoverage(validateFeatureReviewShape(decided(["ASM"])), ["ASM", "ACC"])).toThrow("FEATURE_REVIEW_REQUIREMENT_COVERAGE: decide each requirement asked about exactly once; not decided: ACC");
+    expect(() => checkReviewCoverage(validateFeatureReviewShape(review()), ["ASM"])).toThrow("not asked about: ACC");
+    expect(() => checkReviewCoverage(validateFeatureReviewShape(review()), ["ASM", "ACC"])).not.toThrow();
   });
 
   it("blocks on a limitation but not on an outside fact, which must name recorded requirements", () => {

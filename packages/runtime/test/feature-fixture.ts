@@ -6,7 +6,7 @@ import { requirementsContractSchema } from "@arbitra/schemas/requirements.js";
 import type { HttpRequest } from "@arbitra/providers/transport-contract.js";
 import { Orchestrator } from "../src/orchestrator.js";
 
-export async function featureFixture(root: string, options: { outsideFacts?: boolean; refinements?: boolean; extraAssumptions?: number; reviewOutputLimit?: number; interactive?: boolean; highRisk?: boolean; reviewBlocked?: boolean; criticBlocking?: boolean; questions?: boolean; failPlanner?: boolean; limited?: boolean; requirementsRevisions?: number; acceptRevision?: boolean; failRevisionReview?: boolean; failRequirementsRevision?: boolean } = {}) {
+export async function featureFixture(root: string, options: { outsideFacts?: boolean; refinements?: boolean; reviewMissesOne?: boolean; extraAssumptions?: number; reviewOutputLimit?: number; interactive?: boolean; highRisk?: boolean; reviewBlocked?: boolean; criticBlocking?: boolean; questions?: boolean; failPlanner?: boolean; limited?: boolean; requirementsRevisions?: number; acceptRevision?: boolean; failRevisionReview?: boolean; failRequirementsRevision?: boolean } = {}) {
   await writeFile(join(root, "session.ts"), "export const version = 1;\n");
   const example = runConfigSchema.parse(JSON.parse(await readFile(new URL("../../../examples/audit-balanced.json", import.meta.url), "utf8")));
   const profile = example.models["auditor-a"];
@@ -55,7 +55,9 @@ export async function featureFixture(root: string, options: { outsideFacts?: boo
     } else if (system.startsWith("Independently review every")) {
       stage = "review";
       const contract = input["requirements"] as { assumptions: { id: string }[]; ambiguities: { id: string }[]; acceptance: { id: string }[] };
-      output = { summary: "Review requirements", decisions: [...contract.assumptions, ...contract.ambiguities, ...contract.acceptance].map(({ id }) => ({ requirementId: id, disposition: reviewBlocked && !(options.acceptRevision && input["revisionContext"] !== undefined) ? "uncertain" : "accept", reason: "Source checked", proposedChange: null, evidence: [] })), limitations: [], ...outsideFacts(request.url.includes("anthropic.fixture") ? "Whether the server exists" : "The provider's current price"), ...refinements(request.url.includes("anthropic.fixture") ? "A refused login leaves the old path open" : "The check names its vantage point") };
+      // Anthropic's reviewer leaves the last requirement out, until a repair tells it which.
+      const leftOut = options.reviewMissesOne === true && request.url.includes("anthropic.fixture") && !user.includes("outputRejected") ? 1 : 0;
+      output = { summary: "Review requirements", decisions: [...contract.assumptions, ...contract.ambiguities, ...contract.acceptance].slice(0, leftOut === 0 ? undefined : -leftOut).map(({ id }) => ({ requirementId: id, disposition: reviewBlocked && !(options.acceptRevision && input["revisionContext"] !== undefined) ? "uncertain" : "accept", reason: "Source checked", proposedChange: null, evidence: [] })), limitations: [], ...outsideFacts(request.url.includes("anthropic.fixture") ? "Whether the server exists" : "The provider's current price"), ...refinements(request.url.includes("anthropic.fixture") ? "A refused login leaves the old path open" : "The check names its vantage point") };
     } else if (system.startsWith("Propose a revised Feature requirements")) {
       stage = "requirements-revision";
       const contract = requirementsContractSchema.parse(input["requirements"]);

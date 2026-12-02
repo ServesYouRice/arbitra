@@ -86,6 +86,14 @@ function withoutEmptyConflicts(exploration: unknown): unknown {
   return Array.isArray(documentedBehaviourConflicts) && documentedBehaviourConflicts.length === 0 ? rest : exploration;
 }
 
+/** Named, so an output repair can decide what it left out and drop what it invented. */
+export function checkReviewCoverage(review: FeatureReview, expected: readonly string[]): void {
+  const decided = new Set(review.decisions.map(({ requirementId }) => requirementId));
+  const missing = expected.filter((id) => !decided.has(id));
+  const unknown = [...decided].filter((id) => !expected.includes(id));
+  if (missing.length > 0 || unknown.length > 0) throw new Error(`FEATURE_REVIEW_REQUIREMENT_COVERAGE: decide each requirement asked about exactly once${missing.length === 0 ? "" : `; not decided: ${missing.join(", ")}`}${unknown.length === 0 ? "" : `; not asked about: ${unknown.join(", ")}`}`);
+}
+
 export function validateFeatureReview(value: unknown, requirements: RequirementsContract, snapshot: RepositorySnapshot): FeatureReview {
   const contract = requirementsContractSchema.parse(requirements);
   const review = groundFeatureReview(value, contract, snapshot);

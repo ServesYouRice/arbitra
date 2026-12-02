@@ -77,6 +77,18 @@ describe("what reviewers add to requirements they accept", () => {
     expect(f.calls.filter(({ stage }) => stage === "critic").every(({ system, input }) => system.includes(CHECK_REFINEMENTS_RULE) && JSON.stringify(input).includes(REFINEMENTS[0] ?? ""))).toBe(true);
   });
 
+  it("sends a review that left a requirement out back for a repair, and goes on", async () => {
+    // Observed live (December 2, 2026): a reviewer decided 24 of 25 requirements, and the run failed after the review.
+    const f = await fixture({ reviewMissesOne: true }); const core = f.orchestrator();
+    const execution = f.config.workflow["modelExecution"] as Record<string, unknown>;
+    const result = await core.run(runConfigSchema.parse({ ...f.config, workflow: { ...f.config.workflow, modelExecution: { ...execution, maximumOutputRepairs: 1 } } }));
+    const events = []; for await (const event of core.events(result.runId)) events.push(event);
+    expect(result.state, JSON.stringify(events.slice(-3))).toBe("COMPLETED");
+    const reviews = f.calls.filter(({ stage, url }) => stage === "review" && url.includes("anthropic.fixture"));
+    expect(reviews).toHaveLength(2);
+    expect(reviews[1]?.system).toContain("FEATURE_REVIEW_REQUIREMENT_COVERAGE: decide each requirement asked about exactly once; not decided: ");
+  });
+
   it("is not asked of a run that selects 1.2.0, whose prompts name none", async () => {
     const f = await fixture(); const core = f.orchestrator();
     const result = await core.run(runConfigSchema.parse({ ...f.config, protocols: { "feature-review": "1.2.0" } }));

@@ -552,7 +552,9 @@ request asks for. A requirement that is right and could only be more precise is 
 in a task for its requirements, a revision of the plan keeps to the same rule, and the critic reports each one that no
 task carries (`packages/runtime/src/refinements.ts`). Observed live (the same run as above): one reviewer accepted 31 of
 34 requirements and asked for three more precise; with those words in, it accepted 30 and asked for four others, and
-each round reads the whole project again.
+each round reads the whole project again. A review is checked inside its call against the requirements it was asked
+about, so one that leaves a requirement out, or decides one it was not asked about, is repaired and does not fail the
+run (`checkReviewCoverage`); observed live (December 2, 2026), a reviewer decided 24 of 25.
 
 **Reading and splitting.** From the same versions an exploration and each reviewer may take as many bytes of tool
 results as their model's context holds at the run's `estimatedBytesPerToken`, up to the project's size, and never less
