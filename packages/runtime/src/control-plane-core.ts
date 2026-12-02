@@ -4,7 +4,7 @@ import { CrossProtocolComparisonError } from "@arbitra/persistence/metrics/queri
 import { realpath, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { RunConfig } from "@arbitra/schemas/config.js";
-import type { Orchestrator, RoleReassignment } from "./orchestrator.js";
+import type { Orchestrator, AddedFallbacks, RoleReassignment } from "./orchestrator.js";
 import { withIncrementalBase } from "./incremental-audit.js";
 
 /**
@@ -79,7 +79,7 @@ export function controlPlaneCore(orchestrator: Orchestrator) {
       },
       start: async (body: unknown) => { const request = await configured(body); return orchestrator.start(request.config, request.repository); },
       status: (id: string) => orchestrator.status(id),
-      resume: (id: string, body?: unknown) => orchestrator.resume(id, { ...raisedLimit(body), ...leftOut(body), ...belowPlanScope(body), ...reassigned(body), ...costCaps(body) }),
+      resume: (id: string, body?: unknown) => orchestrator.resume(id, { ...raisedLimit(body), ...leftOut(body), ...belowPlanScope(body), ...reassigned(body), ...addedFallbacks(body), ...costCaps(body) }),
       events: (id: string) => orchestrator.events(id),
       cancel: async (id: string) => orchestrator.cancel(id),
       respondCheckpoint: (id: string, checkpointId: string, body: unknown) => orchestrator.respondCheckpoint(id, checkpointId, body),
@@ -205,6 +205,18 @@ function reassigned(body: unknown): { readonly reassign?: RoleReassignment } {
     || value["endpoints"] !== undefined && (!Array.isArray(value["endpoints"]) || !value["endpoints"].every((endpoint) => plain(endpoint) && typeof endpoint["id"] === "string"))
     || value["modelEndpoints"] !== undefined && (!plain(value["modelEndpoints"]) || !Object.values(value["modelEndpoints"]).every((id) => typeof id === "string"))) throw Object.assign(new Error("INVALID_REASSIGN"), { statusCode: 400 });
   return { reassign: value as unknown as RoleReassignment };
+}
+
+/** `addFallbacks`: fallbacks a resume adds, with the profiles and endpoints they name. */
+function addedFallbacks(body: unknown): { readonly addFallbacks?: AddedFallbacks } {
+  const value = typeof body === "object" && body !== null ? (body as { addFallbacks?: unknown }).addFallbacks : undefined;
+  if (value === undefined) return {};
+  const plain = (entry: unknown): entry is Record<string, unknown> => typeof entry === "object" && entry !== null && !Array.isArray(entry);
+  const names = (entry: unknown) => plain(entry) && Object.values(entry).every((id) => typeof id === "string" && id.trim() !== "");
+  if (!plain(value) || !names(value["fallbacks"]) || Object.keys(value["fallbacks"] as object).length === 0 || value["models"] !== undefined && !plain(value["models"])
+    || value["endpoints"] !== undefined && (!Array.isArray(value["endpoints"]) || !value["endpoints"].every((endpoint) => plain(endpoint) && typeof endpoint["id"] === "string"))
+    || value["modelEndpoints"] !== undefined && !names(value["modelEndpoints"])) throw Object.assign(new Error("INVALID_ADD_FALLBACKS"), { statusCode: 400 });
+  return { addFallbacks: value as unknown as AddedFallbacks };
 }
 
 async function repositoryPath(value: unknown): Promise<string> {

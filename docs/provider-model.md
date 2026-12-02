@@ -493,6 +493,15 @@ page shows; a call is still identified by the profile its stage asked for, so a 
 whichever profile answered. A fallback is usually the same model by the other route, which New run offers
 per model under "when a model runs out".
 
+A paused run can take fallbacks it did not start with. `POST /runs/:id/resume` with `addFallbacks`
+(`{ fallbacks, models, endpoints, modelEndpoints }`) adds profiles under new names, their endpoints, and the
+profile each named one goes on to; a profile, endpoint or fallback already in the run is never replaced
+(`FALLBACK_REPLACES`). A fallback chooses which route answers, not what a call asks, so a run of any mode takes one
+at any stage, with every recorded answer kept; `reassign` moves only an Audit's roles not yet started. The first
+call after the resume meets the limit once more, then goes on. Observed live (a Feature run, December 2, 2026): the
+planner's subscription ran out for the week between two parts of its plan, while API credit for the same model had
+room, and the owner's other subscription had room for another model after it.
+
 A Gemini model through the Antigravity CLI can also fall back to another Gemini model of the same CLI,
 because Antigravity's usage limits are per group of models, not per account: Gemini 4 Argon has a weekly
 limit of its own, and the other Gemini models (Neon, Hydrogen, Flash) share a five-hour and a weekly limit.

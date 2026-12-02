@@ -623,7 +623,7 @@ export class Orchestrator {
     finally { this.#resuming.delete(runId); }
   }
 
-  async #resume(runId: string, { maximumTokens, leaveOut, skipBelowPlanScope, reassign, maximumCostUsd }: ResumeOptions): Promise<RunResource> {
+  async #resume(runId: string, { maximumTokens, leaveOut, skipBelowPlanScope, reassign, addFallbacks, maximumCostUsd }: ResumeOptions): Promise<RunResource> {
     const previous = await this.status(runId);
     if (!previous.resumable) throw new Error(`RUN_NOT_RESUMABLE:${runId}`);
     const store = new RunStore(this.#runsDirectory, runId);
@@ -632,7 +632,8 @@ export class Orchestrator {
     const finders = auditorIdsFor((await store.definitions().load(runId)).graph);
     const kept = leaveOut === undefined ? narrowed : await finderLeftOut(store, narrowed, finders, leaveOut);
     const reassigned = reassign === undefined ? kept : await reassignedRoles(store, kept, finders, reassign);
-    const storedContext = maximumCostUsd === undefined ? reassigned : await raisedCostCaps(store, reassigned, maximumCostUsd);
+    const routed = addFallbacks === undefined ? reassigned : await withAddedFallbacks(store, reassigned, addFallbacks);
+    const storedContext = maximumCostUsd === undefined ? routed : await raisedCostCaps(store, routed, maximumCostUsd);
     const snapshot = await snapshotRepository(storedContext.repository, SNAPSHOT_FILE_LIMIT, { scope: storedContext.scope, ...testingSnapshotOptions(storedContext.modelConfiguration) });
     if (snapshotDigest(snapshot) !== storedContext.repositoryDigest) {
       // A model Audit's finished discovery is not lost with it: a new run of the project as it is now reuses it.
@@ -1605,7 +1606,18 @@ async function approvedRequirements(source: RunStore, sourceConfig: RunConfig, c
  * run has charged stays charged, and every other setting stays the one it started with.
  */
 /** What a resume may change first: see `Orchestrator.resume`. */
-export interface ResumeOptions { readonly maximumTokens?: number; readonly leaveOut?: readonly string[]; readonly skipBelowPlanScope?: boolean; readonly reassign?: RoleReassignment; readonly maximumCostUsd?: Readonly<Record<string, number>> }
+export interface ResumeOptions { readonly maximumTokens?: number; readonly leaveOut?: readonly string[]; readonly skipBelowPlanScope?: boolean; readonly reassign?: RoleReassignment; readonly addFallbacks?: AddedFallbacks; readonly maximumCostUsd?: Readonly<Record<string, number>> }
+
+/**
+ * Fallback routes a resume adds (`addFallbacks`): profiles under new names with their endpoints, and the profile each
+ * named one goes on to when its account runs out. Profiles, endpoints and fallbacks already in the run stay as they are.
+ */
+export interface AddedFallbacks {
+  readonly fallbacks: Readonly<Record<string, string>>;
+  readonly models?: Readonly<Record<string, unknown>>;
+  readonly endpoints?: readonly { readonly id: string }[];
+  readonly modelEndpoints?: Readonly<Record<string, string>>;
+}
 
 /**
  * Roles given to model profiles the resume adds (`reassign`): a stage not yet started may run on another route, such as
@@ -1662,6 +1674,36 @@ async function reassignedRoles(store: RunStore, context: StoredRunContext, audit
   const reassigned: StoredRunContext = { ...context, modelConfiguration: next };
   await store.replaceContext(reassigned);
   return reassigned;
+}
+
+/**
+ * The context of a run that goes on to the fallbacks `added` names. A fallback chooses which route answers a call, not
+ * what the call asks (it is outside every activity's identity), so no recorded answer changes and a run of any mode may
+ * take one at any stage, where `reassign` moves only an Audit's roles not yet started. Observed live (a Feature run,
+ * December 2, 2026): the planner's subscription ran out for the week between two parts of its plan, while API credit for
+ * the same model had room, and the owner's other subscription had room for another.
+ */
+async function withAddedFallbacks(store: RunStore, context: StoredRunContext, added: AddedFallbacks): Promise<StoredRunContext> {
+  const configuration = context.modelConfiguration;
+  if (configuration === undefined) throw Object.assign(new Error("RUN_HAS_NO_MODEL_EXECUTION"), { statusCode: 409 });
+  const raw = configuration.workflow["modelExecution"] as Record<string, unknown>;
+  const execution = providerExecutionSchema.parse(raw);
+  const models = added.models ?? {};
+  const replaced = [...Object.keys(models).filter((id) => Object.hasOwn(configuration.models, id)),
+    ...(added.endpoints ?? []).map(({ id }) => id).filter((id) => execution.endpoints.some((endpoint) => endpoint.id === id)),
+    ...Object.keys(added.modelEndpoints ?? {}).filter((id) => !Object.hasOwn(models, id)),
+    ...Object.keys(added.fallbacks).filter((id) => Object.hasOwn(execution.fallbacks ?? {}, id))];
+  if (replaced.length > 0) throw Object.assign(new Error(`FALLBACK_REPLACES: ${[...new Set(replaced)].join(", ")} is already in the run; add a profile under a new name, and a fallback only to a profile that has none`), { statusCode: 400 });
+  const next = runConfigSchema.safeParse({ ...configuration, models: { ...configuration.models, ...models },
+    workflow: { ...configuration.workflow, modelExecution: { ...raw, endpoints: [...execution.endpoints, ...(added.endpoints ?? [])], modelEndpoints: { ...execution.modelEndpoints, ...added.modelEndpoints }, fallbacks: { ...execution.fallbacks, ...added.fallbacks } } } });
+  const parsed = next.success ? providerExecutionSchema.safeParse(next.data.workflow["modelExecution"]) : next;
+  if (!next.success || !parsed.success) {
+    const issues = (next.success ? parsed : next).error?.issues ?? [];
+    throw Object.assign(new Error(`INVALID_FALLBACK: ${issues.map(({ path, message }) => `${path.join(".")}: ${message}`).join("; ")}`), { statusCode: 400 });
+  }
+  const routed: StoredRunContext = { ...context, modelConfiguration: next.data };
+  await store.replaceContext(routed);
+  return routed;
 }
 
 /**

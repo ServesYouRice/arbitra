@@ -763,6 +763,34 @@ describe("composed model audits", () => {
     expect(planned.every(({ url }) => url.includes("auditor-b"))).toBe(true);
   });
 
+  it("goes on to a fallback a resume adds in the middle of a stage, keeping every recorded answer", async () => {
+    // Observed live (a Feature run, December 2, 2026): the planner's subscription ran out for the week between two parts
+    // of its plan, while API credit for the same model had room.
+    const { create, config, requests, quotaWhen } = await fixture();
+    const until = new Date(Date.now() + 7 * 24 * 3_600_000).toISOString();
+    quotaWhen(({ stage, url }) => stage.startsWith("planner") && url.includes("auditor-a.example") ? until : null);
+    const core = create(); const result = await core.run(config);
+    expect(result.state).toBe("SUSPENDED_RATE_LIMIT");
+    const profile = config.models["auditor-b"];
+    const asked = requests.length;
+    // A profile already in the run, a fallback to a profile with no endpoint, or none named: refused, and nothing is changed.
+    await expect(core.resume(result.runId, { addFallbacks: { fallbacks: { "auditor-a": "auditor-b" }, models: { "auditor-b": profile } } })).rejects.toThrow("FALLBACK_REPLACES: auditor-b");
+    await expect(core.resume(result.runId, { addFallbacks: { fallbacks: { "auditor-a": "planner-b" }, models: { "planner-b": profile } } })).rejects.toThrow(/INVALID_FALLBACK: .*Fallback model has no endpoint binding/u);
+    await expect(core.resume(result.runId, { addFallbacks: { fallbacks: { "auditor-a": "auditor-b" } } })).resolves.toBeDefined();
+    await core.wait(result.runId);
+    await expect(core.resume(result.runId, { addFallbacks: { fallbacks: { "auditor-a": "auditor-c" } } })).rejects.toThrow(/FALLBACK_REPLACES: auditor-a|RUN_NOT_RESUMABLE/u);
+    const finished = await core.wait(result.runId); const events = []; for await (const event of core.events(result.runId)) events.push(event);
+    expect(finished.state, JSON.stringify(events.slice(-3))).toBe("COMPLETED");
+    // Nothing answered before the pause is asked again. The first plan call after it is refused once more, as the pause
+    // recorded no switch, and it and every later one go to the fallback.
+    expect(requests.slice(asked).filter(({ stage }) => !stage.startsWith("planner") && !stage.startsWith("critic"))).toEqual([]);
+    expect(events.filter(({ t }) => t === "model_route_switched")).toMatchObject([{ from: "auditor-a", to: "auditor-b" }]);
+    const planned = requests.slice(asked).filter(({ stage }) => stage.startsWith("planner"));
+    expect(planned.filter(({ url }) => url.includes("auditor-a.example"))).toHaveLength(1);
+    expect(planned.findIndex(({ url }) => url.includes("auditor-a.example"))).toBe(0);
+    expect(planned.length).toBeGreaterThan(1);
+  });
+
   it("keeps the profile of a stage that has started when a resume would give its role away", async () => {
     const { create, config, quotaWhen } = await fixture();
     const until = new Date(Date.now() + 3_600_000).toISOString();
