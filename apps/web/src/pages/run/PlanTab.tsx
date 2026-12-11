@@ -1,5 +1,5 @@
 import "./plan-tab.css";
-import { useState, type ReactElement } from "react";
+import { useMemo, useState, type MouseEvent, type ReactElement, type ReactNode } from "react";
 import type { ArtifactDescriptor } from "../../api/artifacts.js";
 import { useLoaded, type PlanOutline, type RunOverview } from "../../api/runs.js";
 import { useApis } from "../../app/apis.js";
@@ -9,11 +9,16 @@ import { RUN_ARTIFACT_KINDS, useRunArtifact } from "../../views/issue-board/run-
 import { PlanView } from "../../views/plan/PlanView.js";
 import type { PersistedPlan, TraceLevel } from "../../views/plan/traceability.js";
 import { criticWords, type CritiqueRecord } from "./facts.js";
+import { holdsWords } from "./find.js";
 import { modelsOfTier } from "./models.js";
 import { PlanCard } from "./PlanCard.js";
+import { TaskLinks, type PlanTask } from "./TaskPanel.js";
 
-/** How many tasks the list shows before "All N tasks". */
+/** How many tasks the list shows first, and how many more each "Show 50 more" adds: a plan can hold 480. */
 export const TASK_PAGE = 20;
+export const TASK_STEP = 50;
+
+type Tier = PlanOutline["tasks"][number]["tier"];
 
 /** The plan review's record: its objections, and which of them the revised plan left unanswered. */
 interface PlanReview extends CritiqueRecord { readonly items: readonly { readonly id: string; readonly blocking: boolean; readonly summary: string }[] }
@@ -26,6 +31,7 @@ const TIERS = [{ tier: "frontier", name: "Strongest model", otherwise: "Claude O
  * questions only the person can answer, the tasks in the order of work with the model each needs and what it waits
  * for, the issues the audit could not settle (part of the work, after the tasks), and the plan's review folded. The
  * order of work is the export's own (`GET /handoff/runs/:id/outline`), so the page and the README never disagree.
+ * The tasks can be narrowed to the models they need and by Find; each task a row waits for opens one click down.
  */
 export function PlanTab({ runId, overview, artifacts, refreshKey, selectedTask, onSelectTask }: {
   readonly runId: string; readonly overview: RunOverview | null; readonly artifacts: readonly ArtifactDescriptor[]; readonly refreshKey: unknown;
@@ -35,12 +41,16 @@ export function PlanTab({ runId, overview, artifacts, refreshKey, selectedTask, 
   const plan = useRunArtifact<PersistedPlan>(api, runId, RUN_ARTIFACT_KINDS.plan, refreshKey);
   const outline = useLoaded(`plan-outline:${runId}`, () => runs.planOutline(runId), refreshKey);
   const critique = useRunArtifact<PlanReview>(api, artifacts.some(({ kind }) => kind === RUN_ARTIFACT_KINDS.criticFeedback) ? runId : null, RUN_ARTIFACT_KINDS.criticFeedback, refreshKey).value;
+  // The decision banner asks the plan's questions only while the run is blocked on them; the run's own record says
+  // which checkpoint blocks it, read again each time the overview is (a recorded answer reads it again).
+  const blocked = useLoaded(overview?.state === "BLOCKED" ? `blocked-on:${runId}` : null, () => runs.status(runId), overview);
+  const asking = blocked.value?.checkpoints.some((checkpoint) => checkpoint.kind === "plan-questions" && checkpoint.status === "pending") === true;
   if (plan.value === null) return <p className="state" data-state={plan.state === "error" ? "degraded" : "unexamined"} role={plan.state === "loading" ? "status" : undefined}>{plan.state === "loading" ? "reading the plan" : `The plan could not be read${plan.error === null ? "" : ` (${plan.error})`}.`}</p>;
   const questions = plan.value.unresolvedQuestions.filter(({ blocking }) => blocking).length;
   return <div className="summary plan-tab">
     <PlanCard runId={runId} plan={plan.value} questions={questions} onPlanTab />
     {outline.value === null ? <p className="state" data-state={outline.error === null ? "unexamined" : "degraded"} role={outline.error === null ? "status" : undefined}>{outline.error === null ? "reading the order of work" : `The order of work could not be read (${outline.error}).`}</p>
-      : <Work runId={runId} outline={outline.value} configuration={overview?.configuration ?? null} selectedTask={selectedTask} onSelectTask={onSelectTask} />}
+      : <Work runId={runId} outline={outline.value} tasks={plan.value.tasks} configuration={overview?.configuration ?? null} asking={asking} selectedTask={selectedTask} onSelectTask={onSelectTask} />}
     {critique === null || critique.items.length === 0 ? null : <details className="disclosure plan-review">
       <summary>Review of the plan · {criticWords(critique)}</summary>
       <ul className="plain-list">{critique.items.map((item) => <li className="state" data-state={item.blocking && critique.revision?.notRevisedCritiqueItemIds?.includes(item.id) === true ? "refuted" : "dissent"} key={item.id}>{item.summary}</li>)}</ul>
@@ -58,17 +68,46 @@ export function RecordedPlan({ runId, refreshKey, selected, onSelect }: { readon
   </div>;
 }
 
-function Work({ runId, outline, configuration, selectedTask, onSelectTask }: { readonly runId: string; readonly outline: PlanOutline; readonly configuration: Readonly<Record<string, unknown>> | null; readonly selectedTask: string | null; readonly onSelectTask: (taskId: string) => void }): ReactElement {
-  const [all, setAll] = useState(false);
+/**
+ * "Answer first" while the decision banner asks the questions: it moves there, and focus with it, as a link within the
+ * page does, without the step in the address a fragment would add (the run page keeps its state in the query).
+ */
+function toDecision(event: MouseEvent<HTMLAnchorElement>): void {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const title = document.getElementById("decision-title");
+  if (title === null) return;
+  event.preventDefault();
+  if (!title.hasAttribute("tabindex")) title.setAttribute("tabindex", "-1");
+  title.focus();
+}
+
+function Work({ runId, outline, tasks, configuration, asking, selectedTask, onSelectTask }: {
+  readonly runId: string; readonly outline: PlanOutline; readonly tasks: readonly PlanTask[]; readonly configuration: Readonly<Record<string, unknown>> | null; readonly asking: boolean;
+  readonly selectedTask: string | null; readonly onSelectTask: (taskId: string) => void;
+}): ReactElement {
+  const [limit, setLimit] = useState(TASK_PAGE);
+  const [tiers, setTiers] = useState<readonly Tier[]>([]);
+  const [query, setQuery] = useState("");
   const blocking = outline.questions.filter(({ blocking: isBlocking }) => isBlocking);
   const open = outline.questions.length - blocking.length;
-  const selectedIndex = outline.tasks.findIndex(({ id }) => id === selectedTask);
-  const shown = all || selectedIndex >= TASK_PAGE ? outline.tasks : outline.tasks.slice(0, TASK_PAGE);
+  const known = useMemo(() => new Set(outline.tasks.map(({ id }) => id)), [outline]);
+  // The tasks the list holds, in the order of work, each with its number in that order: those of the models pressed
+  // (none pressed is all of them) whose ID, title or likely files hold what Find has. The pages below cut it short.
+  const found = useMemo(() => {
+    const files = new Map(tasks.map((task) => [task.id, task.scope?.likelyFiles ?? []]));
+    return outline.tasks.map((task, index) => ({ task, number: index + 1 }))
+      .filter(({ task }) => (tiers.length === 0 || tiers.includes(task.tier)) && holdsWords([task.id, task.title, ...files.get(task.id) ?? []], query));
+  }, [outline, tasks, tiers, query]);
+  const filtering = tiers.length > 0 || query.trim() !== "";
+  // A selected task stays in view even when it is past the pages shown.
+  const selectedIndex = found.findIndex(({ task }) => task.id === selectedTask);
+  const shown = found.slice(0, Math.max(limit, selectedIndex + 1));
+  const rest = found.length - shown.length;
   let step = 0;
-  const heading = (words: string): string => `${step += 1} · ${words}`;
+  const heading = (words: ReactNode): ReactNode => <>{step += 1} · {words}</>;
   return <>
     {outline.questions.length === 0 ? null : <section aria-labelledby="plan-questions-title" className="summary-section">
-      <h2 className="panel-title" id="plan-questions-title">{heading(`Answer first · ${counted(blocking.length, "question")}`)}</h2>
+      <h2 className="panel-title" id="plan-questions-title">{heading(<>{asking ? <a href="#decision-title" onClick={toDecision}>Answer first</a> : "Answer first"} · {counted(blocking.length, "question")}</>)}</h2>
       {blocking.length === 0 ? <p className="note">No question blocks the tasks.</p>
         : <ul className="plan-questions">{blocking.map(({ id, question }) => <li className="prose" key={id}>{question}</li>)}</ul>}
       {open === 0 ? null : <details className="disclosure">
@@ -82,16 +121,28 @@ function Work({ runId, outline, configuration, selectedTask, onSelectTask }: { r
         const count = outline.tasks.filter((task) => task.tier === tier).length;
         const folder = outline.tasks.find((task) => task.tier === tier)?.folder;
         const own = modelsOfTier(configuration, tier);
-        return <li className="tier" key={tier}><span className="tier__name">{name} · {count.toLocaleString("en")}</span><span className="tier__hint">such as {own.length === 0 ? otherwise : own.join(" or ")}{folder === undefined ? "" : ` · prompts/${folder}`}</span></li>;
+        // Each strength is a filter: pressed, the list holds only its tasks.
+        return <li key={tier}><button aria-pressed={tiers.includes(tier)} className="tier" disabled={count === 0} type="button"
+          onClick={() => setTiers((current) => current.includes(tier) ? current.filter((other) => other !== tier) : [...current, tier])}>
+          <span className="tier__name">{name} · {count.toLocaleString("en")}</span><span className="tier__hint">such as {own.length === 0 ? otherwise : own.join(" or ")}{folder === undefined ? "" : ` · prompts/${folder}`}</span>
+        </button></li>;
       })}</ul>
       <p className="note">"After" means a task builds on that one's change. "Same files as" only means both edit a file: such tasks can be done side by side and merged one after the other.</p>
-      <ol className="plan-tasks-list">{shown.map((task, index) => <li className="plan-task" data-selected={task.id === selectedTask} key={task.id}>
-        <span className="plan-task__n">{index + 1}</span>
-        <span className="plan-task__id">{task.id}</span>
-        <button aria-pressed={task.id === selectedTask} className="plan-task__title" type="button" onClick={() => onSelectTask(task.id)}>{task.title}</button>
-        <span className="plan-task__facts">{[tierWord(task.tier), ...task.after.length === 0 ? [] : [`after ${task.after.join(", ")}`], ...task.sameFilesAs.length === 0 ? [] : [`same files as ${task.sameFilesAs.join(", ")}`]].join(" · ")}</span>
-      </li>)}</ol>
-      {shown.length < outline.tasks.length ? <button className="link-button more-link" type="button" onClick={() => setAll(true)}>All {outline.tasks.length.toLocaleString("en")} tasks</button> : null}
+      <div className="plan-find">
+        <label className="plan-find__words">Find<input placeholder="task, title or file" type="search" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
+        {filtering ? <p className="data" role="status">{found.length.toLocaleString("en")} of {outline.tasks.length.toLocaleString("en")} match</p> : null}
+      </div>
+      {found.length === 0 ? <p className="state" data-state="unexamined">{filtering ? "No task matches." : "The plan has no task."}</p>
+        : <ol className="plan-tasks-list">{shown.map(({ task, number }) => <li className="plan-task" data-selected={task.id === selectedTask} key={task.id}>
+          <span className="plan-task__n">{number}</span>
+          <span className="plan-task__id">{task.id}</span>
+          <button aria-pressed={task.id === selectedTask} className="plan-task__title" type="button" onClick={() => onSelectTask(task.id)}>{task.title}</button>
+          <span className="plan-task__facts">{tierWord(task.tier)}{task.after.length === 0 ? null : <> · after <TaskLinks runId={runId} ids={task.after} known={known} /></>}{task.sameFilesAs.length === 0 ? null : <> · same files as <TaskLinks runId={runId} ids={task.sameFilesAs} known={known} /></>}</span>
+        </li>)}</ol>}
+      {rest === 0 ? null : <div className="actions">
+        <button className="link-button more-link" type="button" onClick={() => setLimit(shown.length + TASK_STEP)}>Show {Math.min(rest, TASK_STEP).toLocaleString("en")} more</button>
+        {rest > TASK_STEP ? <button className="link-button more-link" type="button" onClick={() => setLimit(Number.POSITIVE_INFINITY)}>Show all {counted(found.length, "task")}</button> : null}
+      </div>}
     </section>
     {outline.checks.length === 0 ? null : <section aria-labelledby="plan-checks-title" className="summary-section">
       <h2 className="panel-title" id="plan-checks-title">{heading(`Check after the tasks · ${counted(outline.checks.length, "issue")}`)}</h2>

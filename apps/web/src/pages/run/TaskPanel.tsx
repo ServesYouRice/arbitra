@@ -1,4 +1,4 @@
-import type { ReactElement } from "react";
+import { Fragment, type ReactElement } from "react";
 import { useLoaded } from "../../api/runs.js";
 import { useApis } from "../../app/apis.js";
 import { Link } from "../../app/router.js";
@@ -8,7 +8,7 @@ import { RUN_ARTIFACT_KINDS, useRunArtifact } from "../../views/issue-board/run-
 import type { PersistedPlan, PersistedPlanTask } from "../../views/plan/traceability.js";
 
 /** The parts of a task the plan records beyond its routing: its goal, the files it touches and how to tell it is done. */
-type PlanTask = PersistedPlanTask & {
+export type PlanTask = PersistedPlanTask & {
   readonly goal?: { readonly objective?: string; readonly doneWhen?: readonly string[] };
   readonly scope?: { readonly likelyFiles?: readonly string[] };
   readonly acceptanceCriteria?: readonly string[];
@@ -17,7 +17,8 @@ type PlanTask = PersistedPlanTask & {
 
 /**
  * One task one click down, in plain words: what it is for, the issues it fixes (each a link to the issue), how to tell
- * it is done, the files it is likely to change, the model it needs and what it waits for. The recorded codes are last.
+ * it is done, the files it is likely to change, the model it needs and what it waits for. The recorded codes are last,
+ * with each task it depends on a link that opens that task.
  */
 export function TaskPanel({ runId, taskId, refreshKey }: { readonly runId: string; readonly taskId: string; readonly refreshKey: unknown }): ReactElement {
   const { artifacts: api, runs } = useApis();
@@ -54,9 +55,17 @@ export function TaskPanel({ runId, taskId, refreshKey }: { readonly runId: strin
       <dl className="facts">
         <div><dt>task</dt><dd><code>{task.id}</code>{position < 0 ? "" : ` · number ${position + 1} in the order of work`}</dd></div>
         <div><dt>routing</dt><dd><code>{task.routing.capability} / {task.routing.effort}</code>{order === undefined ? "" : <> · prompts/<code>{order.folder}</code></>}</dd></div>
-        <div><dt>depends on</dt><dd>{task.dependencies.dependsOn.join(", ") || "none"}</dd></div>
+        <div><dt>depends on</dt><dd>{task.dependencies.dependsOn.length === 0 ? "none" : <TaskLinks runId={runId} ids={task.dependencies.dependsOn} known={new Set(plan.value.tasks.map(({ id }) => id))} />}</dd></div>
         {(task.verification?.commands ?? []).length === 0 ? null : <div><dt>commands</dt><dd><ul className="plain-list">{(task.verification?.commands ?? []).map(({ command }) => <li key={command}><code>{command}</code></li>)}</ul></dd></div>}
       </dl>
     </details>
   </div>;
+}
+
+/**
+ * Task IDs, separated by commas, each a link that opens that task one click down on the Plan tab. An ID the plan does
+ * not hold stays text, so no link leads to a task that does not exist.
+ */
+export function TaskLinks({ runId, ids, known }: { readonly runId: string; readonly ids: readonly string[]; readonly known: ReadonlySet<string> }): ReactElement {
+  return <>{ids.map((id, index) => <Fragment key={`${id}:${index}`}>{index === 0 ? "" : ", "}{known.has(id) ? <Link to={{ page: "run", runId, tab: "plan", item: `trace:task:${id}` }}>{id}</Link> : id}</Fragment>)}</>;
 }
