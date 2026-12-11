@@ -429,7 +429,12 @@ the source they read first fell from 656,000 to 428,000 characters. It stays off
 own review tool checks one finding per sub-task, and papers measured lower accuracy when
 different reasoning problems share a prompt (worse in 81.7% of mixed cases, by 13.5 points on
 average; [research](research.md#9-papers)), so the default waits for a replay of verdicts on a
-finished run. The P20 pilot set it for protocol 2.7.0 and took it
+finished run. What the rule saves is counted without a model call by
+`node tooling/verification-measure/measure.mjs <run directory>`, which reads a finished run's
+recorded questions and composes what each setting would have sent: on two runs of 691 and 305
+questions, two to a call made 489 and 221 first calls and took 24.5% and 22.4% off the bytes
+those calls carry, and three to a call 434 and 202 calls and 30.9% and 27.6%; a cited file was
+then sent 2.9 and 2.6 times, where it had been sent 3.8 and 3.3 times. The P20 pilot set it for protocol 2.7.0 and took it
 out the same evening, before any run. A question its provider declines, or whose reply stays invalid or stops at the output
 ceiling, leaves its candidate unverified and the run records
 `verification_question_unanswered:<n>`. A stage whose
