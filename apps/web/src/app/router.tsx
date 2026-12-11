@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type AnchorHTMLAttributes, type MouseEvent, type ReactElement, type ReactNode } from "react";
+import type { Verdict } from "./words.js";
 
 /**
  * The address of every screen. The whole interface state that matters to someone else is
@@ -13,7 +14,8 @@ export type RunTab = typeof RUN_TABS[number];
 
 export type Route =
   | { readonly page: "runs" }
-  | { readonly page: "run"; readonly runId: string; readonly tab: RunTab | null; readonly item: string | null }
+  // `verdict`: the Issues tab's open verdict; left out of the address until one is chosen, so a link without it is as it was.
+  | { readonly page: "run"; readonly runId: string; readonly tab: RunTab | null; readonly item: string | null; readonly verdict?: Verdict | null }
   | { readonly page: "new-run"; readonly from: string | null; readonly graph: string | null }
   | { readonly page: "workflows"; readonly source: string | null }
   | { readonly page: "settings" };
@@ -21,13 +23,19 @@ export type Route =
 // Links written before the restructures name the old column-two views and the Overview tab, now the Summary.
 const LEGACY_VIEWS: Readonly<Record<string, RunTab>> = Object.freeze({ graph: "activity", traces: "activity", feature: "requirements", testing: "execution", overview: "summary" });
 
+// A verdict as the address writes it: one word, so `not checked` is `not-checked`.
+const VERDICT_PARAMS: ReadonlyMap<string, Verdict> = new Map([["confirmed", "confirmed"], ["unsettled", "unsettled"], ["rejected", "rejected"], ["not-checked", "not checked"]]);
+const verdictParam = (verdict: Verdict): string => verdict.replace(" ", "-");
+
 export function parseRoute(search: string): Route {
   const query = new URLSearchParams(search);
   const run = query.get("run");
   if (run !== null && run !== "") {
     const view = query.get("view");
     const tab = view === null ? null : (RUN_TABS as readonly string[]).includes(view) ? view as RunTab : LEGACY_VIEWS[view] ?? null;
-    return { page: "run", runId: run, tab, item: query.get("item") };
+    // An unknown verdict is no verdict, as an unknown view is no tab.
+    const verdict = VERDICT_PARAMS.get(query.get("verdict") ?? "");
+    return { page: "run", runId: run, tab, item: query.get("item"), ...(verdict === undefined ? {} : { verdict }) };
   }
   const page = query.get("page");
   if (page === "new-run") return { page: "new-run", from: query.get("from"), graph: query.get("graph") };
@@ -41,6 +49,7 @@ export function routeHref(route: Route, pathname = "/"): string {
   if (route.page === "run") {
     query.set("run", route.runId);
     if (route.tab !== null) query.set("view", route.tab);
+    if (route.verdict != null) query.set("verdict", verdictParam(route.verdict));
     if (route.item !== null) query.set("item", route.item);
   } else if (route.page === "new-run") {
     query.set("page", "new-run");

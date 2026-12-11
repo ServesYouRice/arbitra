@@ -19,6 +19,18 @@ describe("addresses", () => {
     expect(routeHref({ page: "run", runId: "run 1", tab: "plan", item: "trace:task:T-1" })).toBe("/?run=run+1&view=plan&item=trace%3Atask%3AT-1");
   });
 
+  it("puts the Issues tab's verdict in the address once one is chosen, as one word, and reads back only the four", () => {
+    for (const route of [
+      { page: "run", runId: "run-1", tab: "issues", item: null, verdict: "unsettled" },
+      { page: "run", runId: "run-1", tab: "issues", item: "issue:C-1", verdict: "not checked" },
+    ] as const) expect(parseRoute(routeHref(route).slice(1))).toEqual(route);
+    expect(routeHref({ page: "run", runId: "run-1", tab: "issues", item: "issue:C-1", verdict: "not checked" })).toBe("/?run=run-1&view=issues&verdict=not-checked&item=issue%3AC-1");
+    // No verdict, or none chosen: the address is as it was before verdicts had one.
+    expect(routeHref({ page: "run", runId: "run-1", tab: "issues", item: null, verdict: null })).toBe("/?run=run-1&view=issues");
+    expect(parseRoute("?run=run-1&view=issues")).toEqual({ page: "run", runId: "run-1", tab: "issues", item: null });
+    for (const unknown of ["not checked", "Confirmed", "toString", ""]) expect(parseRoute(`?run=run-1&view=issues&verdict=${encodeURIComponent(unknown)}`)).not.toHaveProperty("verdict");
+  });
+
   it("keeps links written for the old column-two views and the Overview tab working", () => {
     expect(parseRoute("?run=run-1&view=overview")).toMatchObject({ tab: "summary" });
     expect(parseRoute("?run=run-1&view=how-it-ran")).toMatchObject({ tab: "how-it-ran" });

@@ -26,10 +26,17 @@ describe("the Issues tab's reading of the records", () => {
   });
 
   it("finds an issue by every word asked for, in its title, the finder's words or its places", () => {
-    const view = { issue: issueSet.issues[0], places: [{ id: "l", path: "src/roles.ts", startLine: 40, endLine: 52 }] } as unknown as IssueView;
+    const view = { issue: issueSet.issues[0], places: [{ id: "l", path: "src/roles.ts", startLine: 40, endLine: 52 }], foundBy: [], checkedBy: null } as unknown as IssueView;
     expect(matches(view, "roles.ts")).toBe(true);
     expect(matches(view, "role  AUTHENTICATED")).toBe(true);
     expect(matches(view, "roles.ts billing")).toBe(false);
+    // Also by its ID, the check's reason, and who found and who checked it.
+    const checked = { ...view, issue: { ...issueSet.issues[0], candidateId: "C-7f3a", verificationReason: "The guard runs first." }, foundBy: ["Opus 5.5 · xhigh", "GPT-6.1 Sol · xhigh"], checkedBy: "Sonnet 5.5 · high" } as unknown as IssueView;
+    expect(matches(checked, "c-7f3a")).toBe(true);
+    expect(matches(checked, "guard runs first")).toBe(true);
+    expect(matches(checked, "sol roles.ts")).toBe(true);
+    expect(matches(checked, "sonnet")).toBe(true);
+    expect(matches(view, "sonnet")).toBe(false);
     expect(placeRange({ id: "l", path: "a.ts", startLine: 3, endLine: 3 })).toBe("a.ts:3");
     expect(placeRange({ id: "l", path: "a.ts", startLine: 3, endLine: 7 })).toBe("a.ts:3–7");
   });
