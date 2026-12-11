@@ -573,3 +573,31 @@ it("masks a credential an executor's results quote before the run page reads the
     expect(JSON.stringify(record)).not.toContain("sk-abcdefghijklmnop");
   } finally { await rm(repository, { recursive: true, force: true }); }
 });
+
+it("saves a scripted audit's plan, whose tasks carry only an id, a title, the issues, routing and dependencies", async () => {
+  // Observed December 11, 2026: saving a scripted (no-model) audit's plan answered 500 with "task.readFirst is not
+  // iterable", since the deterministic planner (pipeline.ts buildPlan) writes none of the model planner's task lists.
+  const repository = await mkdtemp(join(tmpdir(), "arbitra-plan-export-"));
+  try {
+    const lean = { id: "T-1", title: "Resolve: A defect", addresses: { issues: ["C-1"], validation: ["V-1"], requirements: [] }, context: ["F-1"],
+      routing: { capability: "balanced", effort: "medium", reason: ["single_issue_scope"] }, dependencies: { dependsOn: [], blocks: [], conflictsWith: [] } };
+    const content = {
+      "plan-ir": { id: "plan-1", title: "Audit remediation plan", mode: "audit", tasks: [lean], taskGraph: [], unresolvedQuestions: [],
+        validationContract: { validation: [{ id: "V-1", assertion: "A defect no longer holds at any cited location.", evidence: ["F-1"] }] },
+        traceability: { issueToValidation: [{ issueId: "C-1", validationIds: ["V-1"] }] } },
+      "canonical-issues": { issues: [{ candidateId: "C-1", severity: "high", disposition: "accepted", claim: { title: "A defect", description: "It breaks." } }] },
+    };
+    const orchestrator = {
+      overview: async () => ({ repository, workflowId: "audit-scripted" }), repositoryMatches: async () => true, modules: async () => [],
+      artifacts: async () => Object.keys(content).map((kind) => ({ kind, artifactId: kind })),
+      artifact: async (_runId: string, id: keyof typeof content) => ({ content: JSON.stringify(content[id]) }),
+    } as unknown as Orchestrator;
+    const { files } = await exportPlan(orchestrator, "run-12345678-abcd");
+    const prompt = files.find((file) => file.includes("T-1"));
+    expect(prompt).toBeDefined();
+    const text = await readFile(join(repository, prompt ?? ""), "utf8");
+    expect(text).toContain("Resolve: A defect");
+    expect(text).toMatch(/<success_criteria>\n- A defect no longer holds at any cited location\.\n<\/success_criteria>/u);
+    expect((await planOutline(orchestrator, "run-12345678-abcd")).tasks.map(({ id }) => id)).toEqual(["T-1"]);
+  } finally { await rm(repository, { recursive: true, force: true }); }
+});

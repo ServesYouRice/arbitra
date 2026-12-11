@@ -15,7 +15,7 @@ import { assertNoPreflightErrors, configurationDiagnostics, ENVIRONMENT_VERSIONS
 import { DockerTestSandbox } from "./test-sandbox.js";
 import { canonicalise, converge, critique, discover, plan, preflight, readStage, verify, type AuditContext, type ConvergenceResult, type Plan } from "./pipeline.js";
 import { suggestLeaveOuts } from "./generated-files.js";
-import { defaultGit, SNAPSHOT_FILE_LIMIT, snapshotRepository, sourceFolderCounts, type RepositorySnapshot } from "./repository.js";
+import { agentInstructionPaths, defaultGit, SNAPSHOT_FILE_LIMIT, snapshotRepository, sourceFolderCounts, type RepositorySnapshot } from "./repository.js";
 import { isTestPath, modulePartition } from "./discovery-scope.js";
 import { assertDiscoveryResumable } from "./model-discovery.js";
 import { listRunIds, RunStore, runsDirectoryOf, type ArtifactDescriptor, type StoredRunContext } from "./run-store.js";
@@ -271,7 +271,8 @@ export class Orchestrator {
    * `read` lists every file the scope would read without its leave-outs, with its lines, whether it is a test and
    * whether the scope leaves it out, so New run can count a folder, the tests or a generated file in or out without
    * reading the project again. When the scope without its leave-outs is more than a run reads, only the files read
-   * are listed and `complete` is false.
+   * are listed and `complete` is false. `agentInstructions` names the project's instructions for coding agents, and
+   * whether the scope sends them to the finders.
    */
   async estimate(config: RunConfig, repository = this.repository): Promise<unknown> {
     const validated = this.configurations.validate(config);
@@ -298,6 +299,9 @@ export class Orchestrator {
       read: Object.freeze({ complete: whole !== null, files: Object.freeze(listed.files.map((file) => Object.freeze({ path: file.path, lines: file.lines.length, test: isTestPath(file.path), leftOut: !read.has(file.path) }))) }),
       // Over the files before the leave-outs too, so a suggestion already taken stays listed as taken.
       suggestedLeaveOut: await suggestLeaveOuts(listed),
+      // The project's instructions for coding agents, found whether or not the scope sends them, so New run can say which.
+      agentInstructions: Object.freeze({ sent: snapshot.instructions !== undefined,
+        paths: snapshot.instructions?.map(({ path }) => path) ?? await agentInstructionPaths(resolve(repository), validated.scope).catch(() => []) }),
       gate: "clear",
     });
   }
@@ -1476,8 +1480,9 @@ function schemaDiagnostics(failure: unknown): PreflightDiagnostic[] {
   return [Object.freeze({ code: "CONFIG_INVALID", severity: "error" as const, scope: "configuration" as const, path: "$", message })];
 }
 
+/** The files a run read; with the project's instructions for coding agents when it sent them, so a resume reads the same. */
 function snapshotDigest(snapshot: RepositorySnapshot): string {
-  return createHash("sha256").update(JSON.stringify(snapshot.files)).digest("hex");
+  return createHash("sha256").update(JSON.stringify(snapshot.instructions === undefined ? snapshot.files : { files: snapshot.files, instructions: snapshot.instructions })).digest("hex");
 }
 
 /** Files a refusal names before it says how many more changed. */
@@ -1494,7 +1499,8 @@ async function repositoryChanged(store: RunStore, snapshot: RepositorySnapshot, 
   const changes = identity === null ? null : snapshotChanges(identity, snapshot);
   const named = changes === null ? [] : [...changes.modified.map((path) => `changed ${path}`), ...changes.added.map((path) => `added ${path}`), ...changes.removed.map((path) => `removed ${path}`)];
   const counts = changes === null ? [] : ([[changes.modified.length, "changed"], [changes.added.length, "added"], [changes.removed.length, "removed"]] as const).filter(([count]) => count > 0).map(([count, word]) => `${count} ${word}`);
-  const files = named.length === 0 ? "" : ` ${named.length} ${named.length === 1 ? "file" : "files"} changed since the run read them (${counts.join(", ")}): ${named.slice(0, CHANGED_FILES_NAMED).join(", ")}${named.length > CHANGED_FILES_NAMED ? ` and ${named.length - CHANGED_FILES_NAMED} more` : ""}`;
+  // The instruction files are not in the snapshot's identity, so a change to one alone names no file.
+  const files = named.length === 0 ? changes === null || snapshot.instructions === undefined ? "" : " Its source files are as they were, so one of the project's instruction files for coding agents (AGENTS.md, CLAUDE.md and the like) changed." : ` ${named.length} ${named.length === 1 ? "file" : "files"} changed since the run read them (${counts.join(", ")}): ${named.slice(0, CHANGED_FILES_NAMED).join(", ")}${named.length > CHANGED_FILES_NAMED ? ` and ${named.length - CHANGED_FILES_NAMED} more` : ""}`;
   return Object.assign(new Error(`RUN_REPOSITORY_CHANGED:${store.runId}: the repository no longer holds the files the run read. ${advice}${files}`), { statusCode: 409 });
 }
 

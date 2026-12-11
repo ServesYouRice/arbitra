@@ -6,6 +6,7 @@ import { RepositoryPathGuard } from "@arbitra/security/path-guard";
 import { maskPrivateKeyBlocks } from "@arbitra/security/redaction";
 import type { RunScope } from "@arbitra/schemas/config.js";
 import { leaveOutPath, leftOut } from "./leave-outs.js";
+import { AGENT_INSTRUCTION_FILE_LIMIT, byNearness, isAgentInstructionFile } from "./agent-instructions.js";
 
 export interface SourceFile {
   readonly path: string;
@@ -22,6 +23,8 @@ export function fileContent(file: Pick<SourceFile, "lines" | "lineEnding">): str
 export interface RepositorySnapshot {
   readonly root: string;
   readonly files: readonly SourceFile[];
+  /** The project's instructions for coding agents, when the scope reads them (`scope.agentInstructions`): context for the finders, not audited. */
+  readonly instructions?: readonly SourceFile[];
 }
 
 const SKIPPED_DIRECTORIES = new Set([".git", "node_modules", "dist", "build", "coverage", ".pnpm-store", ".runs", ".vite"]);
@@ -129,12 +132,37 @@ export async function snapshotRepository(root: string, maximumFiles = SNAPSHOT_F
   const excluded = (path: string): boolean => leftOut(exclude, path);
   const reads = scopeReads(scope);
   const eligible = (path: string): boolean => !excluded(path) && (reads(path) || options.includeTestMetadata === true && (TEST_METADATA.has(path.split("/").at(-1) ?? "") || additional.has(path)));
-  if (scope.kind === "diff") return snapshotDiff(guard, scope, maximumFiles, options.git ?? defaultGit, eligible);
+  const instructions = scope.agentInstructions === true ? await agentInstructionFiles(guard, scope, options.git ?? defaultGit) : null;
+  const withInstructions = (snapshot: RepositorySnapshot): RepositorySnapshot => instructions === null ? snapshot : Object.freeze({ ...snapshot, instructions });
+  if (scope.kind === "diff") return withInstructions(await snapshotDiff(guard, scope, maximumFiles, options.git ?? defaultGit, eligible));
   const paths = await sourcePaths(root, guard, scope, maximumFiles + 1, options.git ?? defaultGit, eligible, excluded);
   if (paths.length > maximumFiles) throw new Error(`REPOSITORY_FILE_LIMIT_EXCEEDED:${maximumFiles}`);
   if (scope.kind === "module" && paths.length === 0) throw new Error("MODULE_SCOPE_EMPTY");
   const files = await Promise.all(paths.sort().map(async (path): Promise<SourceFile> => sourceFile(path, await guard.readFile(path))));
-  return Object.freeze({ root, files: Object.freeze(files) });
+  return withInstructions(Object.freeze({ root, files: Object.freeze(files) }));
+}
+
+/**
+ * The paths of the project's instructions for coding agents (agent-instructions.ts), nearest the root first, up to
+ * `AGENT_INSTRUCTION_FILE_LIMIT`. They are looked for in the whole project, whatever folders or diff the scope reads:
+ * the root's file speaks for every folder. The scope's leave-outs still apply, and so does Git's ignore list, as for
+ * every file a snapshot reads.
+ */
+export async function agentInstructionPaths(root: string, scope: RunScope, git: RepositoryGit = defaultGit): Promise<readonly string[]> {
+  return agentInstructionPathsIn(await RepositoryPathGuard.create(root), scope, git);
+}
+
+async function agentInstructionPathsIn(guard: RepositoryPathGuard, scope: RunScope, git: RepositoryGit): Promise<readonly string[]> {
+  const excluded = (path: string): boolean => leftOut(scope.exclude ?? [], path);
+  const whole: RunScope = { kind: "repository", ...(scope.exclude === undefined ? {} : { exclude: scope.exclude }) };
+  // Walked to the end, then cut nearest the root first: the walk goes in name order, which is not nearness.
+  const paths = await sourcePaths(guard.root, guard, whole, Number.MAX_SAFE_INTEGER, git, (path) => !excluded(path) && isAgentInstructionFile(path), excluded);
+  return Object.freeze(paths.sort(byNearness).slice(0, AGENT_INSTRUCTION_FILE_LIMIT));
+}
+
+async function agentInstructionFiles(guard: RepositoryPathGuard, scope: RunScope, git: RepositoryGit): Promise<readonly SourceFile[]> {
+  const paths = await agentInstructionPathsIn(guard, scope, git);
+  return Object.freeze(await Promise.all(paths.map(async (path) => sourceFile(path, await guard.readFile(path)))));
 }
 
 /**

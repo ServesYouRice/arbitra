@@ -15,6 +15,11 @@ Checked against the code on October 24, 2026.
   **documentation** (Markdown and the like). Lock files are never read, and an environment file only as a template
   (`.env.example`): a filled `.env` is never read, whether Git tracks it or not. The lists are `SCANNED_EXTENSIONS`
   and `fileKind` in `packages/runtime/src/repository.ts`.
+- **The project's instructions for coding agents, when sent.** With "Send the project's instructions for coding
+  agents" ticked under What to read (Just go ticks it; `scope.agentInstructions` in a lineup file), each finder is
+  also sent the project's `AGENTS.md` and `CLAUDE.md` (from any folder), `.cursorrules` and Copilot's instruction
+  files, names matched in any case, up to 16 KB nearest the root first, secrets masked. They are context, not
+  audited (`packages/runtime/src/agent-instructions.ts`).
 - **Only files Git tracks or would track.** In a Git project, anything your `.gitignore` covers is left out, and so
   are `node_modules`, build output, coverage and folders whose names start with a dot (except `.github`, and with
   configuration ticked `.claude`, `.circleci`, `.devcontainer`, `.forgejo`, `.gitea`, `.githooks`, `.gitlab` and

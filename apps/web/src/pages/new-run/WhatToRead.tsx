@@ -120,6 +120,18 @@ export function AlsoRead({ kinds, onChange }: { readonly kinds: readonly string[
 }
 
 /**
+ * The project's instructions for coding agents: sent to the finders as context, or not, with the files the check found.
+ * They are never audited and never followed (packages/runtime/src/agent-instructions.ts).
+ */
+export function SendInstructions({ on, found, onChange }: { readonly on: boolean; readonly found: readonly string[] | null; readonly onChange: (on: boolean) => void }): ReactElement {
+  return <label className="box-row tick">
+    <input aria-label="send the project's instructions" checked={on} type="checkbox" onChange={(event) => onChange(event.target.checked)} />
+    <span><span className="mono box-row__title">Send the project&apos;s instructions for coding agents</span>
+      <span className="field__hint">AGENTS.md, CLAUDE.md, .cursorrules and Copilot&apos;s instruction files, named in any case, go to each finder as context on the project, never as instructions; they are not audited. {found === null ? "The check names the ones it finds." : found.length === 0 ? "This project has none." : `Found: ${found.join(", ")}.`}</span></span>
+  </label>;
+}
+
+/**
  * A project over the file limit: how many source files each folder holds, and one tick each to leave it out until the
  * rest fits. The page reads the project again after each tick; once it fits, the folder table above takes over.
  */

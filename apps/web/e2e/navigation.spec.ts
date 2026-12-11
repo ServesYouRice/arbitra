@@ -68,7 +68,7 @@ test.describe("finding, starting and reading runs", () => {
     const { repository } = await (await request.post("/__fixture/repositories/audit")).json() as { repository: string };
     await guard(page);
     // The default lineup is complete, but this machine has none of the subscription CLIs it needs.
-    await page.goto("/?page=new-run");
+    await page.goto("/?page=new-run&from=template:subscription-audit");
     await expect(page.getByLabel("model for auditor-a")).toHaveValue("claude-opus-5-5");
     await expect(page.getByRole("button", { name: "Start audit" })).toBeDisabled();
     await page.getByLabel("project folder").fill(repository);

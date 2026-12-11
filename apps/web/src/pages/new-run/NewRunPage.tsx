@@ -11,12 +11,14 @@ import { counted } from "../../app/words.js";
 import { stableJson } from "../../graph/editor-model.js";
 import { modelProfiles, record } from "../run/models.js";
 import { withStrongestOffered, type OfferedModels } from "./model-catalog.js";
-import { alsoReadOf, getIn, modeOf, placeholders, setIn, suggestedName, withAlsoRead, withGraph, type Draft, type Mode } from "./draft.js";
+import { alsoReadOf, getIn, instructionsSent, modeOf, placeholders, setIn, suggestedName, withAlsoRead, withGraph, withInstructionsSent, type Draft, type Mode } from "./draft.js";
 import { DEFAULT_START, SCRIPTED_AUDIT, TEMPLATES } from "./templates.js";
 import { isDepthLineup } from "./depth.js";
 import { knownFiles, leftOut, reading, withPath, withTests } from "./reading.js";
 import { chosenTokens, HowThorough, PlanScope, StepsList } from "./HowThorough.js";
-import { AlsoRead, OverLimit, WhatToRead } from "./WhatToRead.js";
+import { AlsoRead, OverLimit, SendInstructions, WhatToRead } from "./WhatToRead.js";
+import { JustGo } from "./JustGo.js";
+import { chooseDepth, chooseLineup, justGoDraft } from "./just-go.js";
 import { antigravityState, missingClis, offeredModels, ThisComputer, type DetectedEnvironment } from "./ThisComputer.js";
 import type { UsageWindows, WindowsState } from "./windows.js";
 import { ChangeModels } from "./ChangeModels.js";
@@ -90,10 +92,15 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
   const listed = useRef<{ readonly repository: string; readonly files: readonly ReadFile[] } | null>(null);
   // While Start checks the lineup, a check waiting for typing to pause does not run: it would make Start's stale.
   const starting = useRef(false);
+  // New run opens on Just go: the project, what arbitra chose and why, and Start. Changing a choice opens the full form
+  // with the choices in it, at the section asked for.
+  const [quick, setQuick] = useState(from === null && graph === null);
+  const changeAt = useRef<string | null>(null);
 
   // The lineup is part of the address, so a template, a saved lineup or a rerun is a link.
   useEffect(() => {
     let active = true;
+    setQuick(from === null && graph === null);
     setLoadError(null); setCheck(null); setFailure([]); setNotice(null); setNaming(null); readAnyway.current = new Set(); checkAdded.current = new Set(); testsChosen.current = false; imported.current = false;
     void startingPoint(from, graph, apis).then((value) => { if (!active) return; setLoaded(value); setDraft(value.draft); if (value.repository !== undefined) setRepository(value.repository); }, (cause: unknown) => { if (active) setLoadError(message(cause)); });
     return () => { active = false; };
@@ -220,6 +227,27 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
   const lines = read?.lines ?? result?.estimate?.estimate.lines ?? null;
   const open = placeholders(draft);
 
+  // Just go's choices, made in code from the project and this computer: how thorough once the project is read and the
+  // usage windows answered, and the lineup from the CLIs signed in. They are the lineup's own, so the page stays unedited.
+  const justGo = quick && mode === "audit";
+  const chosenDepth = justGo && windows !== "loading" && result?.estimateError === null ? chooseDepth(lines, typeof windows === "string" ? null : windows) : null;
+  const lineupChoice = chooseLineup(environment, environmentFailure);
+  const depthToSet = chosenDepth?.depth ?? null;
+  useEffect(() => {
+    if (!justGo || loaded === null || dirty) return;
+    const next = withSyncedFallbacks(justGoDraft(loaded.draft, depthToSet), offeredRef.current);
+    if (stableJson(next) !== stableJson(loaded.draft)) { setLoaded({ ...loaded, draft: next }); setDraft(next); }
+  }, [justGo, loaded, dirty, depthToSet]);
+  // A choice changed from Just go opens the full form at its section.
+  useEffect(() => {
+    const section = changeAt.current;
+    if (quick || section === null) return;
+    changeAt.current = null;
+    const target = document.getElementById(section);
+    target?.scrollIntoView({ block: "start" }); target?.focus({ preventScroll: true });
+  }, [quick]);
+  const changeChoices = (section: string): void => { changeAt.current = section; setQuick(false); };
+
   const save = async (name: string, target: Draft, update: string | null): Promise<string | null> => {
     setBusy("saving"); setFailure([]); setNotice(null);
     try {
@@ -293,13 +321,14 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
   return <div className="new-run">
     <div className="page-head"><div className="page-head__text">
       <h1 className="page-title">{HEADING[mode]}</h1>
-      <p className="lead">{mode === "audit" ? "Pick a project and how thorough. arbitra reads the project and never changes it." : "Pick a project and say what to plan. arbitra reads the project and never changes it."}</p>
+      <p className="lead">{justGo ? "Pick a project. arbitra chooses how thorough, the lineup and what to read, and shows each choice and why before Start. It reads the project and never changes it."
+        : mode === "audit" ? "Pick a project and how thorough. arbitra reads the project and never changes it." : "Pick a project and say what to plan. arbitra reads the project and never changes it."}</p>
     </div></div>
     {loadError === null ? null : <p className="state" data-state="degraded" role="alert">The lineup could not be loaded · {loadError}</p>}
     {loaded === null ? loadError === null ? <p className="state" data-state="unexamined" role="status">loading the lineup</p> : null : <>
-    <SectionStrip parts={parts} summary={summary} />
+    {justGo ? null : <SectionStrip parts={parts} summary={summary} />}
 
-    <Section {...part("project")}>
+    <Section {...justGo ? { id: "project", title: "Project" } : part("project")}>
       <div className="repository-row">
         <input aria-label="project folder" className="project-input" list="recent-projects" placeholder="the project's folder" spellCheck={false} value={repository} onChange={(event) => setRepository(event.target.value)} />
         <button className="button" disabled={picking} type="button" onClick={() => { void browse(); }}>{picking ? "choose the folder in the window that opened" : "Browse…"}</button>
@@ -309,6 +338,13 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
       <ProjectLine project={project} checking={checking && !fresh} error={checkError} result={result} read={read} sourceOnly={alsoReadOf(draft).length === 0} onLeaveOut={(path) => onSuggestion(path, true)} />
       {pickFailure === null ? null : <p className="state" data-state="degraded" role="alert">{pickFailure}</p>}
     </Section>
+
+    {justGo ? <Section title="Just go" id="chosen">
+      <p className="note">Chosen in code from the project and this computer, with no model call. Change any of them, or set up a feature or testing run, in the full form, which opens with these filled in.</p>
+      {project === "" ? <p className="note">Choose the project first: the choices are made once it is read.</p>
+        : <JustGo draft={draft} depth={chosenDepth} lineup={lineupChoice} windows={windows} files={files} exclude={exclude} suggested={result?.estimate?.suggestedLeaveOut ?? []}
+          instructions={result?.estimate?.agentInstructions?.paths ?? null} onChange={changeChoices} />}
+    </Section> : <>
 
     {mode === "audit" ? <Section {...part("thorough")}>
       {scripted ? <div className="lineup-cards"><div className="lineup-card" data-chosen="true">
@@ -345,11 +381,13 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
         : files === null ? <p className="note">{project === "" ? "Choose the project to see its folders, its tests and what each holds of the estimate." : result?.estimate == null ? "The folders show once the project is read." : `${counted(result.estimate.estimate.files, "file")} · ${result.estimate.estimate.lines.toLocaleString("en")} lines`}</p>
         : <WhatToRead files={files} complete={result?.estimate?.read?.complete === true} wholeProject={result?.estimate?.read?.complete === true && getIn(draft, ["scope", "kind"]) === "repository"} suggestions={result?.estimate?.suggestedLeaveOut ?? []} exclude={exclude} onExclude={(next) => setDraft((current) => withExclude(current, next))} onSuggestion={onSuggestion} onTestsChosen={() => { testsChosen.current = true; }} />}
       {mode === "testing" ? null : <AlsoRead kinds={alsoReadOf(draft)} onChange={(kind, on) => setDraft((current) => withAlsoRead(current, kind, on))} />}
+      {mode !== "audit" || scripted ? null : <SendInstructions on={instructionsSent(draft)} found={result?.estimate?.agentInstructions?.paths ?? null} onChange={(on) => setDraft((current) => withInstructionsSent(current, on))} />}
     </Section>
 
     {has("plan-scope") ? <Section {...part("plan-scope")}>
       <PlanScope draft={draft} setDraft={setDraft} />
     </Section> : null}
+    </>}
 
     <Section title="This computer" id="computer" aside={<>
       {environment?.checkedAt === undefined ? null : <span className="note">checked {new Date(environment.checkedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}</span>}
@@ -357,17 +395,19 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
       <ThisComputer environment={environment} failure={environmentFailure} transports={transports} keyVariables={keyVariables} keyChecks={fresh ? result?.apiKeys ?? null : null} subscription={depthLineup} windows={windows} />
     </Section>
 
-    <details className="more" id="more">
+    {justGo ? null : <details className="more" id="more">
       <summary>More options · {optionsSummary(draft)}</summary>
       <MoreOptions draft={draft} edit={edit} setDraft={setDraft} listing={listing.value} recommendedLimit={lines === null || auditors === null ? null : recommendedTokenLimit(lines, auditors)}
         onUseLimit={(value) => { autoLimit.current = value; edit(TOKEN_LIMIT, value); }} onImport={(file) => { void importFile(file); }} />
-    </details>
+    </details>}
 
     <section aria-label="start" className="start-bar" id="start" tabIndex={-1}>
       <Readiness project={project} checking={checking || !fresh} error={checkError} result={fresh ? result : null} open={open} fillIn={mode === "audit" ? "thorough" : "what"} lines={read?.lines ?? null} missing={missingClis(environment, transports)} />
       <div className="actions">
-        <button className="button button--primary" disabled={busy !== null || project === ""} type="button" onClick={() => { void start(); }}>{busy === "starting" ? "starting" : busy === "saving" && naming === null ? "saving" : START[mode]}</button>
-        {naming === null ? <button className="button" disabled={busy !== null} type="button" onClick={() => setNaming(loaded?.savedId != null ? loaded.name : `${project === "" ? "" : `${projectName(project)} · `}${String(draft["auditDepth"] ?? mode)}`)}>{loaded?.savedId != null ? `Save changes to “${loaded.name}”` : "Save as a lineup"}</button>
+        {/* Just go starts only once it has chosen how thorough: a run never starts at a depth the page has not shown. */}
+        <button className="button button--primary" disabled={busy !== null || project === "" || justGo && (chosenDepth === null || draft["auditDepth"] !== chosenDepth.depth)} type="button" onClick={() => { void start(); }}>{busy === "starting" ? "starting" : busy === "saving" && naming === null ? "saving" : START[mode]}</button>
+        {justGo ? <button className="button" disabled={busy !== null} type="button" onClick={() => setQuick(false)}>Change these choices</button>
+        : naming === null ? <button className="button" disabled={busy !== null} type="button" onClick={() => setNaming(loaded?.savedId != null ? loaded.name : `${project === "" ? "" : `${projectName(project)} · `}${String(draft["auditDepth"] ?? mode)}`)}>{loaded?.savedId != null ? `Save changes to “${loaded.name}”` : "Save as a lineup"}</button>
           : <span className="save-as">
             <label className="field">lineup name<input aria-label="lineup name" value={naming} onChange={(event) => setNaming(event.target.value)} /></label>
             <button className="button" disabled={busy !== null || naming.trim() === ""} type="button" onClick={() => { void saveLineup(naming.trim()); }}>save</button>

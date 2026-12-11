@@ -290,6 +290,18 @@ describe("the control-plane port", () => {
     } finally { rmSync(project, { recursive: true, force: true }); }
   });
 
+  it("names the project's instructions for coding agents whether or not the scope sends them, and leaves them out of what it counts", async () => {
+    const project = mkdtempSync(join(tmpdir(), "arbitra-instructions-"));
+    try {
+      const { writeFile } = await import("node:fs/promises");
+      await writeFile(join(project, "main.go"), "package main\n", "utf8");
+      await writeFile(join(project, "claude.md"), "Only operators delete rooms.\n", "utf8");
+      const estimate = async (sent: boolean) => await orchestrator().estimate(orchestrator().configurations.validate({ ...config, scope: { kind: "repository", ...(sent ? { agentInstructions: true } : {}) } }), project) as { estimate: { files: number }; agentInstructions: unknown };
+      expect(await estimate(false)).toMatchObject({ estimate: { files: 1 }, agentInstructions: { sent: false, paths: ["claude.md"] } });
+      expect(await estimate(true)).toMatchObject({ estimate: { files: 1 }, agentInstructions: { sent: true, paths: ["claude.md"] } });
+    } finally { rmSync(project, { recursive: true, force: true }); }
+  });
+
   it("counts what New run counts and what the run's preflight reads with one leave-out rule, however a leave-out is written", async () => {
     // Observed live (November 11, 2026): New run said 567 files where the run's preflight read 562. The web app and the
     // snapshot each read a leave-out by a rule of its own, and those differed on each of these spellings.

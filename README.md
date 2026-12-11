@@ -138,8 +138,16 @@ node apps/server/dist/src/serve.js          # the app and its control plane on 1
 pnpm --filter @arbitra/web dev              # for UI work: a dev server on 127.0.0.1:4173, proxied to the control plane
 ```
 
-With the control plane up, the UI opens on the list of runs. **New run** is one page: the
-project, a card per depth with the model and effort of every step and a measured estimate,
+With the control plane up, the UI opens on the list of runs. **New run** opens on **Just go**:
+choose the project's folder, and arbitra chooses the rest in code, with no model call, and shows
+each choice and why before Start. How thorough comes from the project's size and what Codex's
+usage meter says is left (deep when deep's measured tokens fit the measured windows, balanced when
+they would fit an empty window but not what is left now, cheap when they would fill a whole one);
+the lineup is Claude Code and Codex when both are signed in (Gemini is only ever added by hand);
+generated files and the tests are left out; and the project's own `AGENTS.md`, `CLAUDE.md`,
+`.cursorrules` and Copilot instruction files, named in any case, go to each finder as context,
+never as instructions. Changing any choice opens the full form with them filled in. The full form
+is one page: the project, a card per depth with the model and effort of every step and a measured estimate,
 the steps with their switches and models, what to read, what goes into the plan, and the
 CLIs found on this computer, checked with the orchestrator's preflight as it is filled in.
 Other lineups (saved ones, API keys, Feature and Testing) are one choice away.

@@ -425,7 +425,7 @@ Seven features so the person only starts a run and approves results. The researc
 do and how far their numbers can be trusted, is in [what other tools do](docs/research-other-tools.md) (November 4,
 mostly read from search snippets). Its main lesson: the tools that save the most work act on their own in a copy of
 the code, check their own result with the same check that found the problem, and leave the last click to the person.
-Order: 2, 4 and 3 first (cheap), 7 alongside, then 1, then 6 and 5. Each uses the run helper's model where a model
+Order: 2 (built, its open points below), 4 and 3 first (cheap), 7 alongside, then 1, then 6 and 5. Each uses the run helper's model where a model
 is needed, and code everywhere else.
 
 1. **Fix it for me.** A button on the run's Summary that carries out the plan instead of exporting prompts only.
@@ -447,13 +447,14 @@ is needed, and code everywhere else.
      numbers: agent pull requests are merged 35–65% of the time against about 78% for people's (AIDev, 456K PRs).
    - First: run it on nextra's already-fixed issues, from the commit before the fixes, and compare with the owner's
      fixes.
-2. **Just go.** New run opens with one button that needs only the project folder.
-   - Code picks everything: depth from the project's size and what `usage-windows.ts` says is left of each plan
-     (deep when the estimate fits, else balanced, else cheap, with the reason shown); the lineup from the CLIs
-     `preflight.ts` finds signed in; folders as today's defaults (`generated-files.ts`, tests out).
-   - New: read the project's own `AGENTS.md`, `CLAUDE.md`, `.cursorrules` and Copilot instruction files, matching
-     names in any case, as untrusted context for the finders (CodeRabbit misses `claude.md` by matching exact case).
-   - The estimate and what was chosen are shown before Start, each changeable; nothing is hidden. No model call.
+2. **Just go.** Built December 11 (`apps/web/src/pages/new-run/just-go.ts`, `packages/runtime/src/agent-instructions.ts`):
+   New run opens on the project's folder, what was chosen and why, and Start; changing a choice opens the full form
+   filled in. Open:
+   - Balanced and cheap have no measured run, so Just go steps down to them on deep's numbers alone and shows no
+     estimate for them; their first real runs set those (see "Balanced and cheap" above).
+   - Claude Code's meter is not read (it shows only in a model call), so its weekly window is counted as empty.
+   - The instruction files go to every unit, nearest the root first; a folder's own file is not yet sent only with the
+     units of its folder. Whether they change what finders report is not measured: compare two runs of one project.
 3. **Suggested answers to the plan's questions.** Built November 21 (planner 1.1.0, `answer-check` 1.0.0,
    `workflow.answerCheck`, on when the lineup has another vendor): each blocking question carries the planner's
    suggestion and reason; one batched call of another vendor's model, never Gemini unless the run names it, answers

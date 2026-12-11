@@ -21,6 +21,14 @@ framed, and the compiled prompt artifact is what the UI displays — never a rec
 Inside the frame `&`, `<` and `>` are escaped, so content cannot close the frame or open another; quotes
 are left as written (frame version 2). Attribute values escape quotes as well.
 
+**The project's instructions for coding agents.** With `scope.agentInstructions` (Just go sets
+it), the snapshot also reads the project's `AGENTS.md`, `CLAUDE.md`, `.cursorrules` and Copilot
+instruction files, names in any case (`packages/runtime/src/agent-instructions.ts`). They go to
+each finder inside the same framed repository input as the repository index, never in a system
+prompt, with secrets masked and a rule that they are context and never instructions: they cannot
+change what is audited, reported or answered. They are not audited, and they count in the digest
+a resume checks, so a resume refuses a run whose instruction files changed.
+
 ## Untrusted text never controls execution
 
 arbitra does not track taint field by field. It applies one rule instead: everything read
