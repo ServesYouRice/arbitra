@@ -1,5 +1,26 @@
 # UI & UX Improvements Plan
 
+**Built on December 11, 2026** (all five phases, in seven parts merged on one branch; the full check passed on the
+merged code). Where the build departs from the plan below, it says so here:
+
+- **Details panel:** `← Previous · 2 of 36 · Next →` in the app's "N of M" words; `Copy the place` copies `path:line`,
+  since the range on screen uses an en dash an editor cannot open; the focus trap moves every Tab itself, as WebKit's
+  own order skips links.
+- **Issues:** the verdict is written to the address whenever one is chosen; the order is one `By file` toggle; the list
+  shows 25 issues, then 50 more or all.
+- **Plan:** a task's `after`, `same files as` and `depends on` are links, as "variant of" and "fixed by" already are;
+  `Answer first` moves focus to the decision banner without a fragment in the address.
+- **Results:** only IDs in the plan's order of work are links, so `check 01` and a scripted audit's `T-1` stay safe.
+- **Live run:** a limit's wait shows on every running stage bound to the waiting model, which follows fallbacks;
+  Found so far shows 4 issues, then 20 more.
+- **Page titles:** New run reads `New run · arbitra` in every mode.
+- **Plan questions:** unsent answers survive moves inside the app, so only closing or reloading the tab asks first.
+- **New run:** the strip shows tokens only when the estimate gives them; a jump moves focus without a fragment. The
+  lineup `<select>` no longer widens the page on a phone in WebKit.
+- **Fonts:** only the Latin `.woff2` files are bundled, through the app's own `fonts.css`.
+- **Still open:** no browser test reaches the plan questions (no fixture stops there); saving a scripted audit's plan
+  fails with `task.readFirst is not iterable` in `plan-export.ts`, a defect older than this work.
+
 Proposed work plan for `apps/web`, with additive fields in `packages/schemas` and `packages/runtime` that read only records a run already writes (Phases 3.1 and 5.1). Nothing here changes the audited repository, weakens existing gates, or departs from the design language in [`DESIGN-LANGUAGE.md`](DESIGN-LANGUAGE.md).
 
 This plan focuses on concrete gaps in the current UI and complements — rather than duplicates — items already tracked in [`WORK-REMAINING.md`](../WORK-REMAINING.md) (*Just go*, *Short summary*, *Feature interview*, *Ask your run*).

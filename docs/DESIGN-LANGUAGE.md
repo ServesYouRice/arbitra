@@ -143,7 +143,9 @@ A run page reads top to bottom:
 - **Details panel.** Whatever is selected (a node, an issue, a plan step, a model attempt,
   an artifact), shown from the run's own records. It sits beside the tab, 360–440px, behind
   a 1px hairline, and exists only while something is selected. Below 1180px it is a modal
-  drawer from the right; below 900px the page is a single column.
+  drawer from the right over a backdrop that closes it, with focus kept inside; below 900px
+  the page is a single column. Opened from the Issues or Plan list, it steps through that list
+  as shown (Previous, Next, `j` and `k`).
 
 Panel padding is `--s4`; page content stops at 1480px. Sections are separated by a hairline,
 never a gap alone and never a shadow.

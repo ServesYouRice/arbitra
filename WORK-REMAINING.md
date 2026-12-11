@@ -85,8 +85,8 @@ and how the project's own testing runs, the vendors' terms and how to pick the w
    API ↔ subscription fallback with a dollar cap, the key check and the cache marks. Then a media rating site and a strategy game, later, on
    a newer build, with "Measure on the next runs". The owner would rather not run earlier projects again.
 5. **UI phase**: built on the `ui` branch, merged into `main` and released in 0.3.0; the owner's review and the
-   testers' reports go on. The next round is planned in the [UI and UX plan](docs/ui-ux-plan.md), with the
-   owner's decisions of December 11; its Phase 1 comes first.
+   testers' reports go on. The next round, the [UI and UX plan](docs/ui-ux-plan.md), was built on December 11;
+   what is still open from it is at the top of that file.
 6. **Improvements the measurements support** (the rest of "Need design"). The run helper's steps 1 and 2 are built;
    steps 3 and 4 wait for their measurements.
 7. **P21**, the completion report and the docs reconciled with the final build, then a release.
