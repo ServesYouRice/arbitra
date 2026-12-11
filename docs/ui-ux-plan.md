@@ -1,6 +1,6 @@
 # UI & UX Improvements Plan
 
-Proposed work plan for `apps/web` (with minimal additive read-only metadata in `packages/schemas` and `packages/runtime`). Nothing here changes the audited repository, weakens existing gates, or departs from the design language in [`DESIGN-LANGUAGE.md`](DESIGN-LANGUAGE.md).
+Proposed work plan for `apps/web`, with optional additive fields in `packages/schemas` and `packages/runtime` (Phases 3.1 and 5.1; one of them writes a new artifact during discovery, see Open decision 3). Nothing here changes the audited repository, weakens existing gates, or departs from the design language in [`DESIGN-LANGUAGE.md`](DESIGN-LANGUAGE.md).
 
 This plan focuses on concrete gaps in the current UI and complements — rather than duplicates — items already tracked in [`WORK-REMAINING.md`](../WORK-REMAINING.md) (*Just go*, *Short summary*, *Feature interview*, *Ask your run*).
 
@@ -8,7 +8,7 @@ This plan focuses on concrete gaps in the current UI and complements — rather 
 
 Every change in this plan must continue passing `pnpm run ci`, `pnpm build`, and `pnpm --filter @arbitra/web e2e` across Chromium, Firefox, and WebKit:
 
-- **Tokens only (`R2`):** No raw colour literals (`#hex`, `rgb()`, `rgba()`, `hsl()`, `oklch()`, `color-mix()`), gradients, shadows, rounded corners, or raw border pixel widths outside [`apps/web/src/tokens.css`](../apps/web/src/tokens.css). Do not add or remove custom property names in `tokens.css` (must stay 1:1 with [`docs/brand/tokens.css`](brand/tokens.css), enforced by [`examples/design-check.test.ts`](../examples/design-check.test.ts)).
+- **Tokens only (`R2`, `R4`):** No raw colour literals (`#hex`, `rgb()`, `rgba()`, `hsl()`, `oklch()`, `color-mix()`), gradients, shadows, rounded corners, or raw border pixel widths outside [`apps/web/src/tokens.css`](../apps/web/src/tokens.css). Do not add or remove custom property names in `tokens.css` (must stay 1:1 with [`docs/brand/tokens.css`](brand/tokens.css), enforced by [`examples/design-check.test.ts`](../examples/design-check.test.ts)).
 - **Brass discipline (`R2`, `R5`):** `--brass` is used only in selectors matching `dissent` or `operator-proposal` (enforced by [`apps/web/test/design.test.ts`](../apps/web/test/design.test.ts)).
 - **Closed icon & type scales (`R3`):** Import the six node glyphs exclusively from `@arbitra/schemas/glyphs`; stay on the 6 type sizes and 7 space steps; keep [`apps/web/src/assets/brand/`](../apps/web/src/assets/brand) strictly to the five production SVGs.
 - **Forced-colours & responsive invariants:** Every stylesheet containing `solid` includes `@media (forced-colors: active)`. Keep `.details[data-overlay="true"] { position: fixed;` in [`apps/web/src/pages/run/run.css`](../apps/web/src/pages/run/run.css). Preserve `0 px` horizontal overflow at `390 px` on all run views and Settings, `0` covered controls at `1100 px` and `800 px`, and `0` violations in `accessibilityAudit(page)`.
@@ -18,8 +18,9 @@ Every change in this plan must continue passing `pnpm run ci`, `pnpm build`, and
 ## Open Decisions to Confirm Before Implementing
 
 1. **Two-step Cancel confirmation:** Changing `Cancel` in [`RunHeader.tsx`](../apps/web/src/pages/run/RunHeader.tsx) to an inline `Cancel` → `Confirm cancel` / `Keep running` step changes existing single-click behaviour asserted in [`apps/web/e2e/lifecycle.spec.ts`](../apps/web/e2e/lifecycle.spec.ts) and [`apps/web/test/pages/run-page.test.tsx`](../apps/web/test/pages/run-page.test.tsx). Those tests will be updated to match the deliberate two-step flow.
-2. **Offline IBM Plex font bundling:** Adding `@fontsource/ibm-plex-mono` (weights 400, 500, 600) and `@fontsource/ibm-plex-sans` (weights 400, 600) adds two npm packages and ~100 KB of `.woff2` assets (which [`apps/server/src/web-app.ts`](../apps/server/src/web-app.ts) already serves as `font/woff2`) while keeping `pnpm audit --prod` clean. Confirm whether to bundle them or leave `apps/web/package.json` unchanged.
-3. **Additive read-only runtime fields:** Phases 3 and 5 add optional/nullable fields to `RunProgress` (live discovery/verification totals) and `RunListItem` (cached elapsed duration & confirmed count for completed runs). Confirm whether to include those alongside the pure `apps/web` changes or keep the implementation strictly frontend-only.
+2. **Offline IBM Plex font bundling:** Adding `@fontsource/ibm-plex-mono` (weights 400, 500, 600) and `@fontsource/ibm-plex-sans` (weights 400, 600) adds two npm packages and their `.woff2` files (which [`apps/server/src/web-app.ts`](../apps/server/src/web-app.ts) already serves as `font/woff2`) while keeping `pnpm audit --prod` clean. Import only the Latin subset: the packages' default imports pull in every subset (Cyrillic, Greek, Vietnamese, Latin Extended), which the build would copy into the release zip and exe. Confirm whether to bundle them or leave `apps/web/package.json` unchanged.
+3. **Additive runtime fields:** Phases 3 and 5 add optional/nullable fields to `RunProgress` (live discovery/verification totals) and `RunListItem` (cached elapsed duration & confirmed count for completed runs). The `RunListItem` fields and the verification count are read from records the run already writes. The discovery total is not: it needs a new `discovery-plan-<auditorId>` artifact published from inside `discoverPrimary`, a change to the durable pipeline that must say what a resumed or incremental run does with an existing one. Confirm whether to include these alongside the pure `apps/web` changes or keep the implementation strictly frontend-only.
+4. **Plan re-export:** [`PlanCard.tsx`](../apps/web/src/pages/run/PlanCard.tsx) removes the save button once saved on purpose ("so a second click cannot write a second folder"). Phase 3.5 brings back a second way to write a folder. Confirm the need before building it.
 
 ## Overview of Phases
 
@@ -36,7 +37,7 @@ flowchart LR
 
 ## Phase 1 — Concrete UI Bugs, Accessibility & Design-System Polish
 
-**Proposed commit:** `fix(web): resolve CSS leak, evaluation overflow, drawer focus trap, theme toggle, favicon, fonts and copy`
+**Proposed commit:** `Fix the shared form spacing, the evaluation tables' overflow and the drawer's focus; add a theme choice, the favicon and the fonts`
 
 ### 1.1 Fix lazy-loaded `.form-section` CSS leak
 - **Problem:** [`SettingsPage.tsx`](../apps/web/src/pages/SettingsPage.tsx) (`className="surface form-section"`) and [`WorkflowsPage.tsx`](../apps/web/src/pages/WorkflowsPage.tsx) (`className="surface form-section"`) rely on `.form-section`, which is defined only in [`apps/web/src/pages/new-run/new-run.css`](../apps/web/src/pages/new-run/new-run.css) (lazy-loaded with `NewRunPage`). Before visiting `New run`, Settings and Workflows lack the grid spacing; after visiting `New run`, `.form-section`'s `padding-block-start: var(--s5)` and `border-block-start: var(--hairline) solid var(--line-soft)` clobber `.surface`'s uniform `--s4` padding and `--line` border.
@@ -79,9 +80,9 @@ flowchart LR
 
 ## Phase 2 — Real-Scale Triage & Verdict Deep-Linking (Issues, Plan & Results)
 
-**Proposed commit:** `feat(web): add verdict deep-links, Issues/Plan/Results filters, cross-links and details prev/next navigation`
+**Proposed commit:** `Link to each verdict, filter Issues, Plan and Results, and step through the details panel`
 
-Real runs now regularly produce 250–634 confirmed issues and 227–483 plan tasks. This phase makes navigating and triaging at that scale fast and keyboard-friendly.
+Real runs now regularly produce 256–634 confirmed issues and 227–483 plan tasks. This phase makes navigating and triaging at that scale fast and keyboard-friendly.
 
 ### 2.1 URL verdict deep-linking & clickable Summary verdict cards
 - **Problem:** Clicking `"N issues the check could not settle → See them"` in [`SummaryTab.tsx`](../apps/web/src/pages/run/SummaryTab.tsx) navigates to `?view=issues` with no verdict parameter, landing on **Confirmed** instead of **Unsettled**. The four verdict cards in Summary are non-interactive `<div>`s.
@@ -118,7 +119,7 @@ Real runs now regularly produce 250–634 confirmed issues and 227–483 plan ta
 ### 2.5 Results tab cross-links & filters
 - **Files:** [`ResultsTab.tsx`](../apps/web/src/pages/run/ResultsTab.tsx)
 - **Changes:**
-  - Turn each issue title in `ResultGroup` into a `<Link>` to `?run=<id>&view=issues&item=issue:<candidateId>` and each `TASK-*` identifier into a `<Link>` to `?run=<id>&view=plan&item=trace:task:<taskId>`.
+  - Turn each issue title in `ResultGroup` into a `<Link>` to `?run=<id>&view=issues&item=issue:<candidateId>` and each `TASK-*` identifier into a `<Link>` to `?run=<id>&view=plan&item=trace:task:<taskId>`. An entry checked after the tasks names `check 01` rather than a task (see `workLine` in `ResultsTab.tsx`): leave it unlinked or point it at the Plan tab's "Check after the tasks" list, never at a `trace:task:` item that does not exist.
   - Add a compact `Find` searchbox and a `Not proven by test` filter toggle for large `results.json` files.
 
 ### Phase 2 Tests
@@ -128,7 +129,7 @@ Real runs now regularly produce 250–634 confirmed issues and 227–483 plan ta
 
 ## Phase 3 — Live-Run Monitoring, Progress Fractions & Header Safety
 
-**Proposed commit:** `feat(runtime,web): show live stage progress fractions, active waits, dynamic page titles, cancel confirmation and plan re-export`
+**Proposed commit:** `Show live progress as parts of a whole, waits on their stage, page titles, a cancel confirmation and a plan re-export`
 
 ### 3.1 Additive live progress totals in `RunProgress`
 - **Files:** [`packages/schemas/src/run-progress.ts`](../packages/schemas/src/run-progress.ts), [`packages/runtime/src/run-progress.ts`](../packages/runtime/src/run-progress.ts), [`packages/runtime/src/model-discovery.ts`](../packages/runtime/src/model-discovery.ts)
@@ -155,6 +156,7 @@ Real runs now regularly produce 250–634 confirmed issues and 227–483 plan ta
 
 ### 3.5 Deliberate plan re-export in `PlanCard`
 - **Files:** [`PlanCard.tsx`](../apps/web/src/pages/run/PlanCard.tsx)
+- **Waits on:** Open decision 4.
 - **Changes:** Once saved, keep the primary button removed to prevent accidental double-exports, and add a secondary hairline `Save a fresh copy` action gated behind a quick inline confirm (`Write a new folder` / `Cancel`). Reuses existing `POST /handoff/runs/:runId` (`exportPlan`) with no backend changes.
 
 ### Phase 3 Tests
@@ -166,7 +168,7 @@ Real runs now regularly produce 250–634 confirmed issues and 227–483 plan ta
 
 ## Phase 4 — New Run & Interactive Checkpoints Ergonomics
 
-**Proposed commit:** `feat(web): protect PlanQuestionsForm drafts, add New run jump summary strip and folder filtering`
+**Proposed commit:** `Keep unsent plan answers, add New run's section strip and a folder filter`
 
 ### 4.1 `PlanQuestionsForm` draft persistence, progress & collapse
 - **Files:** [`DecisionBanner.tsx`](../apps/web/src/pages/run/DecisionBanner.tsx), [`run.css`](../apps/web/src/pages/run/run.css)
@@ -179,7 +181,7 @@ Real runs now regularly produce 250–634 confirmed issues and 227–483 plan ta
 ### 4.2 `NewRunPage` non-overlapping summary strip & actionable Readiness links
 - **Files:** [`NewRunPage.tsx`](../apps/web/src/pages/new-run/NewRunPage.tsx), [`new-run.css`](../apps/web/src/pages/new-run/new-run.css), [`HowThorough.tsx`](../apps/web/src/pages/new-run/HowThorough.tsx)
 - **Changes:**
-  - Add a compact, **non-sticky** section jump & live summary strip directly beneath `.page-head` (`1 Project · 2 How thorough · 3 Steps · 4 What to read · 5 Plan · This computer · Start`, plus live `files · lines · ≈ tokens` once read). Avoiding `position: sticky/fixed` preserves `coveredControls(page) === []` at `1100 px` and `800 px` in [`navigation.spec.ts`](../apps/web/e2e/navigation.spec.ts).
+  - Add a compact, **non-sticky** section jump & live summary strip directly beneath `.page-head` (`1 Project · 2 How thorough · 3 Steps · 4 What to read · 5 Plan · This computer · Start`, plus live `files · lines · ≈ tokens` once read). That list is a model-backed Audit's; the strip follows the sections the page actually renders, as the `number()` counter does: Feature and Testing show `What to plan` / `What to test` (`#what`) and no Steps or plan section, and a scripted Audit has no Steps. Avoiding `position: sticky/fixed` preserves `coveredControls(page) === []` at `1100 px` and `800 px` in [`navigation.spec.ts`](../apps/web/e2e/navigation.spec.ts).
   - Turn `Readiness` warnings (`the project could not be read`, `see This computer above`, etc.) into anchor links (`#project`, `#thorough`, `#read`, `#computer`) that jump directly to the relevant section.
   - Add `.lineup-card:has(input:focus-visible)` focus styling so keyboard focus highlights the whole depth card cleanly.
 
@@ -198,7 +200,7 @@ Real runs now regularly produce 250–634 confirmed issues and 227–483 plan ta
 
 ## Phase 5 — Runs List, Activity/Traces & Graph Editor Ergonomics
 
-**Proposed commit:** `feat(web,runtime): add Runs filters and metrics, Trace debounce/tokens, Artifact search/paging and side-by-side GraphEditor inspector`
+**Proposed commit:** `Filter the runs list, debounce the activity filter, page the artifact index and put the graph inspector beside the canvas`
 
 ### 5.1 Runs list filters, actionable attention banner & cached summary metrics
 - **Files:** [`packages/runtime/src/orchestrator.ts`](../packages/runtime/src/orchestrator.ts), [`apps/web/src/api/runs.ts`](../apps/web/src/api/runs.ts), [`RunsPage.tsx`](../apps/web/src/pages/RunsPage.tsx), [`runs.css`](../apps/web/src/pages/runs.css)
@@ -218,7 +220,7 @@ Real runs now regularly produce 250–634 confirmed issues and 227–483 plan ta
 
 ### 5.3 Artifact index search & pagination
 - **Files:** [`ActivityTab.tsx`](../apps/web/src/pages/run/ActivityTab.tsx)
-- **Changes:** Add a `Find artifact` input filtering across artifact kind/nodeId and paginate each expanded group to `50` items (`Show 50 more` / `Show all`) so runs with 10,000+ artifacts never stall the browser.
+- **Changes:** Add a `Find artifact` input filtering across artifact kind/nodeId and paginate each expanded group to `50` items (`Show 50 more` / `Show all`) so a long run's index does not stall the browser. Today every group renders all its rows into the DOM even while its `<details>` is closed. No run's artifact count is recorded yet: count one from a large real run before choosing the page size.
 
 ### 5.4 Side-by-side Graph Editor inspector
 - **Files:** [`GraphEditor.tsx`](../apps/web/src/graph/GraphEditor.tsx), [`graph-editor.css`](../apps/web/src/graph/graph-editor.css)
