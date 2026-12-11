@@ -657,7 +657,10 @@ describe("the run page", () => {
     visit("?run=run-1");
     render(<App />);
     await waitFor(() => expect(document.querySelector(".run-header .chip")?.textContent).toBe("running"));
+    // Cancel asks once more before it stops the calls in flight.
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(calls).not.toContain("POST /runs/run-1/cancel");
+    fireEvent.click(screen.getByRole("button", { name: "Confirm cancel" }));
     await waitFor(() => expect(document.querySelector(".run-header .chip")?.textContent).toBe("cancelled"));
     expect(await screen.findByRole("region", { name: "Cancelled" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();

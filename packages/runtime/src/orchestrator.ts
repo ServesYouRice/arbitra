@@ -1097,8 +1097,9 @@ export class Orchestrator {
 
   /**
    * What the run has done so far, from its own records: each stage's status and working time, the parts each auditor
-   * has read, the issues found before any check, the tokens used and the calls started again after their time limit.
-   * The run page reads this while the run works; each artifact it needs is read once.
+   * has read, the issues found before any check, the tokens used, the calls started again after their time limit and
+   * how many issues the check has answered. The run page reads this while the run works; each artifact it needs is
+   * read once.
    */
   async progress(runId: string): Promise<RunProgress> {
     await this.#requireRun(runId);
@@ -1111,7 +1112,7 @@ export class Orchestrator {
       const known = this.#digests.get(key);
       if (known !== undefined) return known;
       const descriptor = byId.get(artifactId);
-      const value = descriptor === undefined || !needsDigest(descriptor.kind) ? { kind: "other" as const } : digestArtifact(descriptor.kind, await store.artifacts.get<unknown>(descriptor.ref), descriptor.nodeId ?? null);
+      const value = descriptor === undefined || !needsDigest(descriptor.kind, descriptor.nodeId ?? null) ? { kind: "other" as const } : digestArtifact(descriptor.kind, await store.artifacts.get<unknown>(descriptor.ref), descriptor.nodeId ?? null);
       this.#digests.set(key, value);
       return value;
     };

@@ -3,7 +3,7 @@
  * the steps, the verdicts, how long something took, and what a failure means for the person. Recorded codes stay in
  * the details and the copied report.
  */
-import type { FinderCoverage } from "@arbitra/schemas/run-progress.js";
+import type { FinderCoverage, VerificationProgress } from "@arbitra/schemas/run-progress.js";
 import { readFailure, readResumeRefusal, resumable, type FailureReading } from "@arbitra/runtime/failure-kinds.js";
 
 import { formatTime } from "./format.js";
@@ -44,6 +44,12 @@ export function duration(milliseconds: number): string {
   return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")}`;
 }
 
+/** How long until a time still ahead, beside it: " (in 14 min)"; nothing once it has passed, or without a clock to read. */
+export function timeAhead(iso: string, now: number | undefined): string {
+  const ahead = now === undefined ? Number.NaN : Date.parse(iso) - now;
+  return Number.isFinite(ahead) && ahead > 0 ? ` (in ${duration(ahead)})` : "";
+}
+
 /** A stage's clock in a graph box: "0:01", "1:06". */
 export function clock(milliseconds: number): string {
   const minutes = Math.floor(Math.max(0, milliseconds) / 60_000);
@@ -77,6 +83,11 @@ export function partsReadWords(coverage: FinderCoverage, brief = false): string 
   if (brief) return `${read}, ${notRead.toLocaleString("en")} not read`;
   const causes = Object.entries(coverage.notExamined).sort(([left], [right]) => left.localeCompare(right)).map(([cause, count]) => NOT_READ[cause]?.(count) ?? `${count.toLocaleString("en")} ${cause.replaceAll("_", " ")}`);
   return `${read} (${notRead.toLocaleString("en")} not read: ${causes.join(", ")})`;
+}
+
+/** How far the check has got, under its stage: "142 of 691 checked". */
+export function checkedWords(verification: VerificationProgress): string {
+  return `${verification.checked.toLocaleString("en")} of ${verification.total.toLocaleString("en")} checked`;
 }
 
 /** Severity words in severity order; the record says "informational", people say "info". */
@@ -241,16 +252,24 @@ const STOPPED_STATES: ReadonlySet<string> = new Set(["COMPLETED", "FAILED", "BLO
 
 /**
  * A wait for a usage limit as one line, its model and route named: "Codex's limit for GPT-6.1 Sol resets at 21 Nov,
- * 12:27; GPT-6.1 Sol waits and goes on at 21 Nov, 12:28, while the rest of the run goes on." while it waits (`live`:
- * the run is working), and once it is over, how it ended.
+ * 12:27 (in 7 min); GPT-6.1 Sol waits and goes on at 21 Nov, 12:28, while the rest of the run goes on." while it waits
+ * (`live`: the run is working; `now` says how long until the reset), and once it is over, how it ended.
  */
-export function limitWaitWords(wait: LimitWait, model: string, route: string, live: boolean): string {
+export function limitWaitWords(wait: LimitWait, model: string, route: string, live: boolean, now?: number): string {
   const limit = `${route}'s limit`;
   if (wait.outcome === "went_on") return `${model} waited for ${limit} to reset${wait.since === null ? "" : ` from ${formatTime(wait.since)}`}${wait.endedAt === null ? "" : ` to ${formatTime(wait.endedAt)}`}, then went on.`;
   if (wait.outcome === "left_out") return `${model} stopped waiting for ${limit} to reset${wait.endedAt === null ? "" : ` at ${formatTime(wait.endedAt)}`}: it was left out of the run.`;
-  if (wait.outcome === null && live) return `${limit} for ${model} resets at ${formatTime(wait.resetsAt)}; ${model} waits and goes on at ${formatTime(wait.until)}, while the rest of the run goes on.`;
+  if (wait.outcome === null && live) return `${limit} for ${model} resets at ${formatTime(wait.resetsAt)}${timeAhead(wait.resetsAt, now)}; ${model} waits and goes on at ${formatTime(wait.until)}, while the rest of the run goes on.`;
   // Cancelled, stopped with the run, or open on a run that is no longer working (arbitra was stopped during the wait).
   return `${model} was waiting for ${limit} to reset, until ${formatTime(wait.until)}, when the run stopped. A resume sends its calls again.`;
+}
+
+/**
+ * A wait under the box of a stage whose calls it holds: "waiting for its limit until 21 Nov, 12:28" under the finder
+ * whose model it is, and with the model named under a stage that has others: "GPT-6.1 Sol waiting for its limit until …".
+ */
+export function stageWaitWords(model: string | null, until: string): string {
+  return `${model === null ? "" : `${model} `}waiting for its limit until ${formatTime(until)}`;
 }
 
 const AWAKE = "Keep the computer awake while the run works (on a Mac, with its lid open), then resume the run: it goes on from where it stopped, and calls already finished are kept.";
@@ -322,15 +341,16 @@ const lowerFirst = (text: string): string => text.charAt(0).toLowerCase() + text
 /**
  * What the run helper did about the run's stops, from its events: each resume ("Resumed by the helper at 26 Oct, 14:02,
  * because a model's usage limit was reached."), and while the run is stopped, what it is doing now: waiting until a
- * time, or leaving a stop it would resume to the person, and why. Its reason is read with the same words as the page's.
+ * time (and, with `now`, how long until it), or leaving a stop it would resume to the person, and why. Its reason is
+ * read with the same words as the page's.
  */
-export function helperWords(events: readonly HelperEvent[], stopped: boolean, mode: Mode = "audit"): readonly string[] {
+export function helperWords(events: readonly HelperEvent[], stopped: boolean, mode: Mode = "audit", now?: number): readonly string[] {
   const actions = events.filter(({ t }) => t === "helper_action");
   const lines = actions.filter(({ action }) => action === "resume").map(({ at, reason }) => `Resumed by the helper at ${formatTime(at ?? null)}, because ${lowerFirst(failureWords(reason ?? null, mode).what)}`);
   const last = actions.at(-1);
   // Only the helper's action after the run's last stop says where it stands now; a run working again has none.
   if (!stopped || last === undefined || events.at(-1) !== last) return lines;
-  if (last.action === "wait" && last.until !== undefined) return [...lines, `The helper waits until ${formatTime(last.until)}. ${last.result ?? ""}`.trim()];
+  if (last.action === "wait" && last.until !== undefined) return [...lines, `The helper waits until ${formatTime(last.until)}${timeAhead(last.until, now)}. ${last.result ?? ""}`.trim()];
   if (last.action === "leave" && last.kind === "resume-now") return [...lines, `The helper did not resume it: ${lowerFirst(last.result ?? "")}`];
   if (last.action === "resume-refused") return [...lines, `The helper tried to resume it, and ${lowerFirst(last.result ?? "")}`];
   return lines;

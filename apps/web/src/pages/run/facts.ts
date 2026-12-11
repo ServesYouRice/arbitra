@@ -1,8 +1,9 @@
 import type { RunOverview, RunProgress } from "../../api/runs.js";
+import type { RunEvent } from "../../api/sse.js";
 import { isActive } from "../../app/format.js";
 import type { WorkflowJson } from "../../graph/layout.js";
-import { counted, duration, partsReadWords, stepShort, type Mode } from "../../app/words.js";
-import { modelNodeLabels } from "./models.js";
+import { checkedWords, counted, duration, limitWaits, partsReadWords, stageWaitWords, stepShort, type Mode } from "../../app/words.js";
+import { modelName, modelNodeLabels, modelProfiles, record } from "./models.js";
 import { stageElapsed } from "./StageGraph.js";
 
 /** What the critic's record says, as recorded: its summary and items, and the revision's note when the plan was revised. */
@@ -15,7 +16,10 @@ export function stepModels(overview: RunOverview | null): ReadonlyMap<string, st
   return modelNodeLabels(overview?.configuration ?? null);
 }
 
-/** One more line under a stage's box: what the project read was, what each finder has read, how the review went. */
+/**
+ * One more line under a stage's box: what the project read was, what each finder has read, how many issues the check
+ * has answered once it has started, how the review went.
+ */
 export function stageNotes({ workflow, progress, preflight, critique }: { readonly workflow: WorkflowJson; readonly progress: RunProgress | null; readonly preflight: PreflightRecord | null; readonly critique: CritiqueRecord | null }): ReadonlyMap<string, string> {
   const notes = new Map<string, string>();
   for (const node of workflow.nodes) {
@@ -24,9 +28,49 @@ export function stageNotes({ workflow, progress, preflight, critique }: { readon
     // Once a finder finished, its record of the units it sent says how many of them answered.
     if (auditor !== undefined && (auditor.partsRead > 0 || auditor.finished)) notes.set(node.id, auditor.coverage !== null ? partsReadWords(auditor.coverage, true)
       : `${counted(auditor.partsRead, "part")} read${auditor.partsDeclined === 0 ? "" : `, ${auditor.partsDeclined} declined`}`);
+    // The check's count while it works, or where it stopped; a server older than the count sends none.
+    const status = progress?.stages.find(({ nodeId }) => nodeId === node.id)?.status;
+    const verification = progress?.verification ?? null;
+    if (node.id === "verification" && verification !== null && verification.total > 0 && (status === "running" || status === "stopped" || status === "failed")) notes.set(node.id, checkedWords(verification));
     if (node.id === "critic" && critique !== null) notes.set(node.id, criticWords(critique));
   }
   return notes;
+}
+
+/**
+ * The stages whose calls wait in place for a model's usage limit to reset, while this arbitra runs the run, each with
+ * when they go on: every stage of a role whose calls go to the waiting profile, its own or, once its own ran out, the
+ * fallback its work went to (the run's `model_route_switched` events). A finder's box waiting on its own model says
+ * so; any other names the model, as a stage's other models' calls go on. Observed live (a real-project audit, November
+ * 21, 2026): Sol sat idle two hours under a box that said only "running".
+ */
+export function stageWaits({ events, configuration, live }: { readonly events: readonly RunEvent[]; readonly configuration: Readonly<Record<string, unknown>> | null; readonly live: boolean }): ReadonlyMap<string, string> {
+  const waits = new Map<string, string>();
+  const open = live && configuration !== null ? limitWaits(events).filter(({ outcome }) => outcome === null) : [];
+  if (configuration === null || open.length === 0) return waits;
+  // A profile is out from its switch to its fallback until it is switched back once its limit has reset.
+  const out = new Set<string>();
+  for (const event of events) if (event.t === "model_route_switched") {
+    if (event.reason === "reset" && typeof event.to === "string") out.delete(event.to);
+    else if (event.reason !== "reset" && event.from !== undefined) out.add(event.from);
+  }
+  const fallbacks = record(record(record(configuration["workflow"])["modelExecution"])["fallbacks"]);
+  const routeOf = (alias: string): string => {
+    let current = alias;
+    for (const seen = new Set<string>(); out.has(current) && !seen.has(current);) { seen.add(current); const next = fallbacks[current]; if (typeof next !== "string") break; current = next; }
+    return current;
+  };
+  const profiles = modelProfiles(configuration);
+  for (const wait of open) {
+    const waiting = profiles.find(({ alias }) => alias === wait.profile);
+    const model = waiting === undefined ? wait.profile : modelName(waiting.modelId);
+    for (const profile of profiles.filter(({ alias }) => routeOf(alias) === wait.profile)) {
+      // The finders are also the reviewers that merge duplicates.
+      const nodes = [...profile.roles.map(({ node }) => node), ...(profile.alias.startsWith("auditor-") && configuration["mode"] === "audit" ? ["consensus"] : [])];
+      for (const node of nodes) if (!waits.has(node)) waits.set(node, stageWaitWords(node === profile.alias && profile.alias === wait.profile ? null : model, wait.until));
+    }
+  }
+  return waits;
 }
 
 /** How the plan review went, in words: it ran and objected, or it was not needed, or no model could do it. */
