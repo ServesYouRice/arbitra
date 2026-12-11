@@ -1,5 +1,5 @@
 import "./plan-tab.css";
-import { useState, type ReactElement } from "react";
+import { useEffect, useState, type ReactElement } from "react";
 import type { ArtifactDescriptor } from "../../api/artifacts.js";
 import { useLoaded, type PlanOutline, type RunOverview } from "../../api/runs.js";
 import { useApis } from "../../app/apis.js";
@@ -27,9 +27,11 @@ const TIERS = [{ tier: "frontier", name: "Strongest model", otherwise: "Claude O
  * for, the issues the audit could not settle (part of the work, after the tasks), and the plan's review folded. The
  * order of work is the export's own (`GET /handoff/runs/:id/outline`), so the page and the README never disagree.
  */
-export function PlanTab({ runId, overview, artifacts, refreshKey, selectedTask, onSelectTask }: {
+export function PlanTab({ runId, overview, artifacts, refreshKey, selectedTask, onSelectTask, onOrder }: {
   readonly runId: string; readonly overview: RunOverview | null; readonly artifacts: readonly ArtifactDescriptor[]; readonly refreshKey: unknown;
   readonly selectedTask: string | null; readonly onSelectTask: (taskId: string) => void;
+  /** Told the task IDs the list shows, in its order, whenever they change: the details panel steps through them. */
+  readonly onOrder?: (taskIds: readonly string[]) => void;
 }): ReactElement {
   const { runs, artifacts: api } = useApis();
   const plan = useRunArtifact<PersistedPlan>(api, runId, RUN_ARTIFACT_KINDS.plan, refreshKey);
@@ -40,7 +42,7 @@ export function PlanTab({ runId, overview, artifacts, refreshKey, selectedTask, 
   return <div className="summary plan-tab">
     <PlanCard runId={runId} plan={plan.value} questions={questions} onPlanTab />
     {outline.value === null ? <p className="state" data-state={outline.error === null ? "unexamined" : "degraded"} role={outline.error === null ? "status" : undefined}>{outline.error === null ? "reading the order of work" : `The order of work could not be read (${outline.error}).`}</p>
-      : <Work runId={runId} outline={outline.value} configuration={overview?.configuration ?? null} selectedTask={selectedTask} onSelectTask={onSelectTask} />}
+      : <Work runId={runId} outline={outline.value} configuration={overview?.configuration ?? null} selectedTask={selectedTask} onSelectTask={onSelectTask} onOrder={onOrder} />}
     {critique === null || critique.items.length === 0 ? null : <details className="disclosure plan-review">
       <summary>Review of the plan · {criticWords(critique)}</summary>
       <ul className="plain-list">{critique.items.map((item) => <li className="state" data-state={item.blocking && critique.revision?.notRevisedCritiqueItemIds?.includes(item.id) === true ? "refuted" : "dissent"} key={item.id}>{item.summary}</li>)}</ul>
@@ -58,8 +60,11 @@ export function RecordedPlan({ runId, refreshKey, selected, onSelect }: { readon
   </div>;
 }
 
-function Work({ runId, outline, configuration, selectedTask, onSelectTask }: { readonly runId: string; readonly outline: PlanOutline; readonly configuration: Readonly<Record<string, unknown>> | null; readonly selectedTask: string | null; readonly onSelectTask: (taskId: string) => void }): ReactElement {
+function Work({ runId, outline, configuration, selectedTask, onSelectTask, onOrder }: { readonly runId: string; readonly outline: PlanOutline; readonly configuration: Readonly<Record<string, unknown>> | null; readonly selectedTask: string | null; readonly onSelectTask: (taskId: string) => void; readonly onOrder: ((taskIds: readonly string[]) => void) | undefined }): ReactElement {
   const [all, setAll] = useState(false);
+  // The tasks in the order of work, past the first page too, since a selected task stays in view.
+  const order = outline.tasks.map(({ id }) => id).join("\u0000");
+  useEffect(() => { onOrder?.(order === "" ? [] : order.split("\u0000")); }, [order, onOrder]);
   const blocking = outline.questions.filter(({ blocking: isBlocking }) => isBlocking);
   const open = outline.questions.length - blocking.length;
   const selectedIndex = outline.tasks.findIndex(({ id }) => id === selectedTask);

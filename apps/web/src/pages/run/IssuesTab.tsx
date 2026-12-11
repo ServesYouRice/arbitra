@@ -1,5 +1,5 @@
 import "./issues.css";
-import { Fragment, useMemo, useState, type KeyboardEvent, type ReactElement } from "react";
+import { Fragment, useEffect, useMemo, useState, type KeyboardEvent, type ReactElement } from "react";
 import type { ArtifactDescriptor } from "../../api/artifacts.js";
 import type { RunOverview } from "../../api/runs.js";
 import { Link, useNavigation } from "../../app/router.js";
@@ -31,9 +31,11 @@ const GROUP_NOTES: Readonly<Record<Verdict, string>> = Object.freeze({
  * verdict open is part of the address; what the list is narrowed to (severity, disputed, who found it, words) and its
  * order stay as chosen from one verdict to the next.
  */
-export function IssuesTab({ runId, overview, artifacts, refreshKey, selectedId, onSelect }: {
+export function IssuesTab({ runId, overview, artifacts, refreshKey, selectedId, onSelect, onOrder }: {
   readonly runId: string; readonly overview: RunOverview | null; readonly artifacts: readonly ArtifactDescriptor[]; readonly refreshKey: unknown;
   readonly selectedId: string | null; readonly onSelect: (candidateId: string) => void;
+  /** Told the candidate IDs the open group lists, in its order, whenever they change: the details panel steps through them. */
+  readonly onOrder?: (candidateIds: readonly string[]) => void;
 }): ReactElement {
   const { issueSet, views, pending } = useIssues(runId, overview, artifacts, refreshKey);
   const { route, navigate } = useNavigation();
@@ -49,6 +51,9 @@ export function IssuesTab({ runId, overview, artifacts, refreshKey, selectedId, 
   const group = groups.find(({ verdict }) => verdict === current) ?? groups[0];
   // The open group's issues as its list shows them, narrowed and in the order chosen: worked out here, and only here.
   const listed = useMemo(() => group === undefined ? [] : shownIssues(group.views, filter, (view) => texts.get(view) ?? findText(view)), [group, filter, texts]);
+  // The details panel steps through the issues as listed, past the rows shown too, since a selected issue stays in view.
+  const order = listed.map(({ issue }) => issue.candidateId).join("\u0000");
+  useEffect(() => { onOrder?.(order === "" ? [] : order.split("\u0000")); }, [order, onOrder]);
   if (issueSet.value === null) return <section aria-label="issues" className="not-yet">
     <p className="state" data-state={issueSet.state === "error" ? "degraded" : "unexamined"} role={issueSet.state === "loading" ? "status" : undefined}>{issueSet.state === "loading" ? "reading the issues" : `The issues could not be read${issueSet.error === null ? "" : ` (${issueSet.error})`}.`}</p>
   </section>;
