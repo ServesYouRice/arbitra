@@ -55,5 +55,12 @@ test.describe("New run's section strip", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await strip.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    // A Feature lineup's longer name in its select once widened a phone's page in WebKit by 33px. A page of its own:
+    // this one's lineup is edited (the arrow key chose a depth), so it asks before it is left.
+    const feature = await page.context().newPage();
+    await feature.setViewportSize({ width: 390, height: 844 });
+    await feature.goto("/?page=new-run&from=template:subscription-feature-interactive");
+    await expect(feature.getByRole("navigation", { name: "sections" }).getByRole("link")).toHaveText(["1 Project", "2 What to plan", "3 What to read", "This computer", "Start"]);
+    expect(await feature.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
   });
 });

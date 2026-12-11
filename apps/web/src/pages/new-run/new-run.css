@@ -58,6 +58,9 @@
 .third-finder { display: grid; gap: var(--s1); padding: var(--s3) var(--s4); background: var(--surface); border: var(--hairline) solid var(--line); }
 .third-finder__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); }
 .lineup-choice { display: grid; gap: var(--s1); max-width: 40rem; }
+/* WebKit lets a select's chosen option run on past its box into the page's width: on a phone the lineup's name widened
+   the page by 17 to 33px. The others already clip it. */
+.new-run select { overflow: hidden; }
 .change-disclosure .change-models { padding-block: var(--s2); }
 .change-models { display: grid; gap: var(--s3); min-width: 0; }
 
