@@ -27,6 +27,24 @@ interface ExportTask {
   readonly verification: { readonly preconditions: readonly string[]; readonly commands: readonly { readonly command: string; readonly expectedExitCode: number; readonly executionPolicy: string }[]; readonly checks: readonly string[] };
   readonly rollbackPlan: readonly string[];
 }
+type LeanTask = Pick<ExportTask, "id" | "title" | "addresses" | "routing" | "dependencies"> & Partial<ExportTask>;
+
+/**
+ * A plan's tasks with every list the export reads. A scripted audit's deterministic planner (`buildPlan` in
+ * pipeline.ts) writes only a task's id, title, issues, routing, dependencies and context; the rest reads as empty, and
+ * its objective as its title and its success criteria as its validation's assertions, rather than failing the save (observed December 11, 2026: "task.readFirst is not iterable").
+ */
+function exportable(plan: (Omit<ExportPlan, "tasks"> & { readonly tasks: readonly LeanTask[] }) | null): ExportPlan | null {
+  if (plan === null) return null;
+  const assertions = new Map((plan.validationContract?.validation ?? []).map(({ id, assertion }) => [id, assertion]));
+  return { ...plan, tasks: plan.tasks.map((task): ExportTask => ({
+    ...task, goal: task.goal ?? { objective: task.title, doneWhen: [] }, scope: { ...task.scope, likelyFiles: task.scope?.likelyFiles ?? [] },
+    filesNotToTouch: task.filesNotToTouch ?? [], readFirst: task.readFirst ?? [], context: task.context ?? [], invariants: task.invariants ?? [],
+    outOfScope: task.outOfScope ?? [], implementationGuidance: task.implementationGuidance ?? [], acceptanceCriteria: task.acceptanceCriteria ?? (task.addresses.validation ?? []).flatMap((id) => assertions.get(id) ?? []),
+    verification: { preconditions: task.verification?.preconditions ?? [], commands: task.verification?.commands ?? [], checks: task.verification?.checks ?? [] },
+    rollbackPlan: task.rollbackPlan ?? [],
+  })) };
+}
 interface ExportValidation { readonly id: string; readonly assertion: string; readonly evidence: readonly string[] }
 interface ExportQuestion { readonly id: string; readonly question: string; readonly blocking: boolean; readonly suggestion?: { readonly answer: string } }
 interface ExportPlan {
@@ -112,7 +130,7 @@ export async function exportPlan(orchestrator: Orchestrator, runId: string): Pro
   if (overview.repository === null) throw Object.assign(new Error("RUN_REPOSITORY_UNKNOWN"), { statusCode: 409 });
   const artifacts = await orchestrator.artifacts(runId);
   const read = reader(orchestrator, runId, artifacts);
-  const plan = await read<ExportPlan>("plan-ir");
+  const plan = exportable(await read<ExportPlan>("plan-ir"));
   if (plan === null) throw Object.assign(new Error("RUN_HAS_NO_PLAN"), { statusCode: 409 });
   const canonical = await read<{ issues: readonly ExportIssue[]; coverage?: { suppressionCandidates?: readonly { path: string; lines?: readonly { startLine: number; endLine: number }[]; scannerHits?: readonly string[] }[] } }>("canonical-issues");
   const issues = new Map((canonical?.issues ?? []).map((issue) => [issue.candidateId, issue]));
@@ -278,7 +296,7 @@ export interface PlanOutline {
  */
 export async function planOutline(orchestrator: Pick<Orchestrator, "artifacts" | "artifact">, runId: string): Promise<PlanOutline> {
   const read = reader(orchestrator, runId, await orchestrator.artifacts(runId));
-  const plan = await read<ExportPlan>("plan-ir");
+  const plan = exportable(await read<ExportPlan>("plan-ir"));
   if (plan === null) throw Object.assign(new Error("RUN_HAS_NO_PLAN"), { statusCode: 409 });
   const issues = new Map(((await read<{ issues: readonly ExportIssue[] }>("canonical-issues"))?.issues ?? []).map((issue) => [issue.candidateId, issue]));
   const { ordered, unsettled, unverified, alsoFound } = workOrder(plan, issues, (await read<{ minimumSeverity?: string }>("plan-scope"))?.minimumSeverity ?? null);
