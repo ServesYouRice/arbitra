@@ -41,7 +41,7 @@ import { TaskPanel } from "./TaskPanel.js";
  */
 export function RunPage({ runId, tab, item }: { readonly runId: string; readonly tab: RunTab | null; readonly item: string | null }): ReactElement {
   const apis = useApis();
-  const { navigate } = useNavigation();
+  const { navigate, route } = useNavigation();
   const [version, setVersion] = useState(0);
   const { resource, events, reason, error } = useRehydratedRun(apis.runs, runId, version);
   const state = resource?.state ?? null;
@@ -66,9 +66,11 @@ export function RunPage({ runId, tab, item }: { readonly runId: string; readonly
   const stray = known && overview.value !== null && tab !== null && !places.includes(tab);
   useEffect(() => { if (stray) navigate({ page: "run", runId, tab: null, item: null }, { replace: true }); }, [stray, navigate, runId]);
   const selection = parseSelection(item);
+  // The Issues tab's verdict stays in the address as an issue is opened and closed.
+  const verdict = current === "issues" && route.page === "run" ? route.verdict ?? null : null;
   const select = useCallback((next: Selection | null): void => {
-    navigate({ page: "run", runId, tab: current === "summary" ? null : current, item: next === null ? null : selectionItem(next) }, { replace: true });
-  }, [navigate, runId, current]);
+    navigate({ page: "run", runId, tab: current === "summary" ? null : current, item: next === null ? null : selectionItem(next), verdict }, { replace: true });
+  }, [navigate, runId, current, verdict]);
   const selectNode = useCallback((id: string) => select({ kind: "node", id }), [select]);
 
   if (!known && error !== null) return <section className="surface run-missing">

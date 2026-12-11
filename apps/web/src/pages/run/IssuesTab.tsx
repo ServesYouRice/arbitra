@@ -1,16 +1,18 @@
 import "./issues.css";
-import { useMemo, useState, type KeyboardEvent, type ReactElement } from "react";
+import { Fragment, useMemo, useState, type KeyboardEvent, type ReactElement } from "react";
 import type { ArtifactDescriptor } from "../../api/artifacts.js";
 import type { RunOverview } from "../../api/runs.js";
-import { Link } from "../../app/router.js";
+import { Link, useNavigation } from "../../app/router.js";
 import { counted, SEVERITIES, severityWord, VERDICTS, type Verdict } from "../../app/words.js";
 import { describeSuppressionCandidate, describeUnexaminedSurface, type PersistedIssueSet, type PersistedVote } from "../../views/issue-board/model.js";
 import { stepModels } from "./facts.js";
-import { bySeverity, matches, placeText, useIssues, type IssueView } from "./issues.js";
+import { bySeverity, findText, narrows, NO_FILTER, placeText, shownIssues, useIssues, type IssueFilter, type IssueView } from "./issues.js";
 import { listWords } from "./models.js";
 
 /** How many issues a group shows before "Show N more". */
 export const ISSUE_PAGE = 25;
+/** How many more each "Show N more" adds, so a group of six hundred stays quick to open and to page through. */
+export const ISSUE_STEP = 50;
 
 /** The check began giving its reason on October 25, 2026 (54eb8f9); a run before that recorded none. */
 export const NO_REASONS = "This run's check gave no reasons: runs before October 25, 2026 did not ask it for one.";
@@ -25,38 +27,48 @@ const GROUP_NOTES: Readonly<Record<Verdict, string>> = Object.freeze({
 /**
  * The issues, grouped by what the check decided (confirmed · unsettled · rejected · not checked), most severe first
  * within each group. Each row gives its place in the code, its severity, who found it and who checked it, by model and
- * effort, and says so where models disagreed; the evidence, the check's reason and the record are one click down.
+ * effort, and says so where models disagreed; the evidence, the check's reason and the record are one click down. The
+ * verdict open is part of the address; what the list is narrowed to (severity, disputed, who found it, words) and its
+ * order stay as chosen from one verdict to the next.
  */
 export function IssuesTab({ runId, overview, artifacts, refreshKey, selectedId, onSelect }: {
   readonly runId: string; readonly overview: RunOverview | null; readonly artifacts: readonly ArtifactDescriptor[]; readonly refreshKey: unknown;
   readonly selectedId: string | null; readonly onSelect: (candidateId: string) => void;
 }): ReactElement {
   const { issueSet, views, pending } = useIssues(runId, overview, artifacts, refreshKey);
+  const { route, navigate } = useNavigation();
   const groups = useMemo(() => VERDICTS.map((verdict) => ({ verdict, views: bySeverity(views.filter((view) => view.verdict === verdict)) })), [views]);
-  const [chosen, setChosen] = useState<Verdict | null>(null);
-  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<IssueFilter>(NO_FILTER);
+  // Find reads each issue once per reading of the records, not once per keystroke.
+  const texts = useMemo(() => new Map(views.map((view) => [view, findText(view)])), [views]);
+  // Who found the issues: the same choice under every verdict.
+  const finders = useMemo(() => [...new Set(views.flatMap(({ foundBy }) => foundBy))], [views]);
   const selected = views.find(({ issue }) => issue.candidateId === selectedId);
-  // The group open: the one chosen, else the selected issue's, else the first that holds any.
-  const current = chosen ?? selected?.verdict ?? groups.find(({ views: members }) => members.length > 0)?.verdict ?? "confirmed";
+  // The group open: the one in the address, else the selected issue's, else the first that holds any.
+  const current = (route.page === "run" ? route.verdict ?? null : null) ?? selected?.verdict ?? groups.find(({ views: members }) => members.length > 0)?.verdict ?? "confirmed";
+  const group = groups.find(({ verdict }) => verdict === current) ?? groups[0];
+  // The open group's issues as its list shows them, narrowed and in the order chosen: worked out here, and only here.
+  const listed = useMemo(() => group === undefined ? [] : shownIssues(group.views, filter, (view) => texts.get(view) ?? findText(view)), [group, filter, texts]);
   if (issueSet.value === null) return <section aria-label="issues" className="not-yet">
     <p className="state" data-state={issueSet.state === "error" ? "degraded" : "unexamined"} role={issueSet.state === "loading" ? "status" : undefined}>{issueSet.state === "loading" ? "reading the issues" : `The issues could not be read${issueSet.error === null ? "" : ` (${issueSet.error})`}.`}</p>
   </section>;
+  // A verdict rewrites the address in place, as a selection does: the back button walks tabs, not verdicts.
+  const choose = (verdict: Verdict): void => { if (route.page === "run") navigate({ ...route, verdict }, { replace: true }); };
   const keys = (event: KeyboardEvent<HTMLButtonElement>, index: number): void => {
     const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
     if (step === 0) return;
     const next = VERDICTS[(index + step + VERDICTS.length) % VERDICTS.length] ?? "confirmed";
-    setChosen(next);
+    choose(next);
     document.getElementById(tabId(next))?.focus();
   };
-  const group = groups.find(({ verdict }) => verdict === current) ?? groups[0];
   return <section aria-label="issues" className="issues">
     <p className="issues__counts">{counted(views.length, "issue")} · {groups.map(({ verdict, views: members }) => `${members.length.toLocaleString("en")} ${verdict}`).join(" · ")}</p>
     {pending.length === 0 ? null : <p className="note" role="status">{pending.join(" · ")}; places, checkers and tasks may show as missing until then.</p>}
     {/* Only the open group's panel exists, so only its tab names a panel it controls. */}
     <div aria-label="verdict" className="verdict-tabs" role="tablist">{groups.map(({ verdict, views: members }, index) => <button aria-controls={verdict === current ? panelId(verdict) : undefined} aria-selected={verdict === current} className="verdict-tab" data-verdict={verdict}
-      id={tabId(verdict)} key={verdict} role="tab" tabIndex={verdict === current ? 0 : -1} type="button" onClick={() => setChosen(verdict)} onKeyDown={(event) => keys(event, index)}>
+      id={tabId(verdict)} key={verdict} role="tab" tabIndex={verdict === current ? 0 : -1} type="button" onClick={() => choose(verdict)} onKeyDown={(event) => keys(event, index)}>
       {verdict.charAt(0).toUpperCase()}{verdict.slice(1)} · {members.length.toLocaleString("en")}</button>)}</div>
-    {group === undefined ? null : <IssueGroup key={group.verdict} runId={runId} verdict={group.verdict} views={group.views} query={query} onQuery={setQuery} selectedId={selectedId} onSelect={onSelect} models={stepModels(overview)} />}
+    {group === undefined ? null : <IssueGroup key={group.verdict} runId={runId} verdict={group.verdict} views={group.views} listed={listed} filter={filter} onFilter={setFilter} finders={finders} selectedId={selectedId} onSelect={onSelect} models={stepModels(overview)} />}
     <Unseen issueSet={issueSet.value} models={stepModels(overview)} />
   </section>;
 }
@@ -65,31 +77,56 @@ const slug = (verdict: Verdict): string => verdict.replace(/\s+/gu, "-");
 const tabId = (verdict: Verdict): string => `verdict-tab-${slug(verdict)}`;
 const panelId = (verdict: Verdict): string => `verdict-panel-${slug(verdict)}`;
 
-function IssueGroup({ runId, verdict, views, query, onQuery, selectedId, onSelect, models }: {
-  readonly runId: string; readonly verdict: Verdict; readonly views: readonly IssueView[]; readonly query: string; readonly onQuery: (query: string) => void;
-  readonly selectedId: string | null; readonly onSelect: (candidateId: string) => void; readonly models: ReadonlyMap<string, string>;
+/**
+ * One verdict's issues. Its severity counts narrow the list to those severities; Disputed only, Found by and Find narrow
+ * it further, and By file orders it by place. It shows a page, then fifty more, or all of them, on request.
+ */
+function IssueGroup({ runId, verdict, views, listed, filter, onFilter, finders, selectedId, onSelect, models }: {
+  readonly runId: string; readonly verdict: Verdict; readonly views: readonly IssueView[]; readonly listed: readonly IssueView[]; readonly filter: IssueFilter; readonly onFilter: (filter: IssueFilter) => void;
+  readonly finders: readonly string[]; readonly selectedId: string | null; readonly onSelect: (candidateId: string) => void; readonly models: ReadonlyMap<string, string>;
 }): ReactElement {
-  const [all, setAll] = useState(false);
-  const found = query.trim() === "" ? views : views.filter((view) => matches(view, query));
-  // A selected issue stays in view even when it sorts past the first page.
-  const selectedIndex = found.findIndex(({ issue }) => issue.candidateId === selectedId);
-  const shown = all || query.trim() !== "" || selectedIndex >= ISSUE_PAGE ? found : found.slice(0, ISSUE_PAGE);
-  const severities = SEVERITIES.flatMap((severity) => { const count = views.filter(({ issue }) => issue.severity === severity).length; return count === 0 ? [] : [`${count.toLocaleString("en")} ${severityWord(severity)}`]; });
+  const [limit, setLimit] = useState(ISSUE_PAGE);
+  // A selected issue stays in view even when it sorts past the issues shown.
+  const selectedIndex = listed.findIndex(({ issue }) => issue.candidateId === selectedId);
+  const shown = listed.slice(0, Math.max(limit, selectedIndex + 1));
+  const rest = listed.length - shown.length;
+  // A severity chosen under another verdict stays here as a pressed count, at 0, so it can be let go.
+  const severities = SEVERITIES.flatMap((severity) => { const count = views.filter(({ issue }) => issue.severity === severity).length; return count === 0 && !filter.severities.includes(severity) ? [] : [{ severity, count }]; });
   const planned = views.filter(({ tasks }) => tasks.length > 0).length;
   // A run before the check gave reasons has none at all: said once here, not on every row.
   const reasoned = views.some(({ issue }) => issue.verificationReason !== undefined);
-  const plan = verdict !== "confirmed" || planned === 0 ? [] : [planned === views.length ? "all in the plan" : `${planned.toLocaleString("en")} in the plan`];
+  const plan = verdict !== "confirmed" || planned === 0 ? null : planned === views.length ? "all in the plan" : `${planned.toLocaleString("en")} in the plan`;
+  const toggle = (severity: string): void => onFilter({ ...filter, severities: filter.severities.includes(severity) ? filter.severities.filter((chosen) => chosen !== severity) : [...filter.severities, severity] });
+  const finder = filter.finder === null ? "" : filter.finder === "alone" ? "alone" : `model:${filter.finder.model}`;
+  const chooseFinder = (value: string): void => onFilter({ ...filter, finder: value === "" ? null : value === "alone" ? "alone" : { model: value.slice("model:".length) } });
   return <section aria-label={`${verdict} issues`} className="issue-group" id={panelId(verdict)} role="tabpanel">
     <div className="issue-group__head">
-      <span className="data">{[...severities, ...plan].join(" · ") || "none"}</span>
-      <label className="find">Find<input placeholder="file or words" type="search" value={query} onChange={(event) => onQuery(event.target.value)} /></label>
+      <p className="issue-group__counts data">
+        {severities.length === 0 ? null : <span aria-label="severity" className="issue-toggles" role="group">{severities.map(({ severity, count }, index) => <Fragment key={severity}>
+          {index === 0 ? null : <span aria-hidden="true"> · </span>}
+          <button aria-pressed={filter.severities.includes(severity)} className="issue-toggle" type="button" onClick={() => toggle(severity)}>{count.toLocaleString("en")} {severityWord(severity)}</button>
+        </Fragment>)}</span>}
+        {plan === null ? null : <>{severities.length === 0 ? null : <span aria-hidden="true"> · </span>}<span>{plan}</span></>}
+        {severities.length === 0 && plan === null ? "none" : null}
+      </p>
+      <div className="issue-filters">
+        {filter.disputed || views.some(({ issue }) => issue.dissent.length > 0) ? <button aria-pressed={filter.disputed} className="issue-toggle" type="button" onClick={() => onFilter({ ...filter, disputed: !filter.disputed })}>Disputed only</button> : null}
+        {finders.length < 2 ? null : <label className="find">Found by<select value={finder} onChange={(event) => chooseFinder(event.target.value)}>
+          <option value="">any model</option>{finders.map((name) => <option key={name} value={`model:${name}`}>{name}</option>)}<option value="alone">one model only</option>
+        </select></label>}
+        <button aria-pressed={filter.order === "file"} className="issue-toggle" type="button" onClick={() => onFilter({ ...filter, order: filter.order === "file" ? "severity" : "file" })}>By file</button>
+        <label className="find">Find<input placeholder="file or words" type="search" value={filter.query} onChange={(event) => onFilter({ ...filter, query: event.target.value })} /></label>
+      </div>
     </div>
     <p className="note">{verdict === "rejected" && views.length > 0 && !reasoned ? `The check found these are not problems. ${NO_REASONS}`
       : `${GROUP_NOTES[verdict]}${verdict === "unsettled" && views.length > 0 && !reasoned ? ` ${NO_REASONS}` : ""}`}</p>
-    {query.trim() === "" ? null : <p className="data" role="status">{found.length.toLocaleString("en")} of {views.length.toLocaleString("en")} match</p>}
+    {narrows(filter) ? <p className="data" role="status">{listed.length.toLocaleString("en")} of {views.length.toLocaleString("en")} match</p> : null}
     {shown.length === 0 ? <p className="state" data-state="unexamined">{views.length === 0 ? `No issue is ${verdict}.` : "No issue here matches."}</p>
-      : <ol aria-label={`${verdict} issues, most severe first`} className="issue-rows">{shown.map((view) => <IssueRow key={view.issue.candidateId} runId={runId} view={view} reasoned={reasoned} selected={view.issue.candidateId === selectedId} onSelect={onSelect} models={models} />)}</ol>}
-    {shown.length < found.length ? <button className="link-button more-link" type="button" onClick={() => setAll(true)}>Show {(found.length - shown.length).toLocaleString("en")} more</button> : null}
+      : <ol aria-label={`${verdict} issues, ${filter.order === "file" ? "by file" : "most severe first"}`} className="issue-rows">{shown.map((view) => <IssueRow key={view.issue.candidateId} runId={runId} view={view} reasoned={reasoned} selected={view.issue.candidateId === selectedId} onSelect={onSelect} models={models} />)}</ol>}
+    {rest === 0 ? null : <div className="issue-more">
+      <button className="link-button more-link" type="button" onClick={() => setLimit(shown.length + ISSUE_STEP)}>Show {Math.min(rest, ISSUE_STEP).toLocaleString("en")} more</button>
+      {rest > ISSUE_STEP ? <button className="link-button more-link" type="button" onClick={() => setLimit(Number.POSITIVE_INFINITY)}>Show all</button> : null}
+    </div>}
   </section>;
 }
 

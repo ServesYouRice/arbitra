@@ -60,10 +60,62 @@ export function bySeverity<T extends { readonly issue: { readonly severity: stri
   return [...views].sort((a, b) => SEVERITIES.indexOf(a.issue.severity as typeof SEVERITIES[number]) - SEVERITIES.indexOf(b.issue.severity as typeof SEVERITIES[number]));
 }
 
-/** Whether an issue's title, the finder's words or a place contain every word of `query`. */
+/** What Find reads of an issue, in lower case: its ID, title, the finder's words, its places, the check's reason, and who found and checked it. */
+export function findText({ issue, places, foundBy, checkedBy }: IssueView): string {
+  return [issue.candidateId, issue.claim.title, issue.claim.description, ...places.map(placeRange), issue.verificationReason ?? "", ...foundBy, checkedBy ?? ""].join("\n").toLowerCase();
+}
+
+const queryWords = (query: string): readonly string[] => query.toLowerCase().split(/\s+/u).filter((word) => word !== "");
+
+/** Whether an issue's ID, title, the finder's words, a place, the check's reason or who found or checked it contain every word of `query`. */
 export function matches(view: IssueView, query: string): boolean {
-  const text = [view.issue.claim.title, view.issue.claim.description, ...view.places.map(placeRange)].join("\n").toLowerCase();
-  return query.toLowerCase().split(/\s+/u).filter((word) => word !== "").every((word) => text.includes(word));
+  const text = findText(view);
+  return queryWords(query).every((word) => text.includes(word));
+}
+
+/**
+ * What the Issues tab narrows a verdict's issues to, and their order. Every part narrows: an issue shows when it is of
+ * one of `severities` (any, when none is chosen), disputed when `disputed`, found by `finder` (a model, or `alone`: by
+ * one model only), and holds every word of `query`.
+ */
+export interface IssueFilter {
+  readonly query: string;
+  readonly severities: readonly string[];
+  readonly disputed: boolean;
+  readonly finder: { readonly model: string } | "alone" | null;
+  /** `severity`: most severe first, as the run recorded them within one; `file`: by the first place's file and line. */
+  readonly order: "severity" | "file";
+}
+export const NO_FILTER: IssueFilter = Object.freeze({ query: "", severities: [], disputed: false, finder: null, order: "severity" });
+
+/** Whether `filter` leaves any issue out; the order leaves none out. */
+export function narrows({ query, severities, disputed, finder }: IssueFilter): boolean {
+  return queryWords(query).length > 0 || severities.length > 0 || disputed || finder !== null;
+}
+
+/**
+ * A verdict's issues as the list shows them: those `filter` keeps, in its order. `views` come most severe first; `text`
+ * gives each issue's `findText`, so a list read again on every keystroke can keep it from one reading to the next.
+ */
+export function shownIssues(views: readonly IssueView[], filter: IssueFilter, text: (view: IssueView) => string = findText): readonly IssueView[] {
+  const words = queryWords(filter.query);
+  const { severities, disputed, finder } = filter;
+  const holds = (view: IssueView): boolean => { if (words.length === 0) return true; const read = text(view); return words.every((word) => read.includes(word)); };
+  const kept = !narrows(filter) ? views : views.filter((view) => (severities.length === 0 || severities.includes(view.issue.severity))
+    && (!disputed || view.issue.dissent.length > 0)
+    && (finder === null || (finder === "alone" ? view.foundBy.length === 1 : view.foundBy.includes(finder.model)))
+    && holds(view));
+  return filter.order === "file" ? byPlace(kept) : kept;
+}
+
+/** By the first place's file, then its line; an issue with no place recorded last. A stable sort keeps one place's issues most severe first. */
+export function byPlace<T extends { readonly places: readonly PersistedLocation[] }>(views: readonly T[]): readonly T[] {
+  const key = ({ places }: T): readonly [string, number] | null => places[0] === undefined ? null : [places[0].path, places[0].startLine];
+  return [...views].sort((a, b) => {
+    const [left, right] = [key(a), key(b)];
+    if (left === null || right === null) return left === right ? 0 : left === null ? 1 : -1;
+    return left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : left[1] - right[1];
+  });
 }
 
 export interface IssuesData {

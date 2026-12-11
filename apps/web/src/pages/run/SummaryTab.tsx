@@ -9,7 +9,7 @@ import { formatTime, gateReasonLabel, isActive } from "../../app/format.js";
 import { GateVerdict } from "../../app/marks.js";
 import { Link, type RunTab } from "../../app/router.js";
 import { tokens as limitWords } from "../../app/token-limit.js";
-import { counted, dollars, duration, failureWords, helperWaiting, helperWords, limitWaits, limitWaitWords, optionalStepWords, partsReadWords, routeSwitchWords, routeWord, SEVERITIES, severityWord, sleptSpans, sleptWords, stepDoing, tokenWords, type Mode } from "../../app/words.js";
+import { counted, dollars, duration, failureWords, helperWaiting, helperWords, limitWaits, limitWaitWords, optionalStepWords, partsReadWords, routeSwitchWords, routeWord, SEVERITIES, severityWord, sleptSpans, sleptWords, stepDoing, tokenWords, type Mode, type Verdict } from "../../app/words.js";
 import { CopyButton } from "../../controls/CopyButton.js";
 import { useEvaluationMetrics, type ConfirmedYield } from "../../views/evaluation/api.js";
 import { FeatureOutcome, HandoffDownload } from "../../views/feature/FeatureView.js";
@@ -316,10 +316,10 @@ const KNOWN_GATE_REASONS = new Set(["unresolved_issues", "blocking_plan_question
 
 /** What only the person can do now, each a link to where it is done. */
 function NeedsYou({ runId, questions, confirmed, reasons }: { readonly runId: string; readonly questions: number; readonly confirmed: ConfirmedYield | null; readonly reasons: readonly string[] }): ReactElement {
-  const items: { readonly text: string; readonly tab: RunTab; readonly action: string }[] = [
+  const items: { readonly text: string; readonly tab: RunTab; readonly action: string; readonly verdict?: Verdict }[] = [
     ...(questions > 0 ? [{ text: `${counted(questions, "question")} only you can answer, before the tasks`, tab: "plan" as const, action: "Answer" }] : []),
     // The saved plan checks each after its tasks, as part of the work, and records its result (plan-export.ts).
-    ...(confirmed !== null && confirmed.unsettled > 0 ? [{ text: `${counted(confirmed.unsettled, "issue")} the check could not settle: the plan checks them after its tasks`, tab: "issues" as const, action: "See them" }] : []),
+    ...(confirmed !== null && confirmed.unsettled > 0 ? [{ text: `${counted(confirmed.unsettled, "issue")} the check could not settle: the plan checks them after its tasks`, tab: "issues" as const, action: "See them", verdict: "unsettled" as const }] : []),
     ...(reasons.includes("blocking_critic_feedback") ? [{ text: "An objection to the plan that its revision does not answer", tab: "plan" as const, action: "Read it" }] : []),
     // Any other reason the gate failed is not work the plan names: it is said as recorded, in words.
     ...reasons.filter((code) => !KNOWN_GATE_REASONS.has(code)).map((code) => ({ text: `The gate did not pass: ${gateReasonLabel(code)}`, tab: "how-it-ran" as const, action: "See how it ran" })),
@@ -327,7 +327,7 @@ function NeedsYou({ runId, questions, confirmed, reasons }: { readonly runId: st
   return <section aria-labelledby="needs-title" className="summary-section">
     <h2 className="panel-title" id="needs-title">Needs you</h2>
     {items.length === 0 ? <p className="note">Nothing needs you before the plan is carried out.</p>
-      : <ul className="needs-list">{items.map(({ text, tab, action }) => <li key={text}><Link to={{ page: "run", runId, tab, item: null }}><span>{text}</span><span aria-hidden="true">{action} →</span></Link></li>)}</ul>}
+      : <ul className="needs-list">{items.map(({ text, tab, action, verdict }) => <li key={text}><Link to={{ page: "run", runId, tab, item: null, verdict: verdict ?? null }}><span>{text}</span><span aria-hidden="true">{action} →</span></Link></li>)}</ul>}
   </section>;
 }
 
@@ -341,18 +341,19 @@ function IssueCounts({ runId }: { readonly runId: string }): ReactElement {
     <h2 className="panel-title" id="issues-title">Issues{value === null ? "" : ` · ${counted(value.candidates, "found", "found")}`}</h2>
     {value === null ? <p className="state" data-state={metrics.state === "error" ? "degraded" : "unexamined"}>{metrics.state === "error" ? `The issue counts could not be read (${metrics.error ?? "error"}).` : metrics.state === "loading" ? "reading the issues" : "No issue was recorded."}</p> : <>
       <div className="verdicts">
-        <Verdict count={value.confirmed} word="confirmed" detail={severities} />
-        <Verdict count={value.unsettled} word="unsettled" detail="the check could not settle them" />
-        <Verdict count={value.rejected} word="rejected" detail="each with its reason" />
-        <Verdict count={value.notChecked + value.acceptedUnchecked} word="not checked" detail={value.acceptedUnchecked === 0 ? "below the plan's bar, or left open" : `${value.acceptedUnchecked} of them accepted by the reviewers without a check`} />
+        <VerdictCount runId={runId} count={value.confirmed} verdict="confirmed" detail={severities} />
+        <VerdictCount runId={runId} count={value.unsettled} verdict="unsettled" detail="the check could not settle them" />
+        <VerdictCount runId={runId} count={value.rejected} verdict="rejected" detail="each with its reason" />
+        <VerdictCount runId={runId} count={value.notChecked + value.acceptedUnchecked} verdict="not checked" detail={value.acceptedUnchecked === 0 ? "below the plan's bar, or left open" : `${value.acceptedUnchecked} of them accepted by the reviewers without a check`} />
       </div>
       <Link className="more-link" to={{ page: "run", runId, tab: "issues", item: null }}>Open the issues</Link>
     </>}
   </section>;
 }
 
-function Verdict({ count, word, detail }: { readonly count: number; readonly word: string; readonly detail: string }): ReactElement {
-  return <div className="verdict" data-verdict={word}><span className="verdict__count">{count.toLocaleString("en")}</span><span className="verdict__words"><span className="verdict__word">{word}</span>{detail === "" ? "" : ` · ${detail}`}</span></div>;
+/** One verdict's count, a link to those issues on the Issues tab. */
+function VerdictCount({ runId, count, verdict, detail }: { readonly runId: string; readonly count: number; readonly verdict: Verdict; readonly detail: string }): ReactElement {
+  return <Link className="verdict" data-verdict={verdict} to={{ page: "run", runId, tab: "issues", item: null, verdict }}><span className="verdict__count">{count.toLocaleString("en")}</span><span className="verdict__words"><span className="verdict__word">{verdict}</span>{detail === "" ? "" : ` · ${detail}`}</span></Link>;
 }
 
 /** How the run went, in a few facts: time, tokens, which model did each step at what effort, and whether the plan was reviewed. */

@@ -98,7 +98,9 @@ describe("the Issues tab", () => {
     const verdicts = screen.getByRole("tablist", { name: "verdict" });
     expect(within(verdicts).getAllByRole("tab").map((tab) => [tab.textContent, tab.getAttribute("aria-selected")])).toEqual([["Confirmed · 3", "true"], ["Unsettled · 1", "false"], ["Rejected · 1", "false"], ["Not checked · 1", "false"]]);
     const confirmed = screen.getByRole("tabpanel", { name: "confirmed issues" });
-    expect(within(confirmed).getByText("1 critical · 2 medium · all in the plan")).toBeTruthy();
+    expect(confirmed.querySelector(".issue-group__counts")?.textContent).toBe("1 critical · 2 medium · all in the plan");
+    // Each severity's count is the choice that narrows the list to it, none pressed at first.
+    expect(within(within(confirmed).getByRole("group", { name: "severity" })).getAllByRole("button").map((count) => [count.textContent, count.getAttribute("aria-pressed")])).toEqual([["1 critical", "false"], ["2 medium", "false"]]);
     // Most severe first; within a severity, as the run recorded them.
     expect([...confirmed.querySelectorAll(".issue-row__title")].map((title) => title.textContent)).toEqual(["Role check missing on update", "Retry loop never gives up", "Advanced JSON edits are overwritten"]);
     const critical = row("Role check missing on update");
