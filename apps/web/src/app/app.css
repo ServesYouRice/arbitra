@@ -1,6 +1,11 @@
 @import "../tokens.css";
 
 /* ---- base ----------------------------------------------------------------------------- */
+/* The browser's own parts (scrollbars, a select's list, a checkbox) follow the theme: the system's, or the one chosen on
+   Settings (theme.ts), which tokens.css reads from the same attribute. */
+:root { color-scheme: light dark; }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--ground); color: var(--body); font-family: var(--font-body); font-size: var(--t-body); line-height: var(--lh-body); }
 h1, h2, h3, h4 { margin: 0; color: var(--ink); }
@@ -70,7 +75,7 @@ a.button--primary { background: var(--ink); border-color: var(--ink); color: var
 .field { display: grid; gap: var(--s1); color: var(--mute); font: 400 var(--t-micro)/var(--lh-tight) var(--font-data); }
 .field > input, .field > select, .field > textarea { width: 100%; }
 .field__hint { color: var(--mute); font: 400 var(--t-micro)/var(--lh-body) var(--font-body); }
-/* A checkbox with its words beside it, a hint under them (New run, Settings). */
+/* A checkbox or radio button with its words beside it, a hint under them (New run, Settings). */
 .tick { display: flex; gap: var(--s2); align-items: flex-start; color: var(--ink); font: 400 var(--t-micro)/var(--lh-body) var(--font-body); cursor: pointer; }
 .tick > span { min-width: 0; }
 .tick .field__hint { display: block; }
@@ -91,6 +96,11 @@ a.button--primary { background: var(--ink); border-color: var(--ink); color: var
 .page-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: var(--s3); }
 .page-head__text { display: grid; gap: var(--s2); }
 .surface { background: var(--surface); border: var(--hairline) solid var(--line); padding: var(--s4); min-width: 0; }
+/* A surface whose parts stack 12px apart (Settings, Workflows). Shared here, not borrowed from New run's numbered
+   sections, whose stylesheet loads only with that page and would restyle these once it had. */
+.surface-stack { display: grid; gap: var(--s3); min-width: 0; }
+/* Radio buttons, one per line, each a .tick. */
+.tick-list { display: grid; gap: var(--s2); }
 
 /* ---- tabs -------------------------------------------------------------------------------- */
 .tabs { display: flex; gap: var(--s4); overflow-x: auto; border-block-end: var(--hairline) solid var(--line); }

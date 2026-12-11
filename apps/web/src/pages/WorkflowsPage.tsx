@@ -26,7 +26,7 @@ export function WorkflowsPage({ source }: { readonly source: string | null }): R
       <h1 className="page-title">Workflows</h1>
       <p className="lead">Edit the graph an Audit run executes, then save it as a version. The server checks every edit; a graph it refuses cannot be saved.</p>
     </div></div>
-    <section aria-labelledby="validation-context-title" className="surface form-section">
+    <section aria-labelledby="validation-context-title" className="surface surface-stack">
       <h2 className="panel-title" id="validation-context-title">check against</h2>
       <label className="field">configuration<select aria-label="check against configuration" value={configurationId} onChange={(event) => setConfigurationId(event.target.value)}>
         <option value="">none · check the graph's structure only</option>

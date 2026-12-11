@@ -2,7 +2,7 @@
    soft hairline between them as the design language asks.
    Prose is 16px sans, data 13px mono, labels 11px; lists and tables sit in hairline boxes on the surface. */
 .new-run { display: grid; gap: var(--s4); width: 100%; max-width: 1080px; margin-inline: auto; min-width: 0; }
-.form-section { display: grid; gap: var(--s3); min-width: 0; padding-block-start: var(--s5); border-block-start: var(--hairline) solid var(--line-soft); }
+.new-run .form-section { display: grid; gap: var(--s3); min-width: 0; padding-block-start: var(--s5); border-block-start: var(--hairline) solid var(--line-soft); }
 .form-section__head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); }
 .form-section__head > .button { margin-inline-start: auto; }
 .new-run .button--small { min-height: var(--s5); padding: 0 var(--s3); }
@@ -132,7 +132,7 @@ tr[data-placeholder="true"] td:first-child { font-weight: 600; color: var(--ink)
 .save-as { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: end; }
 
 @media (max-width: 700px) {
-  .form-section { padding-block-start: var(--s4); }
+  .new-run .form-section { padding-block-start: var(--s4); }
   .lineup-card { padding: var(--s3); }
   .step { grid-template-columns: minmax(0, 1fr); padding: var(--s2) var(--s3); }
   .step__explain { grid-column: 1; }
@@ -146,6 +146,6 @@ tr[data-placeholder="true"] td:first-child { font-weight: 600; color: var(--ink)
   .computer-table td:empty { display: none; }
 }
 @media (forced-colors: active) {
-  .form-section, .add-model, .lineup-card, .lineup-card__usage, .third-finder, .steps, .step, .choice, .scope, .roles, .more, .reading .table-scroll, .box-row, .box-fold, .generated, .computer .table-scroll, input.placeholder, select.placeholder, .lineup-card__tag { border-color: CanvasText; }
+  .new-run .form-section, .add-model, .lineup-card, .lineup-card__usage, .third-finder, .steps, .step, .choice, .scope, .roles, .more, .reading .table-scroll, .box-row, .box-fold, .generated, .computer .table-scroll, input.placeholder, select.placeholder, .lineup-card__tag { border-color: CanvasText; }
   .lineup-card[data-chosen="true"] { border-color: Highlight; }
 }
