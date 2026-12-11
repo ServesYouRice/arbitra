@@ -102,9 +102,10 @@ export interface DiscoveryUnitHooks {
   /**
    * After `begin`: the repository index a unit that reuses its base's work is sent, the one the base sent, so its
    * request is the base's byte for byte. Every unit carries the index of the whole repository, which any change to a
-   * file's line count or symbols changes; with the current one, no unit would ever be reused.
+   * file's line count or symbols changes; with the current one, no unit would ever be reused. The project's
+   * instructions for coding agents the base sent go with it, or none when it sent none.
    */
-  indexFor?(unit: DiscoveryUnit): Promise<{ readonly index: unknown } | undefined>;
+  indexFor?(unit: DiscoveryUnit): Promise<{ readonly index: unknown; readonly instructions?: unknown } | undefined>;
 }
 
 export function unitKey(unit: { readonly auditorId: string; readonly scopeId: string | null }): string { return `${unit.auditorId}-${unit.scopeId ?? "whole"}`; }
@@ -555,10 +556,10 @@ export class DiscoveryUnits implements DiscoveryUnitHooks {
     seed.setUnitDecision(record);
   }
 
-  async indexFor(unit: DiscoveryUnit): Promise<{ readonly index: unknown } | undefined> {
+  async indexFor(unit: DiscoveryUnit): Promise<{ readonly index: unknown; readonly instructions?: unknown } | undefined> {
     if (this.seed === undefined || this.#decisions.get(unit.activityId)?.decision !== "reuse") return undefined;
-    const recorded = await readKind<{ readonly json?: unknown }>(this.seed.base, `${REPOSITORY_INDEX_KIND_PREFIX}${unit.auditorId}`);
-    return typeof recorded?.json === "string" ? { index: JSON.parse(recorded.json) as unknown } : undefined;
+    const recorded = await readKind<{ readonly json?: unknown; readonly instructions?: unknown }>(this.seed.base, `${REPOSITORY_INDEX_KIND_PREFIX}${unit.auditorId}`);
+    return typeof recorded?.json === "string" ? { index: JSON.parse(recorded.json) as unknown, ...(typeof recorded.instructions === "string" ? { instructions: JSON.parse(recorded.instructions) as unknown } : {}) } : undefined;
   }
 
   async complete(unit: DiscoveryUnit, accepted: readonly SourceFinding[]): Promise<void> {

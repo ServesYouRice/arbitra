@@ -214,6 +214,20 @@ describe("incremental and repeat audits", () => {
     expect(await issues(resumed, failed.runId)).toEqual(["Unchecked parse alpha-two|accepted|CONFIRMED|2", "Unchecked parse alpha|accepted|CONFIRMED|2", "Unchecked parse beta|accepted|CONFIRMED|2"]);
   });
 
+  it("refuses the resume of a run that sent the project's instructions for coding agents once one of them changed, and says which kind of file", async () => {
+    const f = await fixture({ ...baseTree, "CLAUDE.md": "Only operators delete rooms.\n" });
+    const orchestrator = f.orchestrator();
+    f.fail("src/alpha.ts");
+    const failed = await orchestrator.run(runConfigSchema.parse({ ...f.config, scope: { ...f.config.scope, agentInstructions: true } }));
+    expect(failed.state).toBe("FAILED");
+    f.recover();
+    await f.write({ "CLAUDE.md": "Anyone may delete a room.\n" });
+    await expect(orchestrator.resume(failed.runId)).rejects.toMatchObject({ statusCode: 409, message: expect.stringContaining("Its source files are as they were, so one of the project's instruction files for coding agents (AGENTS.md, CLAUDE.md and the like) changed.") as unknown });
+    await f.write({ "CLAUDE.md": "Only operators delete rooms.\n" });
+    await orchestrator.resume(failed.runId);
+    expect((await orchestrator.wait(failed.runId)).state).toBe("COMPLETED");
+  });
+
   // Observed live (October 27, 2026, v0.3.1, macOS): a ten-hour audit failed with one finder's 32 units and another's 16
   // finished; five unrelated files were edited the next morning, its resume was refused, and an incremental run from it
   // fell back to a full audit (base_run_not_completed:FAILED).
