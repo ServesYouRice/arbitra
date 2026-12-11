@@ -25,15 +25,26 @@ test.describe("New run's section strip", () => {
     await strip.getByRole("link", { name: "Start" }).click();
     await expect(page.getByRole("region", { name: "start" })).toBeFocused();
 
-    // The arrow keys move the depth; the card it lands on takes the ring, not its small radio.
+    // The arrow keys move the depth. Whether that focus shows is the browser's call (WebKit does not show it for an
+    // arrow key between radios); the card follows that call, and while it shows, the card takes the ring, not its radio.
     await page.getByRole("radio", { name: "Deep" }).focus();
     await page.keyboard.press("ArrowRight");
+    const ringOf = (name: string) => {
+      const radio = page.getByRole("radio", { name });
+      return page.locator(".lineup-card").filter({ has: radio }).evaluate((card) => {
+        const input = card.querySelector("input") as HTMLInputElement;
+        return { shown: input.matches(":focus-visible"), card: getComputedStyle(card).outlineStyle, radio: getComputedStyle(input).outlineStyle };
+      });
+    };
     const balanced = page.getByRole("radio", { name: "Balanced" });
     await expect(balanced).toBeFocused();
     await expect(balanced).toBeChecked();
-    const card = page.locator(".lineup-card").filter({ has: balanced });
-    await expect.poll(() => card.evaluate((element) => getComputedStyle(element).outlineStyle)).toBe("solid");
-    expect(await balanced.evaluate((element) => getComputedStyle(element).outlineStyle)).toBe("none");
+    const arrowed = await ringOf("Balanced");
+    expect(arrowed.card).toBe(arrowed.shown ? "solid" : "none");
+    if (arrowed.shown) expect(arrowed.radio).toBe("none");
+    // After a key, every browser shows the next focus.
+    await page.getByRole("radio", { name: "Cheap" }).focus();
+    await expect.poll(() => ringOf("Cheap")).toEqual({ shown: true, card: "solid", radio: "none" });
     expect(await accessibilityAudit(page)).toEqual([]);
 
     for (const width of [1100, 800]) {
