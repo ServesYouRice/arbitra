@@ -1,0 +1,12 @@
+/* The Results tab: Find and the test-proof filter above the entries, and the entries' links to the issues and tasks. */
+.results-find { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); }
+.results-find__words { display: flex; align-items: center; gap: var(--s2); color: var(--body); font: 400 var(--t-micro)/var(--lh-tight) var(--font-data); }
+.results-find__words input { width: min(16rem, 60vw); }
+/* Pressed, the filter carries the ink rule a current tab has; it is not the place's primary action. */
+.results-find__toggle[aria-pressed="true"] { background: var(--sunken); border-block-end: var(--stripe) solid var(--ink); font-weight: 600; }
+/* An issue's title links to its record; only the words are the link, not the row's width. */
+.result-list > li > a.result-list__title { justify-self: start; }
+
+@media (forced-colors: active) {
+  .results-find__toggle[aria-pressed="true"] { border-block-end-color: Highlight; }
+}
