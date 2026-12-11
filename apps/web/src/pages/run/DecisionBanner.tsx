@@ -1,9 +1,9 @@
 import { NODE_GLYPHS } from "@arbitra/schemas/glyphs";
-import { useState, type ReactElement } from "react";
+import { useEffect, useState, type ReactElement } from "react";
 import type { HumanCheckpointResource, PlanQuestion, PlanQuestionAnswer, PlanQuestionsCheckpointResource, RequirementsCheckpointResource, RunOverview, RunResource } from "../../api/runs.js";
 import { useApis } from "../../app/apis.js";
 import { Link } from "../../app/router.js";
-import { resumeRefusalWords, type Mode } from "../../app/words.js";
+import { counted, resumeRefusalWords, type Mode } from "../../app/words.js";
 import { Problem } from "./RunHeader.js";
 import { RepositoryChanged, reusesFinishedWork } from "./RepositoryChanged.js";
 
@@ -27,10 +27,11 @@ export function DecisionBanner({ runId, run, mode, overview, onChanged }: { read
   const unanswered = questions?.status === "pending" ? questions : undefined;
   const open = pending.length + approvals.length + (unanswered === undefined ? 0 : 1);
   const words = failure?.resume === true ? resumeRefusalWords(failure.detail, mode) : null;
-  const act = async (label: string, operation: () => Promise<unknown>, resume = false): Promise<void> => {
+  /** Whether the server took it. */
+  const act = async (label: string, operation: () => Promise<unknown>, resume = false): Promise<boolean> => {
     setBusy(true); setFailure(null); setRecorded(null);
-    try { await operation(); setRecorded(label); onChanged(); }
-    catch (cause) { setFailure({ detail: cause instanceof Error ? cause.message : String(cause), resume }); }
+    try { await operation(); setRecorded(label); onChanged(); return true; }
+    catch (cause) { setFailure({ detail: cause instanceof Error ? cause.message : String(cause), resume }); return false; }
     finally { setBusy(false); }
   };
   return <section aria-labelledby="decision-title" className="decision">
@@ -43,7 +44,7 @@ export function DecisionBanner({ runId, run, mode, overview, onChanged }: { read
         {checkpoint.decisions.includes("reject") ? <button className="button" disabled={busy} type="button" onClick={() => { void act(`rejected ${checkpoint.checkpointId}`, () => runs.respondCheckpoint(runId, checkpoint.checkpointId, checkpoint.version, "reject")); }}>reject</button> : null}
       </div>
     </div>)}
-    {unanswered === undefined ? null : <PlanQuestionsForm busy={busy} checkpoint={unanswered} key={unanswered.version} onSubmit={(answers, acceptSuggested) => { void act("answers recorded", () => runs.answerPlanQuestions(runId, unanswered.version, answers, acceptSuggested)); }} />}
+    {unanswered === undefined ? null : <PlanQuestionsForm busy={busy} checkpoint={unanswered} key={unanswered.version} runId={runId} onSubmit={(answers, acceptSuggested) => act("answers recorded", () => runs.answerPlanQuestions(runId, unanswered.version, answers, acceptSuggested))} />}
     {requirements === undefined ? null : <div className="decision__item">
       <p className="prose">{approvals.length === 0 ? "No proposed default is waiting for approval." : `${approvals.length === 1 ? "1 proposed default needs" : `${approvals.length} proposed defaults need`} your approval: ${approvals.join(", ")}.`}{requirements.revisionProposalArtifactId === undefined ? "" : " A model revision proposal is waiting to be applied or set aside."}</p>
       <p><Link to={{ page: "run", runId, tab: "requirements", item: null }}>review the requirements</Link></p>
@@ -72,6 +73,57 @@ function uncheckedWords(check: PlanQuestionsCheckpointResource["check"]): string
 interface Draft { readonly choice: number | "other" | null; readonly text: string }
 
 /**
+ * Answers chosen and not sent yet, kept in this tab's session storage for one run and one version of its plan: a
+ * reload, or a move to another page and back, finds them as they were. A send the server takes clears them, and a new
+ * version of the plan asks its questions afresh. Storage that cannot be read or written keeps nothing past the page.
+ */
+const KEPT = "arbitra.plan-answers";
+interface Kept { readonly drafts: Readonly<Record<string, Draft>>; readonly together: boolean }
+const NOTHING_KEPT: Kept = Object.freeze({ drafts: {}, together: false });
+const keptKey = (runId: string, version: string): string => `${KEPT}:${runId}:${version}`;
+
+/** Whether an answer is begun: a choice made, words written, or the suggestions taken together. */
+const begun = ({ drafts, together }: Kept): boolean => together || Object.values(drafts).some(({ choice, text }) => choice !== null || text.trim() !== "");
+
+function isDraft(value: unknown, choices: number): value is Draft {
+  if (typeof value !== "object" || value === null) return false;
+  const { choice, text } = value as { readonly choice?: unknown; readonly text?: unknown };
+  return typeof text === "string" && (choice === null || choice === "other" || typeof choice === "number" && Number.isInteger(choice) && choice >= 0 && choice < choices);
+}
+
+/** What this tab kept for these questions; anything that is not an answer to one of them is dropped. */
+function keptAnswers(key: string, questions: readonly PlanQuestion[]): Kept {
+  try {
+    const value: unknown = JSON.parse(window.sessionStorage.getItem(key) ?? "null");
+    if (typeof value !== "object" || value === null) return NOTHING_KEPT;
+    const { drafts, together } = value as { readonly drafts?: unknown; readonly together?: unknown };
+    const kept: Record<string, Draft> = {};
+    if (typeof drafts === "object" && drafts !== null) for (const { id, choices } of questions) {
+      const draft: unknown = Object.hasOwn(drafts, id) ? (drafts as Readonly<Record<string, unknown>>)[id] : undefined;
+      if (isDraft(draft, choices?.length ?? 0)) kept[id] = draft;
+    }
+    return { drafts: kept, together: together === true };
+  } catch { return NOTHING_KEPT; }
+}
+
+function keepAnswers(key: string, kept: Kept | null): void {
+  try { if (kept !== null && begun(kept)) window.sessionStorage.setItem(key, JSON.stringify(kept)); else window.sessionStorage.removeItem(key); }
+  catch { /* the answers last while the page is open */ }
+}
+
+/** Answers this tab kept for the run's earlier versions of the plan: those questions are not asked any more. */
+function forgetEarlierVersions(runId: string, version: string): void {
+  try {
+    const stale: string[] = [];
+    for (let index = 0; index < window.sessionStorage.length; index += 1) {
+      const key = window.sessionStorage.key(index);
+      if (key !== null && key.startsWith(`${KEPT}:${runId}:`) && key !== keptKey(runId, version)) stale.push(key);
+    }
+    for (const key of stale) window.sessionStorage.removeItem(key);
+  } catch { /* nothing kept to clear */ }
+}
+
+/**
  * An interactive Audit's plan left blocking questions open. Every one needs an answer, and
  * the answers are sent once, for this exact version of the plan; on resume the planner
  * revises the plan with them. The planner suggests an answer to each, listed first; a model of
@@ -79,10 +131,28 @@ interface Draft { readonly choice: number | "other" | null; readonly text: strin
  * both proposed the same answer and neither rates a wrong one's impact high, the suggestions can
  * be accepted together; every other question is answered one by one, since a suggestion is easy
  * to follow when it is wrong. None is chosen in advance.
+ *
+ * Answers not sent yet are kept in this tab (see `KEPT`), and a count beside the send button says how many are
+ * answered. The questions fold away, so the tabs below can be read beside them without scrolling past each one.
  */
-function PlanQuestionsForm({ checkpoint, busy, onSubmit }: { readonly checkpoint: PlanQuestionsCheckpointResource; readonly busy: boolean; readonly onSubmit: (answers: readonly PlanQuestionAnswer[], acceptSuggested: boolean) => void }): ReactElement {
-  const [drafts, setDrafts] = useState<Readonly<Record<string, Draft>>>({});
-  const [together, setTogether] = useState(false);
+function PlanQuestionsForm({ runId, checkpoint, busy, onSubmit }: { readonly runId: string; readonly checkpoint: PlanQuestionsCheckpointResource; readonly busy: boolean; readonly onSubmit: (answers: readonly PlanQuestionAnswer[], acceptSuggested: boolean) => Promise<boolean> }): ReactElement {
+  const key = keptKey(runId, checkpoint.version);
+  const [kept] = useState(() => keptAnswers(key, checkpoint.questions));
+  const [drafts, setDrafts] = useState<Readonly<Record<string, Draft>>>(kept.drafts);
+  const [together, setTogether] = useState(kept.together);
+  const [shown, setShown] = useState(true);
+  const [sent, setSent] = useState(false);
+  const unsent = !sent && begun({ drafts, together });
+  useEffect(() => { forgetEarlierVersions(runId, checkpoint.version); }, [runId, checkpoint.version]);
+  useEffect(() => { keepAnswers(key, sent ? null : { drafts, together }); }, [key, drafts, together, sent]);
+  // Closing the tab is the one way kept answers are lost, so the browser asks first. A move inside the app keeps them
+  // and does not ask; a guard on it would also ask at every tab and selection of this run, which change the address.
+  useEffect(() => {
+    if (!unsent) return;
+    const guard = (event: BeforeUnloadEvent): void => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", guard);
+    return () => window.removeEventListener("beforeunload", guard);
+  }, [unsent]);
   const acceptable = checkpoint.questions.filter(({ acceptable: ok }) => ok === true);
   const oneByOne = together ? checkpoint.questions.filter(({ acceptable: ok }) => ok !== true) : checkpoint.questions;
   const draftOf = (id: string): Draft => drafts[id] ?? { choice: null, text: "" };
@@ -95,18 +165,31 @@ function PlanQuestionsForm({ checkpoint, busy, onSubmit }: { readonly checkpoint
   const complete = answers.every((answer) => answer !== null);
   const set = (id: string, next: Partial<Draft>) => { setDrafts((current) => ({ ...current, [id]: { ...(current[id] ?? { choice: null, text: "" }), ...next } })); };
   const count = checkpoint.questions.length;
+  // The questions accepted together count as answered: their suggestions are the answers.
+  const answered = answers.filter((answer) => answer !== null).length + (together ? acceptable.length : 0);
   const unchecked = uncheckedWords(checkpoint.check);
-  return <form aria-label="plan questions" className="decision__item" onSubmit={(event) => { event.preventDefault(); if (complete) onSubmit(answers.filter((answer): answer is PlanQuestionAnswer => answer !== null), together && acceptable.length > 0); }}>
-    <p className="panel-title">plan questions · {count} blocking</p>
-    <p className="prose">The plan leaves {count === 1 ? "a question" : `${count} questions`} open that {count === 1 ? "stops" : "stop"} it passing its gate. Answer each one; when you resume, the planner revises the plan with your answers. They are sent once, for this version of the plan.</p>
-    {unchecked === null ? null : <p className="note">{unchecked}</p>}
-    {acceptable.length === 0 ? null : <div className="plan-answers__together">
-      <label className="plan-answer"><input checked={together} type="checkbox" onChange={(event) => { setTogether(event.target.checked); }} />
-        <span>Accept all suggested: the {acceptable.length === 1 ? "question" : `${acceptable.length} questions`} both models answered alike</span></label>
-      <p className="note">Both proposed the same answer and neither rates a wrong one's impact high. {together ? "Taken as suggested:" : "They are:"} {acceptable.map(({ id, suggestion }) => `${id} (${suggestion?.answer ?? ""})`).join("; ")}.{acceptable.length === count ? "" : " Answer the others one by one."}</p>
-    </div>}
-    {oneByOne.map((entry) => <PlanQuestionField draft={draftOf(entry.id)} entry={entry} key={entry.id} onChange={(next) => { set(entry.id, next); }} />)}
-    <div className="actions"><button className="button button--primary" disabled={busy || !complete} type="submit">send answers</button></div>
+  const send = async (): Promise<void> => {
+    if (await onSubmit(answers.filter((answer): answer is PlanQuestionAnswer => answer !== null), together && acceptable.length > 0)) setSent(true);
+  };
+  return <form aria-label="plan questions" className="decision__item" onSubmit={(event) => { event.preventDefault(); if (complete) void send(); }}>
+    <div className="plan-answers__head">
+      <p className="panel-title">plan questions · {count} blocking</p>
+      <button aria-controls="plan-questions-body" aria-expanded={shown} className="button plan-answers__toggle" type="button" onClick={() => { setShown((value) => !value); }}>{shown ? "hide questions" : `show ${counted(count, "question")}`}</button>
+    </div>
+    <div className="plan-answers__body" hidden={!shown} id="plan-questions-body">
+      <p className="prose">The plan leaves {count === 1 ? "a question" : `${count} questions`} open that {count === 1 ? "stops" : "stop"} it passing its gate. Answer each one; when you resume, the planner revises the plan with your answers. They are sent once, for this version of the plan.</p>
+      {unchecked === null ? null : <p className="note">{unchecked}</p>}
+      {acceptable.length === 0 ? null : <div className="plan-answers__together">
+        <label className="plan-answer"><input checked={together} type="checkbox" onChange={(event) => { setTogether(event.target.checked); }} />
+          <span>Accept all suggested: the {acceptable.length === 1 ? "question" : `${acceptable.length} questions`} both models answered alike</span></label>
+        <p className="note">Both proposed the same answer and neither rates a wrong one's impact high. {together ? "Taken as suggested:" : "They are:"} {acceptable.map(({ id, suggestion }) => `${id} (${suggestion?.answer ?? ""})`).join("; ")}.{acceptable.length === count ? "" : " Answer the others one by one."}</p>
+      </div>}
+      {oneByOne.map((entry) => <PlanQuestionField draft={draftOf(entry.id)} entry={entry} key={entry.id} onChange={(next) => { set(entry.id, next); }} />)}
+    </div>
+    <div className="actions">
+      <button aria-describedby="plan-questions-count" className="button button--primary" disabled={busy || !complete} type="submit">send answers</button>
+      <span className="note" id="plan-questions-count">{answered.toLocaleString("en")} of {count.toLocaleString("en")} answered</span>
+    </div>
   </form>;
 }
 

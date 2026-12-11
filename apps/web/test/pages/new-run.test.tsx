@@ -280,7 +280,9 @@ describe("the new-run page", () => {
     expect(await screen.findByText(/^The project has more than 1,000 source files, more than one run reads\./u, {}, AFTER_CHECK)).toBeTruthy();
     expect(screen.getByText("REPOSITORY_FILE_LIMIT_EXCEEDED:1000").closest("details")).toBeTruthy();
     expect(screen.queryByText("Ready to start.")).toBeNull();
-    expect(screen.getByText("Not ready: the project could not be read (above).")).toBeTruthy();
+    // The words link up to the section that says why.
+    const unread = within(screen.getByRole("region", { name: "check result" })).getByRole("link", { name: "the project could not be read" });
+    expect([unread.closest("p")?.textContent, unread.getAttribute("href")]).toEqual(["Not ready: the project could not be read (above).", "#project"]);
     answer = json({ statusCode: 404, error: "Not Found", message: "REPOSITORY_NOT_FOUND:/work/absent" }, 404);
     project("/work/absent");
     expect(await screen.findByText("There is no folder at /work/absent.", {}, AFTER_CHECK)).toBeTruthy();
@@ -471,7 +473,8 @@ describe("the new-run page", () => {
     expect(document.querySelector(".computer-paths")?.textContent).toContain("Codex CLI · C:/bin/codex.cmd; also 0.158.0 at /Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex, not used");
     project("/work/fixture");
     const result = await screen.findByRole("region", { name: "check result" }, AFTER_CHECK);
-    expect(within(result).getByText("Not ready: Claude Code is not installed; see This computer above.")).toBeTruthy();
+    const up = within(result).getByRole("link", { name: "This computer" });
+    expect([up.closest("p")?.textContent, up.getAttribute("href")]).toEqual(["Not ready: Claude Code is not installed; see This computer above.", "#computer"]);
     // This computer's problem is not repeated; its code, and the check's note, are one click down.
     expect(result.textContent).not.toContain("Claude Code is not available.");
     expect(within(result).getByText("SUBSCRIPTION_CLI_NOT_INSTALLED:claude-code").closest("details")?.querySelector("summary")?.textContent).toBe("recorded codes, and 1 note from the check");
@@ -644,7 +647,8 @@ describe("the new-run page", () => {
     expect(within(table).getAllByText("asked without a model call")).toHaveLength(3);
     expect(within(table).getByRole("rowheader", { name: "API key ARBITRA_GEMINI_API_KEY" })).toBeTruthy();
     // Start is held until the lineup names a model the key can use.
-    expect(screen.getByText("Not ready: 1 problem on this computer.")).toBeTruthy();
+    const problem = within(screen.getByRole("region", { name: "check result" })).getByRole("link", { name: "1 problem on this computer" });
+    expect([problem.closest("p")?.textContent, problem.getAttribute("href")]).toEqual(["Not ready: 1 problem on this computer.", "#computer"]);
   });
 
   // Observed live (memoria, November 10–11, 2026): Opus through an API key spent its $200 credit before the plan, and

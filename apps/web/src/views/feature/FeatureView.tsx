@@ -33,6 +33,8 @@ export function FeatureView({ runId, run, artifacts, api = SHARED_REQUIREMENTS, 
   const [selected, setSelected] = useState<readonly string[]>([]);
   const [editing, setEditing] = useState(false);
   const [draftText, setDraftText] = useState("");
+  // Why the draft was not sent: the parser's own words, beside the draft they are about.
+  const [draftError, setDraftError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -47,7 +49,7 @@ export function FeatureView({ runId, run, artifacts, api = SHARED_REQUIREMENTS, 
   // effect runs after the contract is on screen, so a quick first selection was wiped
   // (seen as a flaky approval under load in CI).
   const [selectionFor, setSelectionFor] = useState<string | undefined>(undefined);
-  if (resource?.artifactId !== selectionFor) { setSelectionFor(resource?.artifactId); setSelected([]); setEditing(false); }
+  if (resource?.artifactId !== selectionFor) { setSelectionFor(resource?.artifactId); setSelected([]); setEditing(false); setDraftError(null); }
 
   if (runId === null || run === null) return <Frame><p className="state" data-state="unexamined">select a Feature run to inspect its requirements contract</p></Frame>;
   if (!feature) return <Frame><p className="state" data-state="unexamined">not a Feature run · workflow {run.workflow?.id ?? "unavailable"}</p></Frame>;
@@ -63,6 +65,7 @@ export function FeatureView({ runId, run, artifacts, api = SHARED_REQUIREMENTS, 
   };
   const handoff = artifacts.find(({ kind }) => kind === "implementation");
   const outcome = artifacts.find(({ kind }) => kind === "feature-outcome");
+  const pending = resource?.pendingAmbiguityIds ?? [];
 
   return <Frame>
     {resource === null ? <p className="state" data-state="unexamined">no requirements contract recorded for this run yet</p> : <Contract resource={resource} selected={selected} onToggle={(id) => setSelected((current) => current.includes(id) ? current.filter((value) => value !== id) : [...current, id])} />}
@@ -72,16 +75,23 @@ export function FeatureView({ runId, run, artifacts, api = SHARED_REQUIREMENTS, 
       {blocked ? null : <p className="state" data-state="unexamined">decisions are taken only while the run waits for them · state {run.state}</p>}
       <div className="operator-actions">
         <button className="button button--primary" type="button" disabled={!blocked || busy || selected.length === 0} onClick={() => { void act(`approved ${selected.join(", ")}`, () => api.approve(runId, resource.artifactId, selected)); }}>approve selected defaults</button>
-        <button className="button" type="button" aria-expanded={editing} disabled={!blocked || busy} onClick={() => { setEditing((value) => !value); setDraftText(JSON.stringify(draftOf(resource), null, 2)); }}>{editing ? "close draft revision" : "revise draft"}</button>
+        {/* With more than one default waiting, every one is a click away, and so is none. */}
+        {pending.length > 1 ? <>
+          <button className="button" type="button" disabled={!blocked || busy || pending.every((id) => selected.includes(id))} onClick={() => setSelected(pending)}>select all pending</button>
+          <button className="button" type="button" disabled={!blocked || busy || selected.length === 0} onClick={() => setSelected([])}>clear selection</button>
+        </> : null}
+        <button className="button" type="button" aria-expanded={editing} disabled={!blocked || busy} onClick={() => { setEditing((value) => !value); setDraftText(JSON.stringify(draftOf(resource), null, 2)); setDraftError(null); }}>{editing ? "close draft revision" : "revise draft"}</button>
       </div>
       <p className="operator-note">Approval and revision are recorded against contract {resource.artifactId}. Neither resumes the run; resume it from the decision banner at the top of the page. A revision clears earlier approvals.</p>
       {!editing ? null : <form className="operator-form" onSubmit={(event) => {
         event.preventDefault();
         let draft: unknown;
-        try { draft = JSON.parse(draftText); } catch { setActionError(new Error("DRAFT_NOT_JSON")); return; }
+        try { draft = JSON.parse(draftText); } catch (cause) { setActionError(null); setNotice(null); setDraftError(cause instanceof Error ? cause.message : String(cause)); return; }
+        setDraftError(null);
         void act("revision recorded · earlier approvals cleared", () => api.revise(runId, resource.artifactId, draft));
       }}>
-        <label>draft JSON · assumptions, ambiguities, acceptance, out of scope<textarea aria-label="draft JSON" rows={12} spellCheck={false} value={draftText} onChange={(event) => setDraftText(event.target.value)} /></label>
+        <label>draft JSON · assumptions, ambiguities, acceptance, out of scope<textarea aria-label="draft JSON" aria-describedby={draftError === null ? undefined : "feature-draft-error"} aria-invalid={draftError !== null} rows={12} spellCheck={false} value={draftText} onChange={(event) => setDraftText(event.target.value)} /></label>
+        {draftError === null ? null : <p className="state" data-state="refuted" id="feature-draft-error" role="alert">Not sent: the draft is not valid JSON ({draftError}).</p>}
         <button className="button" type="submit" disabled={busy}>submit revision</button>
       </form>}
       {resource.revisionProposal === undefined ? null : <Proposal resource={resource} disabled={!blocked || busy} onApply={() => { void act("proposal applied · approve the new defaults before resuming", () => api.applyRevision(runId, resource.revisionProposal?.artifactId ?? "")); }} />}
