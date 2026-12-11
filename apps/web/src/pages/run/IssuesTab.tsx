@@ -1,5 +1,5 @@
 import "./issues.css";
-import { useMemo, useState, type KeyboardEvent, type ReactElement } from "react";
+import { useEffect, useMemo, useState, type KeyboardEvent, type ReactElement } from "react";
 import type { ArtifactDescriptor } from "../../api/artifacts.js";
 import type { RunOverview } from "../../api/runs.js";
 import { Link } from "../../app/router.js";
@@ -27,9 +27,11 @@ const GROUP_NOTES: Readonly<Record<Verdict, string>> = Object.freeze({
  * within each group. Each row gives its place in the code, its severity, who found it and who checked it, by model and
  * effort, and says so where models disagreed; the evidence, the check's reason and the record are one click down.
  */
-export function IssuesTab({ runId, overview, artifacts, refreshKey, selectedId, onSelect }: {
+export function IssuesTab({ runId, overview, artifacts, refreshKey, selectedId, onSelect, onOrder }: {
   readonly runId: string; readonly overview: RunOverview | null; readonly artifacts: readonly ArtifactDescriptor[]; readonly refreshKey: unknown;
   readonly selectedId: string | null; readonly onSelect: (candidateId: string) => void;
+  /** Told the candidate IDs the open group lists, in its order, whenever they change: the details panel steps through them. */
+  readonly onOrder?: (candidateIds: readonly string[]) => void;
 }): ReactElement {
   const { issueSet, views, pending } = useIssues(runId, overview, artifacts, refreshKey);
   const groups = useMemo(() => VERDICTS.map((verdict) => ({ verdict, views: bySeverity(views.filter((view) => view.verdict === verdict)) })), [views]);
@@ -56,7 +58,7 @@ export function IssuesTab({ runId, overview, artifacts, refreshKey, selectedId, 
     <div aria-label="verdict" className="verdict-tabs" role="tablist">{groups.map(({ verdict, views: members }, index) => <button aria-controls={verdict === current ? panelId(verdict) : undefined} aria-selected={verdict === current} className="verdict-tab" data-verdict={verdict}
       id={tabId(verdict)} key={verdict} role="tab" tabIndex={verdict === current ? 0 : -1} type="button" onClick={() => setChosen(verdict)} onKeyDown={(event) => keys(event, index)}>
       {verdict.charAt(0).toUpperCase()}{verdict.slice(1)} · {members.length.toLocaleString("en")}</button>)}</div>
-    {group === undefined ? null : <IssueGroup key={group.verdict} runId={runId} verdict={group.verdict} views={group.views} query={query} onQuery={setQuery} selectedId={selectedId} onSelect={onSelect} models={stepModels(overview)} />}
+    {group === undefined ? null : <IssueGroup key={group.verdict} runId={runId} verdict={group.verdict} views={group.views} query={query} onQuery={setQuery} selectedId={selectedId} onSelect={onSelect} onOrder={onOrder} models={stepModels(overview)} />}
     <Unseen issueSet={issueSet.value} models={stepModels(overview)} />
   </section>;
 }
@@ -65,12 +67,15 @@ const slug = (verdict: Verdict): string => verdict.replace(/\s+/gu, "-");
 const tabId = (verdict: Verdict): string => `verdict-tab-${slug(verdict)}`;
 const panelId = (verdict: Verdict): string => `verdict-panel-${slug(verdict)}`;
 
-function IssueGroup({ runId, verdict, views, query, onQuery, selectedId, onSelect, models }: {
+function IssueGroup({ runId, verdict, views, query, onQuery, selectedId, onSelect, onOrder, models }: {
   readonly runId: string; readonly verdict: Verdict; readonly views: readonly IssueView[]; readonly query: string; readonly onQuery: (query: string) => void;
-  readonly selectedId: string | null; readonly onSelect: (candidateId: string) => void; readonly models: ReadonlyMap<string, string>;
+  readonly selectedId: string | null; readonly onSelect: (candidateId: string) => void; readonly onOrder: ((candidateIds: readonly string[]) => void) | undefined; readonly models: ReadonlyMap<string, string>;
 }): ReactElement {
   const [all, setAll] = useState(false);
   const found = query.trim() === "" ? views : views.filter((view) => matches(view, query));
+  // The issues this group lists, past its first page too, since a selected issue stays in view.
+  const order = found.map(({ issue }) => issue.candidateId).join("\u0000");
+  useEffect(() => { onOrder?.(order === "" ? [] : order.split("\u0000")); }, [order, onOrder]);
   // A selected issue stays in view even when it sorts past the first page.
   const selectedIndex = found.findIndex(({ issue }) => issue.candidateId === selectedId);
   const shown = all || query.trim() !== "" || selectedIndex >= ISSUE_PAGE ? found : found.slice(0, ISSUE_PAGE);

@@ -4,6 +4,7 @@ import { UnsavedChangesDialog } from "../controls/UnsavedChangesDialog.js";
 import { RunsPage } from "../pages/RunsPage.js";
 import { ApiProvider, type Apis } from "./apis.js";
 import { Link, NavigationProvider, useNavigation, type Route } from "./router.js";
+import { placeTitle, useDocumentTitle } from "./title.js";
 
 // Each page is its own chunk: the run page carries React Flow and elkjs, the workflow editor
 // carries them too, and the run list, which is the first screen, needs neither.
@@ -26,6 +27,8 @@ export function App({ apis }: { readonly apis?: Partial<Apis> }): ReactElement {
 
 function Frame(): ReactElement {
   const { route } = useNavigation();
+  // A run's page titles itself from the run's state (`title.ts`).
+  useDocumentTitle(placeTitle(route));
   return <div className="app">
     <header className="app-header">
       <Link className="wordmark" to={{ page: "runs" }}><img alt="" src={new URL("../assets/brand/mark-triangle-of-error.svg", import.meta.url).href} /><span>arbitra</span></Link>
