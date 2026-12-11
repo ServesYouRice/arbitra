@@ -35,7 +35,7 @@ import { testingExecutionSchema } from "@arbitra/schemas/testing.js";
 import { requirementsApprovalSchema } from "@arbitra/schemas/feature-execution.js";
 import { requirementsDraftSchema } from "@arbitra/schemas/requirements.js";
 import { RequirementsCheckpoint } from "./requirements-checkpoint.js";
-import { AUDIT_PROTOCOL_DEFAULTS, FEATURE_PROTOCOL_DEFAULTS, ModelProtocols } from "./model-protocols.js";
+import { auditProtocolDefaults, FEATURE_PROTOCOL_DEFAULTS, ModelProtocols } from "./model-protocols.js";
 import { readRequirementsProposal } from "./requirements-revision.js";
 import { GraphCheckpoints, validateGraphCheckpoints, type CheckpointView, type GatePolicyRegistry } from "@arbitra/core/runner/graph-checkpoints.js";
 import { checkpointPolicySchema, checkpointResponseSchema, PLAN_QUESTIONS_CHECKPOINT_ID, type CheckpointPolicy } from "@arbitra/schemas/checkpoint-policy.js";
@@ -371,9 +371,9 @@ export class Orchestrator {
       base: base.store, baseState: base.state, baseContext: base.context, repository: selectedRepository, config: modelConfiguration, criticEnabled: storedContext.criticEnabled, snapshot, identity, git: defaultGit,
       // Reuse is bound to the executed graph: a saved graph reuses only from a base that ran the same graph.
       graph: { reference: authored ?? null, version: WorkflowGraphStore.versionOf(graph) }, baseGraph: await this.#executedGraphIdentity(base.store, base.context),
-      targetPin: (id) => registryProtocolPin(modelConfiguration.protocols, id, AUDIT_PROTOCOL_DEFAULTS),
+      targetPin: (id) => registryProtocolPin(modelConfiguration.protocols, id, auditProtocolDefaults(modelConfiguration)),
       // A protocol the base never pinned produced no base output, so assuming the new pin cannot enable reuse.
-      basePin: async (id) => await storedProtocolPin(base.store, id) ?? registryProtocolPin(modelConfiguration.protocols, id, AUDIT_PROTOCOL_DEFAULTS),
+      basePin: async (id) => await storedProtocolPin(base.store, id) ?? registryProtocolPin(modelConfiguration.protocols, id, auditProtocolDefaults(modelConfiguration)),
     });
     if (runId === contract?.baseRunId) throw new Error("INCREMENTAL_MUST_CREATE_NEW_RUN");
     await store.saveContext(storedContext);
