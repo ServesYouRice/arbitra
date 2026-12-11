@@ -24,6 +24,11 @@
 .plan-answer > span { display: grid; gap: var(--s1); min-width: 0; overflow-wrap: anywhere; }
 .plan-answer > input { width: var(--s4); height: var(--s4); min-height: 0; margin: 0; padding: 0; flex: none; accent-color: var(--ink); }
 .plan-answers__together { display: grid; gap: var(--s1); }
+/* The questions fold away under their title, so the tab below reads without scrolling past them; the count stays. */
+.plan-answers__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s3); }
+.plan-answers__toggle { min-height: var(--s5); padding: 0 var(--s3); }
+.plan-answers__body { display: grid; gap: var(--s2); min-width: 0; }
+.plan-answers__body[hidden] { display: none; }
 
 .run-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-items: start; }
 .run-body[data-details="true"] { grid-template-columns: minmax(0, 1fr) minmax(360px, 440px); }

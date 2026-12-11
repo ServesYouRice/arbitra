@@ -7,7 +7,7 @@ import { getIn, setIn, type Draft } from "./draft.js";
 import { lineupRows, stepsOf, type StepSeat, type StepState } from "./lineup.js";
 import type { OfferedModels } from "./model-catalog.js";
 import { routeOf, withRoute, type Route } from "./routes.js";
-import { pauseWords, usage, usageWords, windowSources } from "./usage.js";
+import { pauseWords, usage, usageWords, windowSources, type UsageInput } from "./usage.js";
 import type { WindowsState } from "./windows.js";
 
 /** Each depth in a few words: what it is, and when to choose it. The models and efforts are read from the draft. */
@@ -22,6 +22,19 @@ const SPLIT_NAMES: Readonly<Record<string, string>> = Object.freeze({ "claude-co
   "anthropic-messages": "Anthropic's API", "openai-responses": "OpenAI's API", "gemini-native": "Gemini's API", "openai-chat": "the third finder" });
 /** The words before a model on a card's row ("medium Sonnet 5.5 · high"), set apart from the model. */
 const ROLE_PREFIX = /^(critical and high|medium|second opinion|its points checked by) (.+)$/u;
+
+/** What the estimates read from a lineup: its finders, whether it reviews, and what reaches each finder. */
+function usageInput(draft: Draft, lines: number | null): Omit<UsageInput, "depth"> {
+  return { finders: findersOf(draft), reviewRound: Number(draft["maxConsensusRounds"] ?? 0) > 0, critic: getIn(draft, ["workflow", "critic"]) === true, lines,
+    names: ["auditor-a", "auditor-b", "auditor-c"].map((alias, index) => SPLIT_NAMES[String(getIn(draft, ["models", alias, "transport"]) ?? "")] ?? ["Claude", "GPT", "the third finder"][index] ?? alias) };
+}
+
+/** The tokens the chosen depth's card says a run will use ("≈ 1.1M–1.3M tokens"), or null where no run has measured it. */
+export function chosenTokens(draft: Draft, lines: number | null): string | null {
+  if (!isDepthLineup(draft)) return null;
+  const estimate = usage({ ...usageInput(draft, lines), depth: String(draft["auditDepth"] ?? "deep") });
+  return estimate.tokens === null ? null : usageWords(estimate).tokens;
+}
 
 export interface ThoroughProps {
   readonly draft: Draft; readonly setDraft: (next: Draft) => void; readonly lines: number | null; readonly offered: OfferedModels;
@@ -38,8 +51,7 @@ export function HowThorough({ draft, setDraft, lines, offered, antigravity, wind
   const depths = isDepthLineup(draft);
   const route = routeOf(draft);
   const depth = String(draft["auditDepth"] ?? "deep");
-  const input = { finders: findersOf(draft), reviewRound: Number(draft["maxConsensusRounds"] ?? 0) > 0, critic: getIn(draft, ["workflow", "critic"]) === true, lines,
-    names: ["auditor-a", "auditor-b", "auditor-c"].map((alias, index) => SPLIT_NAMES[String(getIn(draft, ["models", alias, "transport"]) ?? "")] ?? ["Claude", "GPT", "the third finder"][index] ?? alias) };
+  const input = usageInput(draft, lines);
   const measured = usageWords(usage({ ...input, depth: "deep" }));
   // What the chosen depth would take of a vendor's window, with the meter as read now when it has been; a lineup the depths are not written for is not measured.
   const pauses = pauseWords(usage({ ...input, depth: depths ? depth : "unmeasured" }), typeof windows === "string" ? null : windows);
