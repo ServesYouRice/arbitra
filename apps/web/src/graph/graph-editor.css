@@ -13,6 +13,16 @@
 .editor-list li[data-selected="true"] { border-inline-start-color: var(--steel); }
 .editor-list__select { flex: 1; border-color: transparent; background: none; text-align: start; }
 .editor-list__select[aria-pressed="true"] { border-color: var(--line); color: var(--ink); }
+/* One column, the inspector and the server's validation after the lists; beside the canvas above 1180px, as a run's details panel. */
+.editor-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); align-items: start; }
+.editor-main, .editor-side { display: grid; align-content: start; gap: var(--s3); min-width: 0; }
+/* A version is 64 characters without a break; it wraps rather than widening the column past a phone. */
+.editor-main > *, .editor-side > * { min-width: 0; }
+.editor-inspector .panel-title, .editor-validation .state { overflow-wrap: anywhere; }
+@media (min-width: 1181px) {
+  .editor-body { grid-template-columns: minmax(0, 1fr) minmax(300px, 360px); }
+  .editor-side { position: sticky; top: var(--s3); max-height: calc(100vh - var(--s5)); overflow: auto; }
+}
 .editor-inspector, .editor-validation { border-block-start: var(--hairline) solid var(--line); padding-block-start: var(--s2); }
 .editor-fields { display: grid; gap: var(--s2); max-width: var(--measure); }
 .editor-diagnostics { display: grid; gap: var(--s1); margin: 0; padding: 0; list-style: none; font: 400 var(--t-micro)/var(--lh-tight) var(--font-data); overflow-wrap: anywhere; }
