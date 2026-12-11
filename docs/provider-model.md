@@ -450,7 +450,10 @@ split. The reserve is 72,000 tokens (`DISCOVERY_OUTPUT_RESERVE_TOKENS`), or the 
 when that is lower: a unit of Opus wrote 116 to 166 tokens more for each 1,000 bytes more of
 prompt, so its larger units should reach a p99 of about 56,000, and 72,000 is that with 29% to
 spare and more than any unit of the three runs wrote. Opus's prompts are now at most 184,000
-bytes; Sol's and Gemini's, whose ceilings are below the reserve, are what they were.
+bytes; Sol's and Gemini's, whose ceilings are below the reserve, are what they were. Packed
+again offline from the inputs the two 2.1.0 runs recorded, Opus's units go from 162 to 96 on
+a 977-file project and from 96 to 53 on a 562-file one, the counts Sol had on each; no run
+has yet been made at the new size.
 `workflow.modelExecution.discoveryOutputReserveTokens` sets another figure, for every finder or
 per model profile (`{ "auditor-b": 32000 }`: Sol wrote a third of what Opus did, and no run has
 measured it on larger units).
