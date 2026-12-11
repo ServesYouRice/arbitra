@@ -16,7 +16,7 @@ import { FeatureOutcome, HandoffDownload } from "../../views/feature/FeatureView
 import type { PersistedPlan } from "../../views/plan/traceability.js";
 import { RUN_ARTIFACT_KINDS, useRunArtifact } from "../../views/issue-board/run-artifacts.js";
 import { Handoff, Outcome, Planning, useTestingView } from "../../views/testing/TestingView.js";
-import { planReview, runTime, stageNotes, stageTimes, stepModels, type CriticResultRecord, type CritiqueRecord, type PreflightRecord } from "./facts.js";
+import { planReview, runTime, stageNotes, stageTimes, stageWaits, stepModels, type CriticResultRecord, type CritiqueRecord, type PreflightRecord } from "./facts.js";
 import { notificationsSupported, useNotifyChoice } from "./notify.js";
 import { configuredChecker, modelName, record } from "./models.js";
 import { PlanCard } from "./PlanCard.js";
@@ -66,7 +66,8 @@ function useStageData({ runId, mode, run, overview, progress, events, artifacts,
   const workflow = run?.workflow ?? null;
   if (workflow === null) return null;
   const notes = stageNotes({ workflow, progress: progress.value, preflight, critique });
-  return { workflow, preflight, critique, criticResult, stages: stageViews({ workflow, mode, progress: progress.value, events, now, models: stepModels(overview), notes }) };
+  const waits = stageWaits({ events, configuration: overview?.configuration ?? null, live: overview?.live === true });
+  return { workflow, preflight, critique, criticResult, stages: stageViews({ workflow, mode, progress: progress.value, events, now, models: stepModels(overview), notes, waits }) };
 }
 
 /** The status line, the stages and what discovery has found so far: the run page while a run works. */
@@ -122,9 +123,14 @@ function SleptNote({ events }: { readonly events: readonly RunEvent[] }): ReactE
   return words === null ? null : <p className="note" data-slept="true">{words}</p>;
 }
 
+/** How often a wait's "in 14 min" is read again: it is said in whole minutes. */
+const WAIT_TICK_MS = 15_000;
+
 /** What the run helper did: "Resumed by the helper at 26 Oct, 14:02, because …", and while the run is stopped, what it waits for. */
 function HelperNote({ events, stopped, mode }: { readonly events: readonly RunEvent[]; readonly stopped: boolean; readonly mode: Mode }): ReactElement | null {
-  const lines = helperWords(events, stopped, mode);
+  // How long until the helper resumes the run counts down while it waits.
+  const now = useNow(stopped && helperWaiting(events), WAIT_TICK_MS);
+  const lines = helperWords(events, stopped, mode, now);
   return lines.length === 0 ? null : <>{lines.map((line, index) => <p className="note" data-helper="true" key={index}>{line}</p>)}</>;
 }
 
@@ -156,8 +162,12 @@ export function RouteNotes({ events, overview }: { readonly events: readonly Run
     return [routeSwitchWords({ model: subject.model, effort: event.effort ?? null, from: from.route, to: to?.route ?? null, toModel: to?.model ?? null, at: event.at ?? null,
       reason: event.reason ?? "", spentUsd: typeof event.spentUsd === "number" ? event.spentUsd : null, capUsd: typeof cap === "number" ? cap : null, resetsAt: event.resetsAt ?? null })];
   });
-  // A model's calls waiting in place for its subscription's usage limit to reset, while the rest of the run goes on.
-  const waits = limitWaits(events).map((wait) => { const profile = profileOf(overview, wait.profile); return limitWaitWords(wait, profile.model, profile.route, overview?.live === true); });
+  // A model's calls waiting in place for its subscription's usage limit to reset, while the rest of the run goes on,
+  // with how long until the reset counting down.
+  const recorded = limitWaits(events);
+  const live = overview?.live === true;
+  const now = useNow(live && recorded.some(({ outcome }) => outcome === null), WAIT_TICK_MS);
+  const waits = recorded.map((wait) => { const profile = profileOf(overview, wait.profile); return limitWaitWords(wait, profile.model, profile.route, live, now); });
   lines.push(...waits);
   return lines.length === 0 ? null : <ul aria-label="model switches" className="plain-list note" data-switches="">{lines.map((line, index) => <li key={`${index}:${line}`}>{line}</li>)}</ul>;
 }
@@ -181,10 +191,18 @@ function Restarted({ restarted }: { readonly restarted: RunProgress["restarted"]
   </details>;
 }
 
-/** Discovery's findings as each part is read, most severe first: not merged and not checked, and said so. */
+/** How many of the issues found so far show at first, and how many more each step shows. */
+const FOUND_FIRST = 4;
+const FOUND_STEP = 20;
+
+/**
+ * Discovery's findings as each part is read, most severe first: not merged and not checked, and said so. A long list
+ * opens twenty at a time, or all at once, staying open as more are found, and closes again: a live run finds hundreds.
+ */
 function FoundSoFar({ found }: { readonly found: RunProgress["found"] }): ReactElement {
-  const [all, setAll] = useState(false);
-  const shown = all ? found.items : found.items.slice(0, 4);
+  const [count, setCount] = useState(FOUND_FIRST);
+  const shown = found.items.slice(0, count);
+  const left = found.items.length - shown.length;
   const counts = SEVERITIES.filter((severity) => found.bySeverity[severity] > 0).map((severity) => `${found.bySeverity[severity]} ${severityWord(severity)}`).join(" · ");
   return <section aria-labelledby="found-title" className="summary-section">
     <div className="summary-section__head">
@@ -196,7 +214,11 @@ function FoundSoFar({ found }: { readonly found: RunProgress["found"] }): ReactE
         <span className="found-item__title">{item.title}</span>
         <span className="found-item__place">{item.path === null ? "no place recorded" : `${item.path}${item.line === null ? "" : `:${item.line}`}`}</span>
       </li>)}</ul>
-      {found.items.length > shown.length ? <button className="link-button more-link" type="button" onClick={() => setAll(true)}>All {found.total.toLocaleString("en")}, not checked yet</button> : null}
+      {left === 0 && shown.length <= FOUND_FIRST ? null : <div className="actions">
+        {left > FOUND_STEP ? <button className="link-button more-link" type="button" onClick={() => setCount(count + FOUND_STEP)}>Show {FOUND_STEP} more</button> : null}
+        {left > 0 ? <button className="link-button more-link" type="button" onClick={() => setCount(Number.POSITIVE_INFINITY)}>All {found.total.toLocaleString("en")}, not checked yet</button> : null}
+        {shown.length > FOUND_FIRST ? <button className="link-button more-link" type="button" onClick={() => setCount(FOUND_FIRST)}>Show fewer</button> : null}
+      </div>}
     </>}
   </section>;
 }
