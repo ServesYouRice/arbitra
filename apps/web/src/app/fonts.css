@@ -1,0 +1,10 @@
+/* IBM Plex, bundled with the app (SIL Open Font License, from the @fontsource packages), so a computer without it
+   installed shows the design language's faces, with no request leaving it: Mono 400, 500 and 600 for headings, labels
+   and data, Sans 400 and 600 for prose and its bold. Only the Latin subset, and only woff2, which every browser arbitra
+   is tested on reads and the server sends as font/woff2: the packages' own stylesheets would also copy the Cyrillic,
+   Greek, Vietnamese and Latin Extended files, and a woff copy of each, into the build, the release zip and the exe. */
+@font-face { font-family: "IBM Plex Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url("@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "IBM Plex Mono"; font-style: normal; font-weight: 500; font-display: swap; src: url("@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-500-normal.woff2") format("woff2"); }
+@font-face { font-family: "IBM Plex Mono"; font-style: normal; font-weight: 600; font-display: swap; src: url("@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-600-normal.woff2") format("woff2"); }
+@font-face { font-family: "IBM Plex Sans"; font-style: normal; font-weight: 400; font-display: swap; src: url("@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "IBM Plex Sans"; font-style: normal; font-weight: 600; font-display: swap; src: url("@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-600-normal.woff2") format("woff2"); }
