@@ -1,6 +1,6 @@
 # UI & UX Improvements Plan
 
-Proposed work plan for `apps/web`, with optional additive fields in `packages/schemas` and `packages/runtime` (Phases 3.1 and 5.1; one of them writes a new artifact during discovery, see Open decision 3). Nothing here changes the audited repository, weakens existing gates, or departs from the design language in [`DESIGN-LANGUAGE.md`](DESIGN-LANGUAGE.md).
+Proposed work plan for `apps/web`, with additive fields in `packages/schemas` and `packages/runtime` that read only records a run already writes (Phases 3.1 and 5.1). Nothing here changes the audited repository, weakens existing gates, or departs from the design language in [`DESIGN-LANGUAGE.md`](DESIGN-LANGUAGE.md).
 
 This plan focuses on concrete gaps in the current UI and complements — rather than duplicates — items already tracked in [`WORK-REMAINING.md`](../WORK-REMAINING.md) (*Just go*, *Short summary*, *Feature interview*, *Ask your run*).
 
@@ -15,12 +15,12 @@ Every change in this plan must continue passing `pnpm run ci`, `pnpm build`, and
 - **Evidentiary honesty (`R1`):** Never fabricate counts, ETAs, or totals. Unknown or historical values stay `null` / labelled unavailable.
 - **Privacy gate:** Keep docs, copy, commit messages, and tests free of private project names (`pnpm run privacy:check`).
 
-## Open Decisions to Confirm Before Implementing
+## Decisions (owner, December 11, 2026)
 
-1. **Two-step Cancel confirmation:** Changing `Cancel` in [`RunHeader.tsx`](../apps/web/src/pages/run/RunHeader.tsx) to an inline `Cancel` → `Confirm cancel` / `Keep running` step changes existing single-click behaviour asserted in [`apps/web/e2e/lifecycle.spec.ts`](../apps/web/e2e/lifecycle.spec.ts) and [`apps/web/test/pages/run-page.test.tsx`](../apps/web/test/pages/run-page.test.tsx). Those tests will be updated to match the deliberate two-step flow.
-2. **Offline IBM Plex font bundling:** Adding `@fontsource/ibm-plex-mono` (weights 400, 500, 600) and `@fontsource/ibm-plex-sans` (weights 400, 600) adds two npm packages and their `.woff2` files (which [`apps/server/src/web-app.ts`](../apps/server/src/web-app.ts) already serves as `font/woff2`) while keeping `pnpm audit --prod` clean. Import only the Latin subset: the packages' default imports pull in every subset (Cyrillic, Greek, Vietnamese, Latin Extended), which the build would copy into the release zip and exe. Confirm whether to bundle them or leave `apps/web/package.json` unchanged.
-3. **Additive runtime fields:** Phases 3 and 5 add optional/nullable fields to `RunProgress` (live discovery/verification totals) and `RunListItem` (cached elapsed duration & confirmed count for completed runs). The `RunListItem` fields and the verification count are read from records the run already writes. The discovery total is not: it needs a new `discovery-plan-<auditorId>` artifact published from inside `discoverPrimary`, a change to the durable pipeline that must say what a resumed or incremental run does with an existing one. Confirm whether to include these alongside the pure `apps/web` changes or keep the implementation strictly frontend-only.
-4. **Plan re-export:** [`PlanCard.tsx`](../apps/web/src/pages/run/PlanCard.tsx) removes the save button once saved on purpose ("so a second click cannot write a second folder"). Phase 3.5 brings back a second way to write a folder. Confirm the need before building it.
+1. **Two-step Cancel confirmation: yes.** Cancel stops the calls in flight, and the run helper never resumes a cancelled run, so a stray click on a long run loses those calls and leaves the run stopped until someone notices. Changing `Cancel` in [`RunHeader.tsx`](../apps/web/src/pages/run/RunHeader.tsx) to an inline `Cancel` → `Confirm cancel` / `Keep running` step changes existing single-click behaviour asserted in [`apps/web/e2e/lifecycle.spec.ts`](../apps/web/e2e/lifecycle.spec.ts) and [`apps/web/test/pages/run-page.test.tsx`](../apps/web/test/pages/run-page.test.tsx). Those tests will be updated to match the deliberate two-step flow.
+2. **Offline IBM Plex font bundling: yes.** Adding `@fontsource/ibm-plex-mono` (weights 400, 500, 600) and `@fontsource/ibm-plex-sans` (weights 400, 600) adds two npm packages and their `.woff2` files (which [`apps/server/src/web-app.ts`](../apps/server/src/web-app.ts) already serves as `font/woff2`) while keeping `pnpm audit --prod` clean. Import only the Latin subset: the packages' default imports pull in every subset (Cyrillic, Greek, Vietnamese, Latin Extended), which the build would copy into the release zip and exe.
+3. **Additive runtime fields: only those read from existing records.** In: `RunListItem`'s elapsed duration and confirmed count for completed runs (Phase 5.1), and `RunProgress`'s verification count (Phase 3.1). Out: a live discovery total. It would need a new `discovery-plan-<auditorId>` artifact published from inside `discoverPrimary`, a change to the durable pipeline that must also say what a resumed or incremental run does with an existing one. And a unit that splits mid-run (`outputLimitSplits`, `declinedSplits`) makes a total published at the start wrong until it is published again (R1). The stage graph keeps `14 parts read` while discovery runs and the finder's coverage once it finishes.
+4. **Plan re-export: not planned.** [`PlanCard.tsx`](../apps/web/src/pages/run/PlanCard.tsx) removes the save button once saved on purpose ("so a second click cannot write a second folder"). Deleting the saved folder under `.arbitra/plans/` and reloading already brings the button back, since the card lists the saved folders from the project. A second folder beside the first would give the coding agent two copies of the plan. Revisit if a tester asks for it.
 
 ## Overview of Phases
 
@@ -129,19 +129,19 @@ Real runs now regularly produce 256–634 confirmed issues and 227–483 plan ta
 
 ## Phase 3 — Live-Run Monitoring, Progress Fractions & Header Safety
 
-**Proposed commit:** `Show live progress as parts of a whole, waits on their stage, page titles, a cancel confirmation and a plan re-export`
+**Proposed commit:** `Show the check's progress as a count of its total, waits on their stage, page titles and a cancel confirmation`
 
-### 3.1 Additive live progress totals in `RunProgress`
-- **Files:** [`packages/schemas/src/run-progress.ts`](../packages/schemas/src/run-progress.ts), [`packages/runtime/src/run-progress.ts`](../packages/runtime/src/run-progress.ts), [`packages/runtime/src/model-discovery.ts`](../packages/runtime/src/model-discovery.ts)
+### 3.1 Additive live verification count in `RunProgress`
+- **Files:** [`packages/schemas/src/run-progress.ts`](../packages/schemas/src/run-progress.ts), [`packages/runtime/src/run-progress.ts`](../packages/runtime/src/run-progress.ts)
 - **Changes:**
-  - Add optional `partsTotal?: number | null` to `AuditorProgress`: publish a lightweight `discovery-plan-<auditorId>` (`{ units: pending.length }`) right before `sideBySide` in `discoverPrimary` (and `1` for whole-snapshot discovery). Keep `partsTotal: null` for older runs that lack the artifact (R1).
+  - No live discovery total (Decision 3).
   - Add optional `verification?: { readonly checked: number; readonly total: number } | null` to `RunProgress`: compute `total` from already-published `consensus-state` minus `verification-below-plan-scope` (no new verification artifact needed) and `checked` from distinct completed candidate IDs in `verification` traces (or `verification-operations` once written). Return `null` when unavailable.
   - Cache digests in existing `Orchestrator.#digests` so polling stays cheap.
 
 ### 3.2 Richer `StageGraph` notes, active waits & `FoundSoFar` controls
 - **Files:** [`facts.ts`](../apps/web/src/pages/run/facts.ts), [`StageGraph.tsx`](../apps/web/src/pages/run/StageGraph.tsx), [`SummaryTab.tsx`](../apps/web/src/pages/run/SummaryTab.tsx), [`words.ts`](../apps/web/src/app/words.ts)
 - **Changes:**
-  - In `stageNotes`: show `14 of 49 parts read` during active discovery when `partsTotal` is known and `partsRead <= partsTotal` (falling back honestly when units split mid-run), and `142 of 691 checked` on the `Check each issue` box while verifying.
+  - In `stageNotes`: show `142 of 691 checked` on the `Check each issue` box while verifying. Discovery keeps its `14 parts read` note.
   - Surface active in-place usage-limit waits (`waiting until 12:28`) directly on the affected finder's stage box in addition to `RouteNotes`.
   - Include relative reset time (`in 14 min · 21 Nov, 12:28`) in `limitWaitWords` / `helperWords` while a wait is active.
   - Step `FoundSoFar` expansion (`Show 20 more` / `Show all` / `Show fewer`) so large live runs stay readable.
@@ -154,14 +154,11 @@ Real runs now regularly produce 256–634 confirmed issues and 227–483 plan ta
 - **Files:** [`RunHeader.tsx`](../apps/web/src/pages/run/RunHeader.tsx)
 - **Changes:** Clicking `Cancel` switches inline to `Confirm cancel` and `Keep running` (resetting automatically if the run leaves an active state), protecting multi-hour runs from accidental single-click cancellation.
 
-### 3.5 Deliberate plan re-export in `PlanCard`
-- **Files:** [`PlanCard.tsx`](../apps/web/src/pages/run/PlanCard.tsx)
-- **Waits on:** Open decision 4.
-- **Changes:** Once saved, keep the primary button removed to prevent accidental double-exports, and add a secondary hairline `Save a fresh copy` action gated behind a quick inline confirm (`Write a new folder` / `Cancel`). Reuses existing `POST /handoff/runs/:runId` (`exportPlan`) with no backend changes.
+A plan re-export from `PlanCard` was proposed here and is not planned (Decision 4).
 
 ### Phase 3 Tests
-- Runtime unit tests for `summariseProgress` (`partsTotal`, `verification` counts, and `null` fallback on legacy runs).
-- Web unit tests for `title.ts`, `RunHeader` two-step cancel, `PlanCard` re-export, and `StageGraph` live notes/waits.
+- Runtime unit tests for `summariseProgress` (`verification` counts and the `null` fallback on legacy runs).
+- Web unit tests for `title.ts`, `RunHeader` two-step cancel, and `StageGraph` live notes/waits.
 - Update [`apps/web/e2e/lifecycle.spec.ts`](../apps/web/e2e/lifecycle.spec.ts) for the two-step Cancel confirmation.
 
 ---
