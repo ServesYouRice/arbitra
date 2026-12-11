@@ -282,7 +282,11 @@ the other stages run inside those nodes' executors.
 preset decides how many auditors run, and the planner writes each task's routing.
 
 **Depth.** `auditDepth` (`deep`, `balanced`, `cheap`) names a preset of models and
-efforts: depths differ in nothing else, and every step runs at every depth. New run writes a
+efforts: depths differ in nothing else, and every step runs at every depth. New run's Just go
+chooses one in code (`apps/web/src/pages/new-run/just-go.ts`): deep when deep's measured tokens
+fit every usage window whose size was measured, less what Codex's meter says is used now;
+balanced when they would fit an empty window but not what is left; cheap when they would fill a
+whole window. Balanced and cheap are not measured, so it never says they fit. New run writes a
 depth's models, roles and per-step efforts (`workflow.modelExecution.stageEffort`, in each
 vendor's own effort word); the table is in [setup](setup.md#depths-finders-and-the-plan-critic).
 Each model call asks for its step's effort, for its profile

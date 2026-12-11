@@ -24,7 +24,7 @@ const SPLIT_NAMES: Readonly<Record<string, string>> = Object.freeze({ "claude-co
 const ROLE_PREFIX = /^(critical and high|medium|second opinion|its points checked by) (.+)$/u;
 
 /** What the estimates read from a lineup: its finders, whether it reviews, and what reaches each finder. */
-function usageInput(draft: Draft, lines: number | null): Omit<UsageInput, "depth"> {
+export function usageInput(draft: Draft, lines: number | null): Omit<UsageInput, "depth"> {
   return { finders: findersOf(draft), reviewRound: Number(draft["maxConsensusRounds"] ?? 0) > 0, critic: getIn(draft, ["workflow", "critic"]) === true, lines,
     names: ["auditor-a", "auditor-b", "auditor-c"].map((alias, index) => SPLIT_NAMES[String(getIn(draft, ["models", alias, "transport"]) ?? "")] ?? ["Claude", "GPT", "the third finder"][index] ?? alias) };
 }

@@ -10,7 +10,7 @@ test.describe("New run's section strip", () => {
   test("jumps to a section, rings a depth card chosen from the keyboard, and covers nothing at any width", async ({ page, request }) => {
     const { repository } = await (await request.post("/__fixture/repositories/audit")).json() as { repository: string };
     await guard(page);
-    await page.goto("/?page=new-run");
+    await page.goto("/?page=new-run&from=template:subscription-audit");
     const strip = page.getByRole("navigation", { name: "sections" });
     await expect(strip.getByRole("link")).toHaveText(["1 Project", "2 How thorough", "3 Steps", "4 What to read", "5 Plan", "This computer", "Start"]);
     await page.getByLabel("project folder").fill(repository);

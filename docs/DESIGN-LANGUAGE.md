@@ -108,7 +108,7 @@ one job, and each addressable; Settings joined them in November 2026:
 |---|---|---|
 | Runs | `/` | Every recorded run: its state, what ran it, its gate, the repository it read |
 | Run | `?run=<id>&view=<tab>&item=<kind>:<id>` | One run: header, the decisions it waits on, the tabs its mode has, one details panel |
-| New run | `?page=new-run&from=<lineup>` | One lineup on one page: the project, how thorough (a card per depth, with each step's model and effort and what a run will use, from measured runs), the steps, each with its model and effort changed in place, what to read and what goes into the plan; checked by the orchestrator's preflight as it is filled in, saved when started |
+| New run | `?page=new-run&from=<lineup>` | Opens on Just go (`?page=new-run`): the project, what arbitra chose in code and why, and Start; changing a choice opens the full form filled in. The full form (`from=<lineup>`) is one lineup on one page: the project, how thorough (a card per depth, with each step's model and effort and what a run will use, from measured runs), the steps, each with its model and effort changed in place, what to read and what goes into the plan; checked by the orchestrator's preflight as it is filled in, saved when started |
 | Workflows | `?page=workflows` | The workflow graph editor |
 | Settings | `?page=settings` | This computer's settings, each saved as it is changed: whether the run helper resumes stopped runs, and its model; and the theme, light, dark or the system's, which the browser keeps |
 

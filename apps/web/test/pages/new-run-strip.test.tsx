@@ -28,6 +28,8 @@ const ready = (files: readonly { readonly path: string; readonly lines: number; 
 /** Ten folders of one file each: a table long enough for the filter. */
 const PACKAGES = Array.from({ length: 10 }, (_, index) => ({ path: `pkg${index}/src/index.ts`, lines: 200 - index, test: false, leftOut: false }));
 const AFTER_CHECK = { timeout: 3_000 };
+/** The full form: New run itself opens on Just go, which leads here when a choice is changed. */
+const FORM = "?page=new-run&from=template:subscription-audit";
 type Body = { config: Record<string, unknown>; repository?: string };
 
 const project = (path: string) => fireEvent.change(screen.getByRole("combobox", { name: "project folder" }), { target: { value: path } });
@@ -40,7 +42,7 @@ describe("New run's section strip", () => {
   it("names the sections a model-backed Audit shows, each a jump to its own, and what the project reads once it is read", async () => {
     stubBrowser();
     stubControlPlane({ ...BASE_ROUTES, "POST /preflight": ready(FILES) });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("radio", { name: "Deep" });
     expect(stripLinks()).toEqual([["1 Project", "#project"], ["2 How thorough", "#thorough"], ["3 Steps", "#steps"], ["4 What to read", "#read"], ["5 Plan", "#plan-scope"], ["This computer", "#computer"], ["Start", "#start"]]);
@@ -84,7 +86,7 @@ describe("New run's section strip", () => {
   it("jumps to a section and gives it the focus, without a step in the history that would ask to discard an edited lineup", async () => {
     stubBrowser();
     stubControlPlane(BASE_ROUTES);
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     // An edit makes the page guarded.
     fireEvent.click(await screen.findByRole("radio", { name: "Balanced" }));
@@ -106,7 +108,7 @@ describe("Readiness, linked up to the section that says why", () => {
   it("links everything left out to What to read, and the values to fill in to where they are listed", async () => {
     stubBrowser();
     stubControlPlane({ ...BASE_ROUTES, "POST /preflight": ready(FILES) });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("radio", { name: "Deep" });
     project("/work/fixture");
@@ -134,7 +136,7 @@ describe("the folder table's filter, and read all or leave out all", () => {
   it("reads or leaves out every folder at once, and offers no filter for a short table", async () => {
     stubBrowser();
     stubControlPlane({ ...BASE_ROUTES, "POST /preflight": ready(FILES) });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("radio", { name: "Deep" });
     project("/work/fixture");
@@ -155,7 +157,7 @@ describe("the folder table's filter, and read all or leave out all", () => {
   it("finds folders in a long table, and acts on the rows it shows, saying so", async () => {
     stubBrowser();
     const calls = stubControlPlane({ ...BASE_ROUTES, "POST /preflight": ready(PACKAGES) });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("radio", { name: "Deep" });
     project("/work/fixture");
@@ -185,7 +187,7 @@ describe("the folder table's filter, and read all or leave out all", () => {
     const folders = [...["app", "lib", "docs", "tools", "web", "api", "vendor-a", "vendor-b", "scripts"].map((path, index) => ({ path, files: 300 - index })), { path: "", files: 4 }];
     const over = { ...ready(FILES), ready: false, estimate: null, estimateError: "REPOSITORY_FILE_LIMIT_EXCEEDED:1000", folders: { complete: true, folders } };
     stubControlPlane({ ...BASE_ROUTES, "POST /preflight": ({ body }: { body: Body }) => { bodies.push(body); return over; } });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("radio", { name: "Deep" });
     project("/work/fixture");
