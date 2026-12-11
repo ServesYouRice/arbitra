@@ -255,6 +255,8 @@ async function auditStageIdentities(inputs: StageInputs): Promise<readonly { sta
       protocols: digest({ pins, overrides: definition.protocols.map((id) => config.promptOverrides[id] ?? null) }),
       policy: digest({ consensusPolicy: config.consensusPolicy, maxConsensusRounds: config.maxConsensusRounds, verification: config.verification, auditDepth: config.auditDepth, security: config.security, contextPolicies: config.contextPolicies, criticEnabled: inputs.criticEnabled,
         maximumClusteringPairs: execution.maximumClusteringPairs ?? null, maximumContextTokens: execution.maximumContextTokens ?? null, maximumDiscoveryTokens: execution.maximumDiscoveryTokens ?? null, preset: config.workflow["preset"] ?? null,
+        // Only when the run sets it, so the identity of a run that does not is what earlier builds computed.
+        ...(execution.discoveryOutputReserveTokens === undefined ? {} : { discoveryOutputReserveTokens: execution.discoveryOutputReserveTokens }),
         // What the stages after discovery are sent and how often they check: a base audited under other settings,
         // or by a build whose stages checked differently (stageLogic), is not reused.
         estimatedBytesPerToken: execution.estimatedBytesPerToken ?? 1, stageEffort: execution.stageEffort ?? null, review: execution.review ?? null, stageLogic: STAGE_LOGIC }),

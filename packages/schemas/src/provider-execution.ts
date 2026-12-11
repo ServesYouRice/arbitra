@@ -86,6 +86,12 @@ export const providerExecutionSchema = z.object({
   maximumClusteringPairs: z.number().int().min(0).max(1000).optional(),
   maximumOutputTokens: z.number().int().positive(),
   maximumDiscoveryTokens: z.number().int().positive().optional(),
+  /** Output tokens the size of a discovery unit leaves room for (from production-audit 2.2.0): one figure for every
+   * finder, or one per model profile (`{ "auditor-a": 72000, "auditor-b": 32000 }`). Left out (or for a profile its map
+   * leaves out) it is what the measured runs wrote, with headroom (DISCOVERY_OUTPUT_RESERVE_TOKENS in
+   * packages/runtime/src/context-budget.ts); never more than the model's own output ceiling. It sizes units only: a
+   * call may still write up to `maximumOutputTokens`. */
+  discoveryOutputReserveTokens: z.union([z.number().int().positive(), z.record(identifier, z.number().int().positive())]).optional(),
   /** Independent calls one auditor has in flight at a time within a stage (default 1). Each call in flight holds its own budget reservation, and the provider's maxConcurrent still applies. */
   maximumParallelCalls: z.number().int().min(1).max(8).optional(),
   maximumContextTokens: z.number().int().positive().optional(),

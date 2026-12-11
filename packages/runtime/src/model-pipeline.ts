@@ -15,7 +15,7 @@ import { promptByteLimit } from "@arbitra/providers/transports/cli/dialects.js";
 import { FINDER_LEFT_OUT, ModelActivities, type ModelActivityOptions } from "./model-activities.js";
 import { AUDIT_PROTOCOL_DEFAULTS, ModelProtocols } from "./model-protocols.js";
 import { isModelOutputRejection, ModelHarness } from "./model-harness.js";
-import { discoverWithModel, groundFindings } from "./model-discovery.js";
+import { discoverWithModel, discoveryUnitSizing, groundFindings } from "./model-discovery.js";
 import { repositoryIndex } from "./repository-index.js";
 import { pathsOfSeeds, reportedPlaces, VARIANT_SEARCH_ACTOR, VARIANT_SEARCH_INSTRUCTION, VARIANT_SEARCH_READ_BYTES, variantBatches, variantBatchId, variantCandidateId, variantSeeds, withoutDuplicates, type VariantFinding, type VariantSeed } from "./variant-search.js";
 import { AUDIT_PLAN_CONSTRAINT, INSTRUCTION_SHAPED_TEXT_RULE, PLAN_TEXT_RULE } from "./prompt-conventions.js";
@@ -259,9 +259,10 @@ export class ModelAuditPipeline {
         throw new ProviderInvocationFailure(`${FINDER_LEFT_OUT}: ${auditorId} was left out of the run: ${words}`, 0, "LEFT_OUT", FINDER_LEFT_OUT);
       }
     };
-    const activities = { invoke, estimateInitialTokens: (request: ModelActivityRequest<unknown>) => this.#activities.estimateInitialTokens(request, 1),
+    const sizing = discoveryUnitSizing(this.#activities, this.config, auditorId, protocol);
+    const activities = { invoke, estimateInitialTokens: sizing.estimateInitialTokens,
       readsBeyondSource: (activityId: string) => this.#activities.readsBeyondSource(activityId), toolUse: (activityId: string) => this.#activities.toolUse(activityId) };
-    return discoverWithModel({ auditorId, modelProfileId: auditorId, snapshot: this.context.snapshot, activities, store: this.context.store, signal, effort: stageEffort(this.config, "discovery", auditorId), protocol, depth: this.config.auditDepth, maximumInputTokens: Math.floor(contextLimit * 0.8), concurrency: execution.maximumParallelCalls ?? 1, ...(this.#units === undefined ? {} : { units: this.#units }), ...(this.config.scope.alsoRead === undefined ? {} : { alsoRead: this.config.scope.alsoRead }) });
+    return discoverWithModel({ auditorId, modelProfileId: auditorId, snapshot: this.context.snapshot, activities, store: this.context.store, signal, effort: stageEffort(this.config, "discovery", auditorId), protocol, depth: this.config.auditDepth, maximumInputTokens: Math.floor(contextLimit * 0.8), ...(sizing.outputReserveTokens === undefined ? {} : { outputReserveTokens: sizing.outputReserveTokens }), concurrency: execution.maximumParallelCalls ?? 1, ...(this.#units === undefined ? {} : { units: this.#units }), ...(this.config.scope.alsoRead === undefined ? {} : { alsoRead: this.config.scope.alsoRead }) });
   }
 
   async converge(findings: Readonly<Record<string, readonly AuditFinding[]>>, signal: AbortSignal): Promise<ConvergenceResult> {

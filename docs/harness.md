@@ -113,7 +113,10 @@ the model's full output reserve. Output capacity is
 `min(maximumOutputTokens, profile.limits.maxOutputTokens)`, per model: every call to a model
 asks for that model's capacity (`outputCeiling`), so `maximumOutputTokens` can be set to the
 largest model's limit and a smaller model is held to its own. Both are computed by
-`stageBudget` in `packages/runtime/src/context-budget.ts`.
+`stageBudget` in `packages/runtime/src/context-budget.ts`. A discovery unit is the exception: from
+production-audit 2.2.0 its size reserves what discovery writes (72,000 tokens, or
+`discoveryOutputReserveTokens`), while its call still asks for the whole ceiling
+([provider model](provider-model.md#budget-scheduling-and-continuation)).
 
 Source files are always optional context: `allocateModelContext` keeps every decision and
 evidence record whole and excerpts or omits repository files (recording `contextCoverage`),
@@ -220,6 +223,14 @@ truncated. When they do not fit, the stage is recomposed:
   text from the repository, which has no authority in a system prompt. Through Anthropic's API, from
   November 21, 2026, the user's message is sent as two blocks, the first through the index and
   marked for the cache (`sharedInput`, `sharedStartOf`); the text is unchanged, so no version moves.
+- **Units sized by what discovery writes** (production-audit 2.2.0, December 11, 2026). A unit's size
+  reserved its model's whole output ceiling, so Opus 5.5 (128,000) had smaller units than GPT Sol
+  (64,000): 162 against 96 on a property-management app. It now reserves 72,000 tokens, from what
+  the recorded calls of three runs wrote, or the model's ceiling when that is lower, and the run's
+  `discoveryOutputReserveTokens` when set. The prompt's text is 2.1.0's; a run pinned to 2.1.0 or
+  2.0.0 keeps the earlier size and so the units it recorded (`discovery-unit-sizing.test.ts`). The
+  measurements and what happens to a call that writes more are in the
+  [provider model](provider-model.md#budget-scheduling-and-continuation).
 - A run pinned to production-audit 2.0.0 sends what it always sent, tools, prompt and tool turns, so it
   resumes and replays as it was; `discovery-reading.test.ts` holds it to the hash of its requests.
 - **The variant search reads the same way.** Its tools read the files its issues cite freely and

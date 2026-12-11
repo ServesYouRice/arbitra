@@ -267,8 +267,8 @@ dispatch. Endpoint identity separates continuation state even when two services 
 the same model name. Request model identity must also match the trace context.
 
 The run schema validates optional `workflow.modelExecution` settings: `endpoints`,
-`modelEndpoints`, `maximumOutputTokens`, optional `maximumDiscoveryTokens` and
-`maximumContextTokens`, `timeoutMs`, `maximumRetries`, `maximumTokens`,
+`modelEndpoints`, `maximumOutputTokens`, optional `maximumDiscoveryTokens`,
+`discoveryOutputReserveTokens` and `maximumContextTokens`, `timeoutMs`, `maximumRetries`, `maximumTokens`,
 per-provider `rateLimits`, optional `batch` lanes (see [Batch lane](#batch-lane)), and `roles` (`planner`, `verifier`, optional `critic`, `critiqueChecker` and `secondOpinion`, the model asked again when `verification.secondOpinion: "severe_rejections"` and the verifier rejects a critical or high issue a reviewer backed; by default the critic, or another auditor than the verifier; and optional `answerChecker`, the model of another vendor than the planner's that answers the plan's blocking questions on its own, by default the critic, else the second opinion, else a finder, whichever is first of another vendor; see [plan questions](workflows.md)). Endpoint credentials are named by `apiKeyEnvVar`; values
 are resolved only at dispatch; `run` first checks that each referenced variable is set
 (`PROVIDER_CREDENTIAL_MISSING:<endpoint>`) without reading the value into any output.
@@ -427,7 +427,46 @@ responses; these tests do not establish real-model correctness or the multi-mode
 Discovery packs source by approximate import topology. Its initial compiled request,
 including schemas, tools, framing and output reserve, must fit 80% of the smaller of
 the configured discovery limit (default 128,000 conservative estimated tokens) and the
-profile's known context limit. The remaining space accommodates tool turns. Oversized
+profile's known context limit. The remaining space accommodates tool turns.
+
+The output reserve of a discovery unit is what discovery writes, not the model's whole output
+ceiling (production-audit 2.2.0, December 11, 2026). Reserving the ceiling gave the model that
+may write most the smallest units: Opus 5.5 (ceiling 128,000) had prompts of at most 128,000
+bytes and GPT Sol (64,000) of 185,600, 162 units against 96 on a property-management app. The
+recorded calls of three real-project runs (2,829 discovery calls, thinking included in every
+count) show what is written:
+
+| Model, effort, protocol | Calls | Output of one call: median, p95, p99, most | Units | Output of a unit's turns together: median, p95, p99, most |
+|---|---|---|---|---|
+| Opus 5.5, xhigh, 2.1.0 | 1,869 | 2,399 / 13,777 / 19,342 / 36,263 | 268 | 26,555 / 41,338 / 46,746 / 52,493 |
+| Opus 5.5, high, 1.0.0 (one call a unit) | 127 | 25,818 / 49,790 / 59,944 / 67,531 | 90 | 32,723 / 51,502 / 67,531 / 67,531 |
+| GPT-6.2 Sol, xhigh, 2.1.0 | 350 | 1,109 / 11,248 / 13,923 / 14,993 | 97 | 11,985 / 16,216 / 18,784 / 18,784 |
+| GPT-6.1 Sol, xhigh, 2.1.0 | 272 | 1,183 / 9,201 / 11,840 / 15,215 | 53 | 12,335 / 18,122 / 19,716 / 19,716 |
+| GPT-6.1 Sol, high, 1.0.0 | 76 | 6,167 / 16,758 / 21,927 / 21,927 | 58 | 9,076 / 18,216 / 21,927 / 21,927 |
+| Gemini 4 Argon and 3.8 Flash, high, 2.1.0 | 135 | 3,455 / 27,827 / 42,217 / 45,369 | 30 | 33,667 / 59,135 / 60,135 / 60,135 |
+
+No discovery call stopped at its output ceiling, and none ran past the time limit and was
+split. The reserve is 72,000 tokens (`DISCOVERY_OUTPUT_RESERVE_TOKENS`), or the model's ceiling
+when that is lower: a unit of Opus wrote 116 to 166 tokens more for each 1,000 bytes more of
+prompt, so its larger units should reach a p99 of about 56,000, and 72,000 is that with 29% to
+spare and more than any unit of the three runs wrote. Opus's prompts are now at most 184,000
+bytes; Sol's and Gemini's, whose ceilings are below the reserve, are what they were.
+`workflow.modelExecution.discoveryOutputReserveTokens` sets another figure, for every finder or
+per model profile (`{ "auditor-b": 32000 }`: Sol wrote a third of what Opus did, and no run has
+measured it on larger units).
+
+The reserve sizes units only. A call still asks for its model's whole ceiling
+(`maximumOutputTokens`), so an answer longer than the reserve is taken; each turn of the call is
+still bounded with the whole ceiling against the model's context at the run's
+`estimatedBytesPerToken`, archiving the oldest tool exchanges when the conversation would leave
+no room for it; and a unit must also be admitted as any call is, at that rate with the whole
+ceiling, which leaves its tool turns the fifth of the context every call has (so a run that
+counts one byte a token keeps the earlier sizes). A call that does stop at its ceiling is split
+into smaller units, and one past the time limit too (`outputLimitSplits`, `timeLimitSplits`),
+as before. A run's units are not stored as a plan: every resume allocates them again and finds
+a unit's recorded calls by the files it holds. A run pinned to production-audit 2.1.0 or 2.0.0
+therefore keeps reserving the whole ceiling, and resumes with the units it recorded. Each
+finder's `discovery-scopes-*` artifact records the reserve as `outputReserveTokens`. Oversized
 modules split at file boundaries; files that cannot fit are reported as unexamined.
 Lost joint module context is also reported. Each scope has isolated tools, unique finding
 IDs and durable model activities, so resume reuses completed calls. Discovery allocation

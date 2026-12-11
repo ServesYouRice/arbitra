@@ -7,11 +7,12 @@ import type { RunStore } from "./run-store.js";
  * protocols (the run itself, an incremental audit's reuse, a replay) reads this one map, or they disagree on what an
  * unselected protocol is. The critic asks only what code cannot check from 1.1.0 (October 14, 2026); discovery reads
  * beyond its unit from production-audit 2.0.0 (October 25, 2026), and refuses to resume a run pinned earlier; from 2.1.0
- * (November 1, 2026) it looks names up and is told its tool turns left, and a run pinned at 2.0.0 goes on as it was. A
+ * (November 1, 2026) it looks names up and is told its tool turns left, and a run pinned at 2.0.0 goes on as it was; from
+ * 2.2.0 (December 11, 2026) its units are sized by what discovery writes, and a run pinned earlier keeps its units. A
  * verification question carries related source and a layout for caches from targeted-verification 1.1.0 (November 1,
  * 2026); a run pinned at 1.0.0 asks as it did. Every question a plan leaves open carries a suggested answer from planner
  * 1.1.0 (November 21, 2026); a run pinned at 1.0.0 is sent the schema it was always sent. */
-export const AUDIT_PROTOCOL_DEFAULTS: Readonly<Record<string, string>> = Object.freeze({ "plan-critic": "1.1.0", planner: "1.1.0", "production-audit": "2.1.0", "targeted-verification": "1.1.0" });
+export const AUDIT_PROTOCOL_DEFAULTS: Readonly<Record<string, string>> = Object.freeze({ "plan-critic": "1.1.0", planner: "1.1.0", "production-audit": "2.2.0", "targeted-verification": "1.1.0" });
 
 /** The same for a Feature run. Its exploration and reviews record what no file settles apart from what they could not
  * read, and may read more of a large project, from 1.1.0 (November 30, 2026), and are told that line numbers and masked
