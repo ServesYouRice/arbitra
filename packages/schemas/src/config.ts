@@ -30,6 +30,12 @@ export const runScopeSchema = z.object({
    * 453 files, the shell and Python scripts.
    */
   alsoRead: z.array(z.enum(["configuration", "documentation"])).min(1).refine((kinds) => new Set(kinds).size === kinds.length, "each kind once").optional(),
+  /**
+   * Sends the project's own instructions for coding agents (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`, Copilot's
+   * instruction files; names in any case) to each finder as untrusted context. They are not audited and never followed
+   * (packages/runtime/src/agent-instructions.ts). Left out, nothing of them is sent.
+   */
+  agentInstructions: z.boolean().optional(),
 }).strict();
 
 export const runConfigSchema = z.object({

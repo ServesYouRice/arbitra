@@ -111,13 +111,15 @@ const checked = (name: string) => (screen.getByRole("checkbox", { name }) as HTM
 const leftOutPaths = () => (screen.getByRole("textbox", { name: "left out paths" }) as HTMLTextAreaElement).value;
 /** The check reads the project a moment after the last change. */
 const AFTER_CHECK = { timeout: 3_000 };
+/** The full form: New run itself opens on Just go, which leads here when a choice is changed. */
+const FORM = "?page=new-run&from=template:subscription-audit";
 type Body = { config: Record<string, unknown>; repository?: string };
 
 describe("the new-run page", () => {
   it("opens on Claude Code and Codex at deep, with no project chosen and Gemini left out", async () => {
     stubBrowser();
     stubControlPlane(BASE_ROUTES);
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     expect(await screen.findByRole("heading", { level: 1, name: "New audit" })).toBeTruthy();
     await screen.findByRole("radio", { name: "Deep" });
@@ -140,7 +142,7 @@ describe("the new-run page", () => {
     stubBrowser();
     const bodies: Body[] = [];
     stubControlPlane({ ...BASE_ROUTES, "POST /preflight": ({ body }: { body: Body }) => { bodies.push(body); return READY; } });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("radio", { name: "Deep" });
     project("/work/fixture");
@@ -162,7 +164,7 @@ describe("the new-run page", () => {
   it("leaves a folder out with one tick and the tests with another, and counts them without reading the project again", async () => {
     stubBrowser();
     const calls = stubControlPlane({ ...BASE_ROUTES, "POST /preflight": READY });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("radio", { name: "Deep" });
     project("/work/fixture");
@@ -186,7 +188,7 @@ describe("the new-run page", () => {
     stubBrowser();
     const bodies: Body[] = [];
     stubControlPlane({ ...BASE_ROUTES, "POST /preflight": ({ body }: { body: Body }) => { bodies.push(body); return READY; } });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("radio", { name: "Deep" });
     project("/work/fixture");
@@ -205,7 +207,7 @@ describe("the new-run page", () => {
     stubBrowser();
     const bodies: Body[] = [];
     stubControlPlane({ ...BASE_ROUTES, "POST /preflight": ({ body }: { body: Body }) => { bodies.push(body); return { ...READY, estimate: { ...READY.estimate, suggestedLeaveOut: SUGGESTED } }; } });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("radio", { name: "Deep" });
     project("/work/fixture");
@@ -273,7 +275,7 @@ describe("the new-run page", () => {
     stubBrowser();
     let answer: unknown = { ...READY, ready: false, estimate: null, estimateError: "REPOSITORY_FILE_LIMIT_EXCEEDED:1000" };
     stubControlPlane({ ...BASE_ROUTES, "POST /preflight": () => answer });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("radio", { name: "Deep" });
     project("/work/fixture");
@@ -301,7 +303,7 @@ describe("the new-run page", () => {
     // Once it fits, the folders it leaves out are not listed: the whole project is still more than a run reads.
     const fits = { ...READY, estimate: { ...READY.estimate, read: { complete: false, files: FILES } } };
     stubControlPlane({ ...BASE_ROUTES, "POST /preflight": ({ body }: { body: Body }) => { bodies.push(body); return bodies.length === 2 ? fits : over; } });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("radio", { name: "Deep" });
     project("/work/fixture");
@@ -329,7 +331,7 @@ describe("the new-run page", () => {
       return { ...READY, estimate: { ...READY.estimate, read: { complete: false, files } } };
     };
     stubControlPlane({ ...BASE_ROUTES, "POST /preflight": answer });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("radio", { name: "Deep" });
     project("/work/fixture");
@@ -353,7 +355,7 @@ describe("the new-run page", () => {
     const bodies: Body[] = [];
     const large = { ...READY, ready: false, estimate: null, estimateError: "REPOSITORY_FILE_TOO_LARGE:packages/api/generated.ts" };
     stubControlPlane({ ...BASE_ROUTES, "POST /preflight": ({ body }: { body: Body }) => { bodies.push(body); return bodies.length === 1 ? large : READY; } });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("radio", { name: "Deep" });
     project("/work/fixture");
@@ -369,7 +371,7 @@ describe("the new-run page", () => {
     const path = "packages/my api/generated file.ts";
     const large = { ...READY, ready: false, estimate: null, estimateError: `REPOSITORY_FILE_TOO_LARGE:${path}` };
     stubControlPlane({ ...BASE_ROUTES, "POST /preflight": ({ body }: { body: Body }) => { bodies.push(body); return bodies.length === 1 ? large : READY; } });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("radio", { name: "Deep" });
     project("/work/fixture");
@@ -388,7 +390,7 @@ describe("the new-run page", () => {
       return { ...READY, estimate: { ...READY.estimate, read: { complete: true, files } } };
     };
     stubControlPlane({ ...BASE_ROUTES, "POST /preflight": answer });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     fireEvent.change(await screen.findByRole("combobox", { name: "scope" }), { target: { value: "diff" } });
     project("/work/fixture");
@@ -403,7 +405,7 @@ describe("the new-run page", () => {
     const here = [{ path: "spec/x.test.ts", lines: 50, test: true, leftOut: false }, { path: "src/app.ts", lines: 100, test: false, leftOut: false }];
     const there = [{ path: "spec/prod.ts", lines: 80, test: false, leftOut: false }, { path: "app/b.ts", lines: 60, test: false, leftOut: false }, { path: "app/b.test.ts", lines: 40, test: true, leftOut: false }];
     stubControlPlane({ ...BASE_ROUTES, "POST /preflight": ({ body }: { body: Body }) => ({ ...READY, repository: body.repository, estimate: { ...READY.estimate, read: { complete: true, files: body.repository === "/work/here" ? here : there } } }) });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("radio", { name: "Deep" });
     project("/work/here");
@@ -436,7 +438,7 @@ describe("the new-run page", () => {
     stubBrowser();
     const only = { ...READY, estimate: { ...READY.estimate, estimate: { ...READY.estimate.estimate, files: 1, lines: 50 }, read: { complete: true, files: [{ path: "test/a.test.ts", lines: 50, test: true, leftOut: false }] } } };
     stubControlPlane({ ...BASE_ROUTES, "POST /preflight": only });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("radio", { name: "Deep" });
     project("/work/fixture");
@@ -449,7 +451,7 @@ describe("the new-run page", () => {
     stubBrowser();
     const only = { ...READY, estimate: { ...READY.estimate, estimate: { ...READY.estimate.estimate, files: 1, lines: 50 }, read: { complete: true, files: [{ path: "src/a.test.ts", lines: 50, test: true, leftOut: false }] } } };
     stubControlPlane({ ...BASE_ROUTES, "POST /preflight": only });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     fireEvent.change(await screen.findByRole("combobox", { name: "scope" }), { target: { value: "module" } });
     fireEvent.change(screen.getByRole("textbox", { name: "modules" }), { target: { value: "src" } });
@@ -463,7 +465,7 @@ describe("the new-run page", () => {
     stubControlPlane({ ...BASE_ROUTES, "GET /diagnostics/environment": ENVIRONMENT, "GET /diagnostics/usage-windows": NOT_READ,
       "POST /preflight": { ...READY, ready: false, diagnostics: [{ code: "SUBSCRIPTION_CLI_NOT_INSTALLED:claude-code", severity: "error", scope: "environment", path: "$environment", message: "Claude Code is not available." },
         { code: "SUBSCRIPTION_CLI_UNVERIFIED:antigravity-cli", severity: "warning", scope: "configuration", path: "workflow", message: "Antigravity support is declared but not yet verified." }] } });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("radio", { name: "Deep" });
     const computer = await screen.findByRole("table", { name: "CLIs on this computer" });
@@ -484,7 +486,7 @@ describe("the new-run page", () => {
     stubBrowser();
     const claudeReady = { ...ENVIRONMENT, clis: ENVIRONMENT.clis.map((cli) => cli.transport === "claude-code-cli" ? { ...cli, path: "C:/bin/claude.exe", state: "ready", note: "signed in", fix: null } : cli) };
     const calls = stubControlPlane({ ...BASE_ROUTES, "GET /diagnostics/environment": claudeReady, "GET /diagnostics/usage-windows": codexRead(31) });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     const computer = await screen.findByRole("table", { name: "CLIs on this computer" });
     // The CLIs are listed whether or not the meters have come back. The five-hour reset, two hours on, names its day
@@ -499,7 +501,7 @@ describe("the new-run page", () => {
   it("says a run of the size that paused Codex's five-hour window is likely to pause on it, with its basis, and still lets it start", async () => {
     stubBrowser();
     stubControlPlane({ ...BASE_ROUTES, "GET /diagnostics/environment": ENVIRONMENT, "GET /diagnostics/usage-windows": codexRead(31), "POST /preflight": BIG });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("radio", { name: "Deep" });
     // Before a project is read there is no size to warn of.
@@ -517,7 +519,7 @@ describe("the new-run page", () => {
   it("says nothing alarming when the meters cannot be read, and warns of a window already used when a smaller run would not fit what is left", async () => {
     stubBrowser();
     stubControlPlane({ ...BASE_ROUTES, "GET /diagnostics/environment": ENVIRONMENT, "POST /preflight": READY });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("radio", { name: "Deep" });
     project("/work/fixture");
@@ -538,7 +540,7 @@ describe("the new-run page", () => {
     stubBrowser();
     const bodies: Body[] = [];
     stubControlPlane({ ...BASE_ROUTES, "POST /preflight": ({ body }: { body: Body }) => { bodies.push(body); return READY; } });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("radio", { name: "Deep" });
     const planner = screen.getByRole("combobox", { name: "model: write the plan" }) as HTMLSelectElement;
@@ -563,7 +565,7 @@ describe("the new-run page", () => {
     stubBrowser();
     const bodies: Body[] = [];
     stubControlPlane({ ...BASE_ROUTES, "GET /diagnostics/environment": ENVIRONMENT, "POST /preflight": ({ body }: { body: Body }) => { bodies.push(body); return READY; } });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("table", { name: "CLIs on this computer" });
     fireEvent.click(screen.getByRole("checkbox", { name: "add a third finder" }));
@@ -583,7 +585,7 @@ describe("the new-run page", () => {
     stubBrowser();
     const bodies: Body[] = [];
     stubControlPlane({ ...BASE_ROUTES, "POST /preflight": ({ body }: { body: Body }) => { bodies.push(body); return READY; } });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("radio", { name: "Deep" });
     fireEvent.click(screen.getByRole("checkbox", { name: "add a third finder" }));
@@ -609,7 +611,7 @@ describe("the new-run page", () => {
     stubBrowser();
     const bodies: Body[] = [];
     stubControlPlane({ ...BASE_ROUTES, "GET /diagnostics/environment": ENVIRONMENT, "POST /preflight": ({ body }: { body: Body }) => { bodies.push(body); return READY; } });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("table", { name: "CLIs on this computer" });
     fireEvent.click(screen.getByRole("checkbox", { name: "add a third finder" }));
@@ -635,7 +637,7 @@ describe("the new-run page", () => {
       { endpointId: "anthropic", providerId: "anthropic", variable: "ARBITRA_ANTHROPIC_API_KEY", state: "accepted", models: [{ profiles: ["auditor-a"], modelId: "claude-sonnet-5-5", known: true }], detail: null, cost: "models_route" },
       { endpointId: "openai", providerId: "openai", variable: "ARBITRA_OPENAI_API_KEY", state: "accepted", models: [{ profiles: ["auditor-b"], modelId: "gpt-9", known: false }], detail: null, cost: "models_route" },
       { endpointId: "gemini", providerId: "google", variable: "ARBITRA_GEMINI_API_KEY", state: "refused", models: [], detail: "INVALID_ARGUMENT API key not valid.", cost: "models_route" }] } });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("table", { name: "CLIs on this computer" });
     fireEvent.click(screen.getByRole("radio", { name: "API keys" }));
@@ -657,7 +659,7 @@ describe("the new-run page", () => {
     stubBrowser();
     const bodies: Body[] = [];
     stubControlPlane({ ...BASE_ROUTES, "GET /diagnostics/environment": ENVIRONMENT, "POST /preflight": ({ body }: { body: Body }) => { bodies.push(body); return READY; } });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("table", { name: "CLIs on this computer" });
     fireEvent.click(screen.getByRole("radio", { name: "API keys" }));
@@ -708,7 +710,7 @@ describe("the new-run page", () => {
       "POST /configurations": ({ body }: { body: { name: string; config: unknown } }) => { expect(body.name).toBe("last start · fixture"); return { id: "cfg-1", name: body.name, config: body.config }; },
       "POST /runs": ({ body }: { body: unknown }) => { expect(body).toEqual({ configurationId: "cfg-1", repository: "/work/fixture" }); return resource({ runId: "run-new", state: "CREATED" }); },
       "GET /runs/run-new": resource({ runId: "run-new" }), "GET /runs/run-new/overview": overview({ runId: "run-new" }), ...artifactRoutes("run-new") });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("radio", { name: "Deep" });
     project("/work/fixture");
@@ -724,7 +726,7 @@ describe("the new-run page", () => {
     const calls = stubControlPlane({ ...BASE_ROUTES, "GET /configurations": [{ id: "cfg-9", name: "last start · fixture" }], "POST /preflight": READY,
       "PUT /configurations/cfg-9": ({ body }: { body: { name: string; config: unknown } }) => ({ id: "cfg-9", name: body.name, config: body.config }),
       "POST /runs": resource({ runId: "run-new", state: "CREATED" }), "GET /runs/run-new": resource({ runId: "run-new" }), "GET /runs/run-new/overview": overview({ runId: "run-new" }), ...artifactRoutes("run-new") });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("radio", { name: "Deep" });
     project("/work/fixture");
@@ -738,7 +740,7 @@ describe("the new-run page", () => {
   it("neither saves nor starts a lineup that fails the check", async () => {
     stubBrowser();
     const calls = stubControlPlane({ ...BASE_ROUTES, "POST /preflight": { ...READY, valid: false, ready: false, estimate: null, diagnostics: [{ code: "MODEL_IDENTITY_PLACEHOLDER", severity: "error", scope: "configuration", path: "models.auditor-a.modelId", message: "Replace the placeholder." }] } });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     await screen.findByRole("radio", { name: "Deep" });
     project("/work/fixture");
@@ -799,7 +801,7 @@ describe("the new-run page", () => {
   it("asks before leaving with unsaved edits, and leaves only when told to discard them", async () => {
     stubBrowser();
     stubControlPlane({ ...BASE_ROUTES, "GET /runs": [] });
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     fireEvent.click(await screen.findByRole("radio", { name: "Balanced" }));
     fireEvent.click(screen.getByRole("link", { name: "Runs" }));
@@ -817,6 +819,8 @@ describe("the new-run page", () => {
     stubControlPlane({ ...BASE_ROUTES, "GET /runs": [] });
     render(<App />);
     fireEvent.click(within(await screen.findByRole("navigation", { name: "main" })).getByRole("link", { name: "New run" }));
+    // New run opens on Just go; its choices are changed in the full form.
+    fireEvent.click(await screen.findByRole("button", { name: "Change these choices" }));
     fireEvent.click(await screen.findByRole("radio", { name: "Balanced" }));
     const unload = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(unload);
@@ -835,7 +839,7 @@ describe("the new-run page", () => {
   it("keeps what is typed into a path list, and records only the parsed paths", async () => {
     stubBrowser();
     stubControlPlane(BASE_ROUTES);
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     fireEvent.change(await screen.findByRole("combobox", { name: "scope" }), { target: { value: "module" } });
     const modules = screen.getByRole("textbox", { name: "modules" }) as HTMLTextAreaElement;
@@ -849,7 +853,7 @@ describe("the new-run page", () => {
   it("refuses to apply JSON edits made over a lineup the page has since changed", async () => {
     stubBrowser();
     stubControlPlane(BASE_ROUTES);
-    visit("?page=new-run");
+    visit(FORM);
     render(<App />);
     const json = await screen.findByRole("textbox", { name: "lineup JSON" }) as HTMLTextAreaElement;
     fireEvent.change(json, { target: { value: json.value.replace('"maxConsensusRounds": 0', '"maxConsensusRounds": 2') } });

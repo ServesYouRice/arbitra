@@ -144,6 +144,20 @@ tr[data-placeholder="true"] td:first-child { font-weight: 600; color: var(--ink)
 .change-models .table input, .change-models .table select { min-width: 12rem; }
 .model-choice { display: grid; gap: var(--s1); }
 
+/* Just go: what was chosen, one row each in a hairline box: the choice's name, what it is and why, and a link to change it. */
+.chosen { display: grid; margin: 0; padding: 0; list-style: none; background: var(--surface); border: var(--hairline) solid var(--line); }
+.chosen__row { display: grid; grid-template-columns: minmax(8rem, 10rem) minmax(0, 1fr) auto; gap: var(--s1) var(--s4); align-items: start; padding: var(--s3) var(--s4); }
+.chosen__row + .chosen__row { border-block-start: var(--hairline) solid var(--line-soft); }
+.chosen__name { color: var(--mute); font: 400 var(--t-micro)/var(--lh-body) var(--font-data); }
+.chosen__what { display: grid; gap: var(--s1); min-width: 0; }
+.chosen__value { color: var(--ink); font: 600 var(--t-micro)/var(--lh-body) var(--font-data); overflow-wrap: anywhere; }
+.chosen__why { max-width: var(--measure); color: var(--body); font: 400 var(--t-micro)/var(--lh-body) var(--font-body); }
+.chosen__basis { color: var(--mute); font: 400 var(--t-label)/var(--lh-body) var(--font-data); }
+.chosen__rows { display: grid; gap: var(--s1); }
+.chosen__step { display: grid; grid-template-columns: 9rem minmax(0, 1fr); gap: var(--s1) var(--s3); color: var(--ink); font: 400 var(--t-micro)/var(--lh-tight) var(--font-data); overflow-wrap: anywhere; }
+.chosen__label { color: var(--mute); }
+.chosen__row > .link-button { font: 400 var(--t-micro)/var(--lh-body) var(--font-data); }
+
 /* Start: what stops it in one line, then the one primary action. */
 .start-bar { display: grid; gap: var(--s3); }
 .readiness { display: grid; gap: var(--s2); }
@@ -156,6 +170,9 @@ tr[data-placeholder="true"] td:first-child { font-weight: 600; color: var(--ink)
   .lineup-card { padding: var(--s3); }
   .step { grid-template-columns: minmax(0, 1fr); padding: var(--s2) var(--s3); }
   .step__explain { grid-column: 1; }
+  .chosen__row { grid-template-columns: minmax(0, 1fr) auto; padding: var(--s3); }
+  .chosen__what { grid-column: 1 / -1; grid-row: 2; }
+  .chosen__step { grid-template-columns: minmax(0, 1fr); }
   .generated__row { grid-template-columns: var(--s4) minmax(0, 1fr) 4rem; }
   .generated__why { display: none; }
   .reading-table th, .reading-table td, .computer-table th, .computer-table td { padding-inline: var(--s2); }
@@ -166,7 +183,7 @@ tr[data-placeholder="true"] td:first-child { font-weight: 600; color: var(--ink)
   .computer-table td:empty { display: none; }
 }
 @media (forced-colors: active) {
-  .new-run .form-section, .add-model, .lineup-card, .lineup-card__usage, .third-finder, .steps, .step, .choice, .scope, .roles, .more, .reading .table-scroll, .box-row, .box-fold, .generated, .computer .table-scroll, input.placeholder, select.placeholder, .lineup-card__tag { border-color: CanvasText; }
+  .new-run .form-section, .chosen, .chosen__row, .add-model, .lineup-card, .lineup-card__usage, .third-finder, .steps, .step, .choice, .scope, .roles, .more, .reading .table-scroll, .box-row, .box-fold, .generated, .computer .table-scroll, input.placeholder, select.placeholder, .lineup-card__tag { border-color: CanvasText; }
   .lineup-card[data-chosen="true"] { border-color: Highlight; }
   .lineup-card:has(input:focus-visible) { outline-color: Highlight; }
 }

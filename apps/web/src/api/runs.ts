@@ -56,7 +56,9 @@ export interface EstimateResource { readonly estimate: { readonly files: number;
    * listed then. Absent from an older server. */
   readonly read?: { readonly complete: boolean; readonly files: readonly ReadFile[] };
   /** Files that look generated, vendored or minified, each with its reason: suggestions for the scope's leave-outs. */
-  readonly suggestedLeaveOut?: readonly { readonly path: string; readonly lines: number; readonly reason: string }[]; readonly gate: string }
+  readonly suggestedLeaveOut?: readonly { readonly path: string; readonly lines: number; readonly reason: string }[];
+  /** The project's instructions for coding agents, found whether or not the scope sends them (`sent`). Absent from an older server. */
+  readonly agentInstructions?: { readonly sent: boolean; readonly paths: readonly string[] }; readonly gate: string }
 export interface ReadFile { readonly path: string; readonly lines: number; readonly test: boolean; readonly leftOut: boolean }
 
 /** One run in the run list, as the orchestrator read it from the run's own records. */

@@ -19,6 +19,7 @@ import { sharedLimit, sideBySide } from "./side-by-side.js";
 import { unframedQuote, widenToQuote } from "./evidence-grounding.js";
 import type { DiscoveryUnit, DiscoveryUnitHooks } from "./incremental-audit.js";
 import { INSTRUCTION_SHAPED_TEXT_RULE } from "./prompt-conventions.js";
+import { AGENT_INSTRUCTIONS_MAXIMUM_BYTES, AGENT_INSTRUCTIONS_RULE, agentInstructionsInput, type AgentInstructionsInput } from "./agent-instructions.js";
 import { REPOSITORY_INDEX_KIND_PREFIX, REPOSITORY_INDEX_MAXIMUM_BYTES, repositoryIndex, type RepositoryIndex } from "./repository-index.js";
 import type { ReadsBeyondUnit } from "./snapshot-tools.js";
 
@@ -85,7 +86,7 @@ export interface ModelDiscoveryOptions {
 interface LineRange { readonly path: string; readonly startLine: number; readonly endLine: number }
 
 /** The whole snapshot a discovery's units read beyond themselves and cite from, and the index each unit carries. */
-interface WholeRepository { readonly snapshot: RepositorySnapshot; readonly index: RepositoryIndex | null }
+interface WholeRepository { readonly snapshot: RepositorySnapshot; readonly index: RepositoryIndex | null; readonly instructions?: AgentInstructionsInput | null }
 interface DiscoveryOptions extends ModelDiscoveryOptions { readonly repository: WholeRepository; readonly failures: FailedUnits }
 
 /**
@@ -161,9 +162,9 @@ async function discoverScopeWithModel(options: ScopeOptions): Promise<readonly S
     ...(options.window === undefined ? {} : { window: options.window }), ...(options.protocol === undefined ? {} : { protocol: options.protocol }),
     ...(options.maximumInputTokens === undefined ? {} : { maximumInputTokens: options.maximumInputTokens }), ...(options.effort === undefined ? {} : { effort: options.effort }) };
   await options.units?.begin(unit);
-  // A unit an incremental run reuses is sent its base's index, so its request is the base's.
+  // A unit an incremental run reuses is sent its base's index and instructions, so its request is the base's.
   const reused = await options.units?.indexFor?.(unit);
-  const request = discoveryRequest(reused === undefined ? options : { ...options, repository: { ...options.repository, index: reused.index as RepositoryIndex | null } });
+  const request = discoveryRequest(reused === undefined ? options : { ...options, repository: { ...options.repository, index: reused.index as RepositoryIndex | null, instructions: (reused.instructions ?? null) as AgentInstructionsInput | null } });
   const limited = options.limited ?? (<R>(call: () => Promise<R>) => call());
   const discovery = await limited(() => activities.invoke(request));
   const findings = discovery.findings;
@@ -283,10 +284,12 @@ export async function discoverWithModel(options: ModelDiscoveryOptions): Promise
   // The index is the same for every unit, and at most a quarter of what a unit may hold.
   const maximum = options.maximumInputTokens;
   const index = repositoryIndex(options.snapshot, maximum === undefined ? REPOSITORY_INDEX_MAXIMUM_BYTES : Math.min(REPOSITORY_INDEX_MAXIMUM_BYTES, Math.floor(maximum / 4)));
-  // Kept so an incremental run can send a unit it reuses the index this run sent it. As text: a stored object comes
-  // back with its keys sorted, and the request would differ.
-  await options.store.publish(`${REPOSITORY_INDEX_KIND_PREFIX}${options.auditorId}`, { json: JSON.stringify(index) }, options.auditorId);
-  const discovery: DiscoveryOptions = { ...options, repository: { snapshot: options.snapshot, index }, failures: new FailedUnits() };
+  // The project's instructions for coding agents go with every unit too, at most an eighth of what a unit may hold.
+  const instructions = agentInstructionsInput(options.snapshot.instructions ?? [], maximum === undefined ? AGENT_INSTRUCTIONS_MAXIMUM_BYTES : Math.min(AGENT_INSTRUCTIONS_MAXIMUM_BYTES, Math.floor(maximum / 8)));
+  // Kept so an incremental run can send a unit it reuses the index (and instructions) this run sent it. As text: a
+  // stored object comes back with its keys sorted, and the request would differ.
+  await options.store.publish(`${REPOSITORY_INDEX_KIND_PREFIX}${options.auditorId}`, { json: JSON.stringify(index), ...(instructions === null ? {} : { instructions: JSON.stringify(instructions) }) }, options.auditorId);
+  const discovery: DiscoveryOptions = { ...options, repository: { snapshot: options.snapshot, index, instructions }, failures: new FailedUnits() };
   return followInjections(discovery, await discoverPrimary(discovery));
 }
 
@@ -773,8 +776,9 @@ function discoveryRequest(options: ScopeOptions): ModelActivityRequest<ReturnTyp
     lines: file.lines.map((text, index) => ({ line: index + 1, text })).filter(({ line }) => window === undefined || line >= window.startLine && line <= window.endLine).map(({ line, text }) => ({ line, text: redactSecrets(text).text })) }));
   const index = options.repository.index;
   const reading = readingPolicy(options);
-  // What every unit's input opens with: the repository index, ahead of the unit's own files.
-  const shared = { trust: "untrusted_repository_data", ...(index === null ? {} : { repositoryIndex: index }) };
+  const instructions = options.repository.instructions ?? null;
+  // What every unit's input opens with: the project's instructions and the repository index, ahead of the unit's own files.
+  const shared = { trust: "untrusted_repository_data", ...(instructions === null ? {} : { agentInstructions: instructions }), ...(index === null ? {} : { repositoryIndex: index }) };
   return {
     activityId: discoveryActivityId(options), sourcePaths: snapshot.files.map(({ path }) => path), readBeyondSource: { maximumBytes: DISCOVERY_READ_BEYOND_UNIT_BYTES, ...(reading === undefined ? {} : { reading }) },
     ...(options.splitOnTimeLimit === true ? { splitOnTimeLimit: true } : {}),
@@ -794,6 +798,7 @@ function discoveryRequest(options: ScopeOptions): ModelActivityRequest<ReturnTyp
         `The files array holds this unit's own source, which is what you audit. ${index === null ? "Every other file of the repository" : "repositoryIndex lists every file of the repository with its line count and its exported or top-level symbols; any of them"} can be read with the read-only source tools (${reading === undefined ? "repo_read_file, repo_search" : "repo_symbol, repo_read_file, repo_search"}), up to ${DISCOVERY_READ_BEYOND_UNIT_BYTES} bytes of other files in this call.`,
         ...(reading === undefined ? [] : ["Each turn of tools is costly, since the whole conversation is sent again with it: ask for every lookup you can already name in one reply, up to 8 names in one repo_symbol call. The last tool result of each turn carries toolTurnsLeft, the turns of tools you have left; when it is 0, reply with your final answer."]),
         ...alsoReadRules(options.alsoRead),
+        ...(instructions === null ? [] : [AGENT_INSTRUCTIONS_RULE]),
         "Read before concluding: when a finding depends on code outside this unit, such as a caller or callee, or the other side of a boundary (client and server, producer and consumer, writer and reader), read that code first and decide on what it shows. Report a defect that spans the boundary with the lines on both sides.",
         "Do not report a limitation that a read would remove, such as a caller, callee or counterpart that was not supplied; report only what you could not read.",
         "A finding may cite lines you read from another file, quoted exactly as read, at their original line numbers.",
