@@ -106,6 +106,43 @@ describe("model trace inspection", () => {
     expect(button.getAttribute("title")).toBe(`testing/risk/${"b9".repeat(32)}/turn-0`);
   });
 
+  it("asks the server once typing in the activity filter pauses, and at once on Enter or when it is cleared", async () => {
+    const paths: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => { paths.push(String(input)); return json(page); });
+    render(<TraceView runId="run-1" />);
+    await screen.findByText(/1 matching/);
+    const field = screen.getByLabelText("activity contains");
+    for (const value of ["a", "au", "aud", "audit"]) fireEvent.change(field, { target: { value } });
+    expect(paths.filter((path) => path.includes("activity="))).toEqual([]);
+    // The last page's count is not the typed filter's, so it is not shown while the words wait.
+    expect(screen.queryByText(/1 matching/)).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("loading traces");
+    await waitFor(() => expect(paths.filter((path) => path.includes("activity="))).toEqual(["/runs/run-1/traces?offset=0&limit=25&activity=audit"]));
+    await screen.findByText(/1 matching/);
+    fireEvent.change(field, { target: { value: "audit/a" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(paths.at(-1)).toBe("/runs/run-1/traces?offset=0&limit=25&activity=audit%2Fa");
+    await screen.findByText(/1 matching/);
+    fireEvent.change(field, { target: { value: "" } });
+    expect(paths.at(-1)).toBe("/runs/run-1/traces?offset=0&limit=25");
+    // The pause after a flushed value asks nothing more.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(paths.filter((path) => path.includes("activity="))).toHaveLength(2);
+  });
+
+  it("totals each attempt's input and output tokens, and says unavailable when the provider did not report both", async () => {
+    const usage = (inputTokens: number | null, outputTokens: number | null) => ({ inputTokens, outputTokens, cacheReadTokens: null, cacheWriteTokens: null });
+    const attempts = [{ ...entry, traceId: "0" }, { traceId: "1", trace: { ...entry.trace, attempt: 3, tokenUsage: usage(212_000, 1_500) } }, { traceId: "2", trace: { ...entry.trace, attempt: 4, tokenUsage: usage(900, null) } }];
+    vi.stubGlobal("fetch", async () => json({ ...page, entries: attempts, total: 3 }));
+    render(<TraceView runId="run-1" />);
+    const table = await screen.findByRole("table", { name: "model activity attempts" });
+    expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent)).toContain("tokens");
+    const tokens = within(table).getAllByRole("row").slice(1).map((row) => within(row).getAllByRole("cell").at(-1));
+    expect(tokens.map((cell) => cell?.textContent)).toEqual(["unavailable", "214K", "unavailable"]);
+    expect(tokens[0]?.dataset.state).toBe("unexamined");
+    expect(tokens[1]?.getAttribute("title")).toBe("212,000 input · 1,500 output");
+  });
+
   it("shows only why a run recorded no attempts, without filters or paging", async () => {
     vi.stubGlobal("fetch", async () => json({ ...page, entries: [], total: 0 }));
     render(<TraceView runId="run-1" emptyNote="no model attempts · scripted detectors make no model calls" />);

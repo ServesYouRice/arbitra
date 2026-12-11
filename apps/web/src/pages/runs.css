@@ -4,6 +4,18 @@
 .run-list tbody tr:hover { background: var(--sunken); }
 .run-list td { vertical-align: middle; }
 .run-list__id { font-weight: 600; }
-.run-list__what { display: grid; gap: var(--s1); }
+.run-list__what, .run-list__when { display: grid; gap: var(--s1); }
+/* On a phone the table scrolls in its box rather than squeezing what a run concluded to a letter a line. */
+.run-list__result { min-width: 14rem; }
 .empty-state { display: grid; gap: var(--s3); }
+/* The runs waiting on a decision, and the way to them beside the count, never inside it. */
+.run-list__waiting { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2) var(--s3); }
+.run-list__waiting > a, .run-list__waiting > .link-button { font: 400 var(--t-micro)/var(--lh-tight) var(--font-data); }
+/* The filters wrap onto as many lines as the width needs, so none is wider than a phone. */
+.run-filters { display: flex; flex-wrap: wrap; align-items: end; gap: var(--s2) var(--s3); min-width: 0; }
+.run-filters > .field { min-width: 0; }
+.run-filters__find { flex: 1 1 12rem; max-width: 20rem; }
+.run-filters__tick { align-self: center; }
+.run-filters__count { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--s2); align-self: center; }
+.run-filters__count > .link-button { font: 400 var(--t-micro)/var(--lh-tight) var(--font-data); }
 @media (forced-colors: active) { .run-list tbody tr:hover { outline: var(--hairline) solid CanvasText; } }

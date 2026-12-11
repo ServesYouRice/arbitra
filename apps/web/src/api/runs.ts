@@ -77,6 +77,10 @@ export interface RunListItem {
   readonly pendingDecisions: number;
   readonly gate: { readonly status: "passed" | "failed"; readonly reasons: readonly string[] } | null;
   readonly problem: string | null;
+  /** How long a stopped run worked, summed over its starts and resumes; null while it works or when not recorded, absent from an older server. */
+  readonly elapsedMs?: number | null;
+  /** A completed Audit's confirmed issues; null for every other run, absent from an older server. */
+  readonly confirmedIssues?: number | null;
 }
 /** A run's list entry plus the settings it was created with. */
 export interface RunOverview extends RunListItem {

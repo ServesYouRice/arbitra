@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test, type APIRequestContext, type Locator, type Page, type TestInfo } from "@playwright/test";
-import { accessibilityAudit, expectInert, openRecord, QA_ROOT, stateChip, viewTab } from "./support.js";
+import { accessibilityAudit, coveredControls, expectInert, openRecord, QA_ROOT, stateChip, viewTab } from "./support.js";
 
 /**
  * Browser acceptance for operator-authored workflow graphs (completion plan P16).
@@ -109,6 +109,29 @@ test.describe("workflow canvas editing", () => {
     await guard.getByRole("button", { name: "discard changes" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "Runs" })).toBeVisible();
     expect(await beforeUnloadBlocked(page)).toBe(false);
+  });
+
+  test("the inspector sits beside the canvas above 1180px and stays in view, and under the lists below it", async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const editor = await openEditor(page);
+    await nodeButton(editor, "model", "auditor-a").click();
+    const canvas = editor.getByTestId("editor-canvas");
+    const inspector = editor.getByRole("region", { name: "node inspector · auditor-a" });
+    const boxes = async () => { const [left, right] = [await canvas.boundingBox(), await inspector.boundingBox()]; if (left === null || right === null) throw new Error("editor not laid out"); return { canvas: left, inspector: right }; };
+    let laid = await boxes();
+    expect(laid.inspector.x).toBeGreaterThanOrEqual(laid.canvas.x + laid.canvas.width);
+    expect(laid.inspector.y).toBeLessThan(laid.canvas.y + laid.canvas.height);
+    expect(await coveredControls(page)).toEqual([]);
+    // Editing a node listed far down the page keeps its fields in view.
+    await editor.getByRole("list", { name: "graph edges" }).getByRole("button").last().scrollIntoViewIfNeeded();
+    await nodeButton(editor, "model", "planner").click();
+    await expect(editor.getByRole("region", { name: "node inspector · planner" }).getByLabel("label", { exact: true })).toBeInViewport();
+    await shot(page, testInfo, "editor-07-inspector-beside");
+    await page.setViewportSize({ width: 1100, height: 800 });
+    await nodeButton(editor, "model", "auditor-a").click();
+    laid = await boxes();
+    expect(laid.inspector.y).toBeGreaterThanOrEqual(laid.canvas.y + laid.canvas.height);
+    expect(await coveredControls(page)).toEqual([]);
   });
 
   test("keyboard-only editing; the server rejects invalid edges, unbounded loops, missing roles and unauthorized changes", async ({ page, request }, testInfo) => {
