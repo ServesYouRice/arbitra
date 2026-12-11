@@ -173,45 +173,52 @@ export function GraphEditor({ api, configurationId, preferredSource = null, onDi
     {saveStatus === null ? null : <p className="state" data-state={saveStatus.kind === "saved" ? "verified" : "refuted"} role={saveStatus.kind === "saved" ? "status" : "alert"}>{saveStatus.text}</p>}
     {reference === null ? null : <p className="editor-reference">run configuration reference · <code aria-label="run configuration reference">{reference}</code></p>}
     <label>graph id<input aria-label="graph id" value={graph.id} onChange={(event) => edit({ type: "setGraphId", id: event.target.value }, "graph-id")} /></label>
-    <EditorCanvas graph={graph} selection={selection} onSelect={setSelection} onConnect={(from, to) => edit({ type: "connect", from, to })} />
-    <div className="editor-forms">
-      <fieldset><legend>add node</legend>
-        {NODE_KINDS.map((kind) => <button aria-label={`add ${kind} node`} key={kind} type="button" onClick={() => { const before = new Set(graph.nodes.map(({ id }) => id)); edit({ type: "addNode", kind }); setSelection({ kind: "node", id: nextNodeId(kind, before) }); }}><span aria-hidden="true" style={{ color: `var(${NODE_GLYPHS[kind].token})` }}>{NODE_GLYPHS[kind].glyph}</span> {kind}</button>)}
-      </fieldset>
-      <fieldset><legend>connect nodes</legend>
-        {/* Typed node IDs (with suggestions) behave the same in every browser, unlike select type-ahead. */}
-        <datalist id="editor-node-ids">{graph.nodes.map(({ id }) => <option key={id} value={id} />)}</datalist>
-        <label>from<input aria-label="connect from" autoComplete="off" list="editor-node-ids" value={connectFrom} onChange={(event) => setConnectFrom(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && canConnect) { event.preventDefault(); connect(); } }} /></label>
-        <label>to<input aria-label="connect to" autoComplete="off" list="editor-node-ids" value={connectTo} onChange={(event) => setConnectTo(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && canConnect) { event.preventDefault(); connect(); } }} /></label>
-        <button disabled={!canConnect} type="button" onClick={connect}>connect</button>
-      </fieldset>
-    </div>
-    <div className="editor-lists">
-      <section aria-labelledby="editor-nodes-title"><h3 className="panel-title" id="editor-nodes-title">nodes · {graph.nodes.length}</h3>
-        <ol aria-label="graph nodes" className="editor-list">{graph.nodes.map((node) => <li key={node.id} data-selected={selection?.kind === "node" && selection.id === node.id}>
-          <button aria-label={`${node.kind} node ${node.id}${node.id === graph.entryNodeId ? " · entry" : ""}`} aria-pressed={selection?.kind === "node" && selection.id === node.id} className="editor-list__select" type="button" onClick={() => setSelection({ kind: "node", id: node.id })}><span aria-hidden="true" style={{ color: `var(${NODE_GLYPHS[node.kind].token})` }}>{NODE_GLYPHS[node.kind].glyph}</span> {node.id}{node.id === graph.entryNodeId ? " · entry" : ""}</button>
-          <button aria-label={`remove node ${node.id}`} type="button" onClick={() => { edit({ type: "removeNode", id: node.id }); setSelection(null); }}>remove</button>
-        </li>)}</ol>
-      </section>
-      <section aria-labelledby="editor-edges-title"><h3 className="panel-title" id="editor-edges-title">edges · {graph.edges.length}</h3>
-        <ol aria-label="graph edges" className="editor-list">{graph.edges.map((edge) => <li key={edge.id} data-selected={selection?.kind === "edge" && selection.id === edge.id}>
-          <button aria-pressed={selection?.kind === "edge" && selection.id === edge.id} className="editor-list__select" type="button" onClick={() => setSelection({ kind: "edge", id: edge.id })}>{edge.from} → {edge.to}</button>
-          <button aria-label={`remove edge ${edge.from} to ${edge.to}`} type="button" onClick={() => { edit({ type: "removeEdge", id: edge.id }); setSelection(null); }}>remove</button>
-        </li>)}</ol>
-      </section>
-    </div>
-    <section aria-labelledby="editor-inspector-title" className="editor-inspector"><h3 className="panel-title" id="editor-inspector-title">{selectedNode !== undefined ? `node inspector · ${selectedNode.id}` : selectedEdge !== undefined ? `edge inspector · ${selectedEdge.from} → ${selectedEdge.to}` : "inspector"}</h3>
-      {selectedNode !== undefined ? <NodeInspector key={selectedNode.id} node={selectedNode} entry={graph.entryNodeId === selectedNode.id} taken={graph.nodes.map(({ id }) => id)} onChange={(patch, field) => edit({ type: "updateNode", id: selectedNode.id, patch }, `${selectedNode.id}:${field}`)} onRename={(id) => { edit({ type: "updateNode", id: selectedNode.id, patch: { id } }); setSelection({ kind: "node", id }); }} onEntry={() => edit({ type: "setEntry", id: selectedNode.id })} />
-        : selectedEdge !== undefined ? <div className="editor-fields">
-          <label>context mode<select aria-label="context mode" value={selectedEdge.context.policy.mode} onChange={(event) => edit({ type: "updateEdgeContext", id: selectedEdge.id, mode: event.target.value as ContextMode })}>{CONTEXT_MODES.map((mode) => <option key={mode}>{mode}</option>)}</select></label>
-          <label>context trust<select aria-label="context trust" value={selectedEdge.context.policy.trust} onChange={(event) => edit({ type: "updateEdgeContext", id: selectedEdge.id, trust: event.target.value as ContextTrust })}>{CONTEXT_TRUST.map((trust) => <option key={trust}>{trust}</option>)}</select></label>
+    {/* Above 1180px the inspector and the server's validation sit beside the canvas, as a run's details sit beside its tab. */}
+    <div className="editor-body">
+      <div className="editor-main">
+        <EditorCanvas graph={graph} selection={selection} onSelect={setSelection} onConnect={(from, to) => edit({ type: "connect", from, to })} />
+        <div className="editor-forms">
+          <fieldset><legend>add node</legend>
+            {NODE_KINDS.map((kind) => <button aria-label={`add ${kind} node`} key={kind} type="button" onClick={() => { const before = new Set(graph.nodes.map(({ id }) => id)); edit({ type: "addNode", kind }); setSelection({ kind: "node", id: nextNodeId(kind, before) }); }}><span aria-hidden="true" style={{ color: `var(${NODE_GLYPHS[kind].token})` }}>{NODE_GLYPHS[kind].glyph}</span> {kind}</button>)}
+          </fieldset>
+          <fieldset><legend>connect nodes</legend>
+            {/* Typed node IDs (with suggestions) behave the same in every browser, unlike select type-ahead. */}
+            <datalist id="editor-node-ids">{graph.nodes.map(({ id }) => <option key={id} value={id} />)}</datalist>
+            <label>from<input aria-label="connect from" autoComplete="off" list="editor-node-ids" value={connectFrom} onChange={(event) => setConnectFrom(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && canConnect) { event.preventDefault(); connect(); } }} /></label>
+            <label>to<input aria-label="connect to" autoComplete="off" list="editor-node-ids" value={connectTo} onChange={(event) => setConnectTo(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && canConnect) { event.preventDefault(); connect(); } }} /></label>
+            <button disabled={!canConnect} type="button" onClick={connect}>connect</button>
+          </fieldset>
         </div>
-        : <p className="state" data-state="unexamined">select a node or edge to inspect it</p>}
-    </section>
-    <section aria-labelledby="editor-validation-title" className="editor-validation"><h3 className="panel-title" id="editor-validation-title">server validation</h3>
-      <p className="state" data-state={validation.error !== null ? "degraded" : validation.pending || validation.result === null ? "unexamined" : validation.result.valid ? "verified" : "refuted"} role="status">{validationSummary(validation, configurationId)}</p>
-      {diagnostics.length === 0 ? null : <ul aria-label="validation diagnostics" className="editor-diagnostics">{diagnostics.map((item, index) => <li className="state" data-state="refuted" key={`${item.code}-${item.path}-${index}`}><span className="editor-diagnostics__code">{item.code}</span> · {item.path} · {item.message}</li>)}</ul>}
-    </section>
+        <div className="editor-lists">
+          <section aria-labelledby="editor-nodes-title"><h3 className="panel-title" id="editor-nodes-title">nodes · {graph.nodes.length}</h3>
+            <ol aria-label="graph nodes" className="editor-list">{graph.nodes.map((node) => <li key={node.id} data-selected={selection?.kind === "node" && selection.id === node.id}>
+              <button aria-label={`${node.kind} node ${node.id}${node.id === graph.entryNodeId ? " · entry" : ""}`} aria-pressed={selection?.kind === "node" && selection.id === node.id} className="editor-list__select" type="button" onClick={() => setSelection({ kind: "node", id: node.id })}><span aria-hidden="true" style={{ color: `var(${NODE_GLYPHS[node.kind].token})` }}>{NODE_GLYPHS[node.kind].glyph}</span> {node.id}{node.id === graph.entryNodeId ? " · entry" : ""}</button>
+              <button aria-label={`remove node ${node.id}`} type="button" onClick={() => { edit({ type: "removeNode", id: node.id }); setSelection(null); }}>remove</button>
+            </li>)}</ol>
+          </section>
+          <section aria-labelledby="editor-edges-title"><h3 className="panel-title" id="editor-edges-title">edges · {graph.edges.length}</h3>
+            <ol aria-label="graph edges" className="editor-list">{graph.edges.map((edge) => <li key={edge.id} data-selected={selection?.kind === "edge" && selection.id === edge.id}>
+              <button aria-pressed={selection?.kind === "edge" && selection.id === edge.id} className="editor-list__select" type="button" onClick={() => setSelection({ kind: "edge", id: edge.id })}>{edge.from} → {edge.to}</button>
+              <button aria-label={`remove edge ${edge.from} to ${edge.to}`} type="button" onClick={() => { edit({ type: "removeEdge", id: edge.id }); setSelection(null); }}>remove</button>
+            </li>)}</ol>
+          </section>
+        </div>
+      </div>
+      <div className="editor-side">
+        <section aria-labelledby="editor-inspector-title" className="editor-inspector"><h3 className="panel-title" id="editor-inspector-title">{selectedNode !== undefined ? `node inspector · ${selectedNode.id}` : selectedEdge !== undefined ? `edge inspector · ${selectedEdge.from} → ${selectedEdge.to}` : "inspector"}</h3>
+          {selectedNode !== undefined ? <NodeInspector key={selectedNode.id} node={selectedNode} entry={graph.entryNodeId === selectedNode.id} taken={graph.nodes.map(({ id }) => id)} onChange={(patch, field) => edit({ type: "updateNode", id: selectedNode.id, patch }, `${selectedNode.id}:${field}`)} onRename={(id) => { edit({ type: "updateNode", id: selectedNode.id, patch: { id } }); setSelection({ kind: "node", id }); }} onEntry={() => edit({ type: "setEntry", id: selectedNode.id })} />
+            : selectedEdge !== undefined ? <div className="editor-fields">
+              <label>context mode<select aria-label="context mode" value={selectedEdge.context.policy.mode} onChange={(event) => edit({ type: "updateEdgeContext", id: selectedEdge.id, mode: event.target.value as ContextMode })}>{CONTEXT_MODES.map((mode) => <option key={mode}>{mode}</option>)}</select></label>
+              <label>context trust<select aria-label="context trust" value={selectedEdge.context.policy.trust} onChange={(event) => edit({ type: "updateEdgeContext", id: selectedEdge.id, trust: event.target.value as ContextTrust })}>{CONTEXT_TRUST.map((trust) => <option key={trust}>{trust}</option>)}</select></label>
+            </div>
+            : <p className="state" data-state="unexamined">select a node or edge to inspect it</p>}
+        </section>
+        <section aria-labelledby="editor-validation-title" className="editor-validation"><h3 className="panel-title" id="editor-validation-title">server validation</h3>
+          <p className="state" data-state={validation.error !== null ? "degraded" : validation.pending || validation.result === null ? "unexamined" : validation.result.valid ? "verified" : "refuted"} role="status">{validationSummary(validation, configurationId)}</p>
+          {diagnostics.length === 0 ? null : <ul aria-label="validation diagnostics" className="editor-diagnostics">{diagnostics.map((item, index) => <li className="state" data-state="refuted" key={`${item.code}-${item.path}-${index}`}><span className="editor-diagnostics__code">{item.code}</span> · {item.path} · {item.message}</li>)}</ul>}
+        </section>
+      </div>
+    </div>
     <UnsavedChangesDialog open={pendingSource !== null} description="The edited graph has not been saved as a version. Opening another graph discards those changes." onKeep={() => { setPendingSource(null); setSource(loadedSource); }} onDiscard={() => { const key = pendingSource; setPendingSource(null); if (key !== null) void load(key, listing); }} />
   </section>;
 }

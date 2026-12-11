@@ -8,7 +8,8 @@ import type { WorkflowJson } from "../../graph/layout.js";
 import { clock, stepName, type Mode } from "../../app/words.js";
 
 export type StageStatus = RunProgress["stages"][number]["status"];
-export interface StageView { readonly id: string; readonly kind: NodeKind; readonly name: string; readonly status: StageStatus; readonly elapsedMs: number | null; readonly model: string | null; readonly note: string | null }
+/** `wait`: the usage limit a running stage's calls wait in place for, and until when. */
+export interface StageView { readonly id: string; readonly kind: NodeKind; readonly name: string; readonly status: StageStatus; readonly elapsedMs: number | null; readonly model: string | null; readonly note: string | null; readonly wait: string | null }
 
 /**
  * Where a run stands, drawn as its stages: boxes in the order they run, joined by lines, with stages that run side by
@@ -23,11 +24,12 @@ export function StageGraph({ stages, workflow, selectedId, onSelect }: { readonl
   return <div aria-label="stages" className="stage-graph" role="group">
     {columns.map((column, index) => <Fragment key={column.map(({ id }) => id).join(",")}>
       {index === 0 ? null : <Edge flow={column.some(({ status }) => status === "running") ? "live" : column.every(({ status }) => status === "done" || status === "reused") ? "done" : "idle"} />}
-      <div className="stage-graph__column">{column.map((stage) => { const status = statusWords(stage, nextIds.has(stage.id)); return <button aria-current={stage.status === "running" ? "step" : undefined} aria-label={[stage.name, status, stage.model, stage.note].filter((line) => line !== null).join(" · ")} aria-pressed={stage.id === selectedId} className="stage" data-status={stage.status} key={stage.id} type="button" onClick={() => onSelect(stage.id)}>
+      <div className="stage-graph__column">{column.map((stage) => { const status = statusWords(stage, nextIds.has(stage.id)); return <button aria-current={stage.status === "running" ? "step" : undefined} aria-label={[stage.name, status, stage.model, stage.note, stage.wait].filter((line) => line !== null).join(" · ")} aria-pressed={stage.id === selectedId} className="stage" data-status={stage.status} key={stage.id} type="button" onClick={() => onSelect(stage.id)}>
         <span className="stage__name"><span aria-hidden="true" style={{ color: `var(${NODE_GLYPHS[stage.kind].token})` }}>{NODE_GLYPHS[stage.kind].glyph}</span> {stage.name}</span>
         <span className="stage__status">{status}</span>
         {stage.model === null ? null : <span>{stage.model}</span>}
         {stage.note === null ? null : <span>{stage.note}</span>}
+        {stage.wait === null ? null : <span data-wait="true">{stage.wait}</span>}
       </button>; })}</div>
     </Fragment>)}
   </div>;
@@ -52,9 +54,10 @@ export function statusWords(stage: StageView, next: boolean): string {
 
 /**
  * Each stage's view: the progress read when it has arrived, and otherwise the run's own event stream, which knows
- * running and done but no times. `now` counts a running stage's time on between two reads.
+ * running and done but no times. `now` counts a running stage's time on between two reads. A wait for a usage limit
+ * (`waits`, by stage) shows only on a stage still running.
  */
-export function stageViews({ workflow, mode, progress, events, now, models, notes }: {
+export function stageViews({ workflow, mode, progress, events, now, models, notes, waits = new Map() }: {
   readonly workflow: WorkflowJson;
   readonly mode: Mode;
   readonly progress: RunProgress | null;
@@ -62,13 +65,15 @@ export function stageViews({ workflow, mode, progress, events, now, models, note
   readonly now: number;
   readonly models: ReadonlyMap<string, string>;
   readonly notes: ReadonlyMap<string, string>;
+  readonly waits?: ReadonlyMap<string, string>;
 }): readonly StageView[] {
   const live = projectLiveState(workflow, events);
   return workflow.nodes.map((node) => {
     const recorded = progress?.stages.find(({ nodeId }) => nodeId === node.id);
     const streamed = live.get(node.id)?.runtimeStatus;
     const status: StageStatus = recorded?.status ?? (streamed === "running" ? "running" : streamed === "completed" ? "done" : streamed === "replayed" ? "reused" : streamed === "failed" ? "failed" : "waiting");
-    return { id: node.id, kind: node.kind, name: stepName(node, mode), status, elapsedMs: recorded === undefined ? null : stageElapsed(recorded, now), model: models.get(node.id) ?? null, note: notes.get(node.id) ?? null };
+    return { id: node.id, kind: node.kind, name: stepName(node, mode), status, elapsedMs: recorded === undefined ? null : stageElapsed(recorded, now), model: models.get(node.id) ?? null, note: notes.get(node.id) ?? null,
+      wait: status === "running" ? waits.get(node.id) ?? null : null };
   });
 }
 

@@ -36,7 +36,7 @@ describe("the run page", () => {
     expect(within(needs).getAllByRole("link").map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
       ["1 question only you can answer, before the tasksAnswer →", "/?run=run-1&view=plan"],
       // The saved plan checks each after its tasks, as part of the work, and records its result (plan-export.ts).
-      ["20 issues the check could not settle: the plan checks them after its tasksSee them →", "/?run=run-1&view=issues"],
+      ["20 issues the check could not settle: the plan checks them after its tasksSee them →", "/?run=run-1&view=issues&verdict=unsettled"],
     ]);
     const issues = await screen.findByRole("region", { name: "Issues · 415 found" });
     expect([...issues.querySelectorAll(".verdict")].map((cell) => cell.textContent)).toEqual(["126confirmed · 1 critical, 21 high, 104 medium", "20unsettled · the check could not settle them",
@@ -657,7 +657,10 @@ describe("the run page", () => {
     visit("?run=run-1");
     render(<App />);
     await waitFor(() => expect(document.querySelector(".run-header .chip")?.textContent).toBe("running"));
+    // Cancel asks once more before it stops the calls in flight.
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(calls).not.toContain("POST /runs/run-1/cancel");
+    fireEvent.click(screen.getByRole("button", { name: "Confirm cancel" }));
     await waitFor(() => expect(document.querySelector(".run-header .chip")?.textContent).toBe("cancelled"));
     expect(await screen.findByRole("region", { name: "Cancelled" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();

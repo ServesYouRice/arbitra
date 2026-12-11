@@ -1,11 +1,22 @@
 import { useEffect, useState, type ReactElement } from "react";
 import type { TraceArtifact, TraceEntry, TracePage } from "@arbitra/schemas/trace-browser.js";
 import { shortPath } from "../../app/format.js";
+import { tokenWords } from "../../app/words.js";
 import { measured } from "../evaluation/api.js";
 import { TraceApi, type TraceFilters } from "./api.js";
 import "./traces.css";
 
 const SHARED_API = new TraceApi();
+/** Typing in "activity contains" asks the server once the typing pauses, not once a key. */
+const ACTIVITY_DEBOUNCE_MS = 250;
+
+/** An attempt's input and output tokens together; unavailable unless the provider reported both (R1). */
+function attemptTokens({ tokenUsage }: TraceEntry["trace"]): { readonly text: string; readonly title: string | undefined } {
+  const input = tokenUsage?.inputTokens ?? null;
+  const output = tokenUsage?.outputTokens ?? null;
+  if (input === null || output === null) return { text: "unavailable", title: undefined };
+  return { text: tokenWords(input + output), title: `${input.toLocaleString("en")} input · ${output.toLocaleString("en")} output` };
+}
 
 /**
  * Recorded model attempts of one run, filterable and paged by the server. With `onSelect`
@@ -25,12 +36,22 @@ function RunTraces({ api, runId, refreshKey, selectedTraceId, onSelect, emptyNot
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [inline, setInline] = useState<TraceEntry | null>(null);
+  // What is typed in "activity contains"; the filter takes it once typing pauses, at once on Enter or when cleared.
+  const [activity, setActivity] = useState("");
   useEffect(() => {
     let active = true; setLoading(true); setError(null);
     void api.list(runId, filters, offset).then((value) => { if (active) { setPage(value); setLoading(false); } }, (cause: unknown) => { if (active) { setError(message(cause)); setLoading(false); } });
     return () => { active = false; };
   }, [api, runId, filters, offset, refreshKey, refresh]);
   const filter = (key: keyof TraceFilters, value: string) => { setFilters((current) => ({ ...current, [key]: value })); setOffset(0); setPage(null); setInline(null); };
+  const applied = filters.activity ?? "";
+  useEffect(() => {
+    if (activity === applied || activity === "") return;
+    const timer = setTimeout(() => filter("activity", activity), ACTIVITY_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [activity, applied]);
+  const typeActivity = (value: string): void => { setActivity(value); if (value === "" && applied !== "") filter("activity", ""); };
+  const flushActivity = (): void => { if (activity !== applied) filter("activity", activity); };
   const select = (label: string, key: keyof TraceFilters, values: readonly string[]) => <label className="field">{label}<select aria-label={label} value={filters[key] ?? ""} onChange={(event) => filter(key, event.target.value)}><option value="">all</option>{values.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>;
   const open = (entry: TraceEntry): void => { if (onSelect === undefined) setInline(entry); else onSelect(entry.traceId); };
   const current = onSelect === undefined ? inline?.traceId ?? null : selectedTraceId;
@@ -42,13 +63,15 @@ function RunTraces({ api, runId, refreshKey, selectedTraceId, onSelect, emptyNot
       {select("model", "modelId", page?.facets.modelIds ?? (filters.modelId ? [filters.modelId] : []))}
       {select("protocol", "protocolId", page?.facets.protocolIds ?? (filters.protocolId ? [filters.protocolId] : []))}
       {select("outcome", "outcome", ["success", "refusal", "error", "cancelled"])}
-      <label className="field">activity contains<input aria-label="activity contains" maxLength={512} value={filters.activity ?? ""} onChange={(event) => filter("activity", event.target.value)} /></label>
+      <label className="field">activity contains<input aria-label="activity contains" maxLength={512} value={activity} onChange={(event) => typeActivity(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); flushActivity(); } }} /></label>
       <button className="button" type="button" onClick={() => setRefresh((value) => value + 1)}>refresh traces</button>
     </div>
-    {loading ? <p role="status">loading traces</p> : error !== null ? <p className="state" data-state="degraded" role="alert">traces unavailable · {error}</p> : page === null ? null : <>
+    {/* While typed words wait for the pause, the last page's count is not this filter's: it is not shown. */}
+    {loading || activity !== applied ? <p role="status">loading traces</p> : error !== null ? <p className="state" data-state="degraded" role="alert">traces unavailable · {error}</p> : page === null ? null : <>
       <p>{page.total} matching model activity attempts · recorded completion order</p>
-      {page.entries.length === 0 ? <p className="state" data-state="unexamined">no recorded attempts match these filters</p> : <div className="table-scroll"><table aria-label="model activity attempts" className="table"><thead><tr><th scope="col">activity / attempt</th><th scope="col">model / protocol</th><th scope="col">outcome</th><th scope="col">duration</th></tr></thead><tbody>
-        {page.entries.map((entry) => <tr data-selected={current === entry.traceId} key={entry.traceId}><td><button aria-label={`${entry.trace.activityId} · attempt ${entry.trace.attempt}`} className="link-button" title={entry.trace.activityId} type="button" aria-pressed={current === entry.traceId} onClick={() => open(entry)}>{shortPath(entry.trace.activityId)} · attempt {entry.trace.attempt}</button></td><td>{entry.trace.modelId}<br />{entry.trace.protocolId}@{entry.trace.protocolVersion}</td><td className={entry.trace.outcome === "success" ? undefined : "state"} data-state={entry.trace.outcome === "refusal" ? "dissent" : entry.trace.outcome === "success" ? undefined : "refuted"}>{entry.trace.outcome}</td><td>{measured(entry.trace.durationMs, "ms")}</td></tr>)}
+      {page.entries.length === 0 ? <p className="state" data-state="unexamined">no recorded attempts match these filters</p> : <div className="table-scroll"><table aria-label="model activity attempts" className="table"><thead><tr><th scope="col">activity / attempt</th><th scope="col">model / protocol</th><th scope="col">outcome</th><th scope="col">duration</th><th scope="col">tokens</th></tr></thead><tbody>
+        {page.entries.map((entry) => { const tokens = attemptTokens(entry.trace); return <tr data-selected={current === entry.traceId} key={entry.traceId}><td><button aria-label={`${entry.trace.activityId} · attempt ${entry.trace.attempt}`} className="link-button" title={entry.trace.activityId} type="button" aria-pressed={current === entry.traceId} onClick={() => open(entry)}>{shortPath(entry.trace.activityId)} · attempt {entry.trace.attempt}</button></td><td>{entry.trace.modelId}<br />{entry.trace.protocolId}@{entry.trace.protocolVersion}</td><td className={entry.trace.outcome === "success" ? undefined : "state"} data-state={entry.trace.outcome === "refusal" ? "dissent" : entry.trace.outcome === "success" ? undefined : "refuted"}>{entry.trace.outcome}</td><td>{measured(entry.trace.durationMs, "ms")}</td>
+          <td className={tokens.text === "unavailable" ? "state" : undefined} data-state={tokens.text === "unavailable" ? "unexamined" : undefined} title={tokens.title}>{tokens.text}</td></tr>; })}
       </tbody></table></div>}
       <nav aria-label="trace pages" className="actions"><button className="button" type="button" disabled={offset === 0} onClick={() => { setOffset(Math.max(0, offset - 25)); setInline(null); }}>previous attempts</button><button className="button" type="button" disabled={page.nextOffset === null} onClick={() => { if (page.nextOffset !== null) { setOffset(page.nextOffset); setInline(null); } }}>next attempts</button></nav>
     </>}

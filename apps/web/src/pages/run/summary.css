@@ -52,6 +52,10 @@
 .verdict__words { color: var(--body); font: 400 var(--t-micro)/var(--lh-tight) var(--font-body); }
 .verdict__word { color: var(--ink); font-family: var(--font-data); }
 .verdict[data-verdict="confirmed"] .verdict__word { color: var(--verified); }
+/* On the Summary each count is a link to its verdict on the Issues tab: its word is underlined, as a link's is. */
+a.verdict { text-decoration: none; }
+a.verdict .verdict__word { text-decoration: underline; text-underline-offset: 2px; }
+a.verdict:hover { background: var(--sunken); }
 
 .ran-facts dd { color: var(--ink); }
 .gate-code { display: inline-flex; gap: var(--s1); margin-inline-end: var(--s2); }

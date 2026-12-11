@@ -6,7 +6,10 @@ test.describe("run lifecycle controls", () => {
     const runId = await createRun(request, "feature-slow");
     await open(page, runId, "summary");
     await expect(stateChip(page)).toHaveText("running");
+    // Cancel asks once more before it stops the calls in flight; the safe choice keeps the run going.
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Keep running", exact: true })).toBeFocused();
+    await page.getByRole("button", { name: "Confirm cancel", exact: true }).click();
     await expect(stateChip(page)).toHaveText("cancelled");
     await expect(page.getByRole("region", { name: "Cancelled" })).toContainText("The run was cancelled. What it finished is kept: resume it from the header");
     await shot(page, testInfo, "lifecycle-01-cancelled");

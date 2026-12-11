@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactElement } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import type { RunOverview, RunResource } from "../../api/runs.js";
 import { useApis } from "../../app/apis.js";
 import { basename, formatTime, isActive } from "../../app/format.js";
@@ -18,6 +18,10 @@ const NEW_RUN: Readonly<Record<Mode, string>> = Object.freeze({ audit: "New audi
  * like a finished one, or like a failed one that resuming cannot help. A blocked run's decisions are in the banner
  * beneath this, with its resume. A resume refused because the project's files changed names them, and for a model
  * Audit offers a new audit of the project as it is now that reuses what the run finished.
+ *
+ * Cancel asks once more (`Confirm cancel` or `Keep running`): it stops the calls in flight, and the run helper never
+ * resumes a cancelled run, so a stray click on a run of hours would leave it stopped until someone noticed (owner's
+ * decision, December 11, 2026).
  */
 export function RunHeader({ runId, mode, resource, overview, overviewError = null, reason, streamError, files, onChanged }: {
   readonly runId: string;
@@ -45,6 +49,13 @@ export function RunHeader({ runId, mode, resource, overview, overviewError = nul
   // A working state that this arbitra is not executing: run elsewhere (such as the CLI) or interrupted when its
   // process stopped. Cancel cannot reach it; resume is the way on, and the Summary says why.
   const elsewhere = isActive(state) && overview !== null && !overview.live;
+  const cancellable = isActive(state) && !elsewhere;
+  const [confirming, setConfirming] = useState(false);
+  const keep = useRef<HTMLButtonElement>(null);
+  // A cancel asked for and not confirmed does not outlive the working state it was asked in.
+  useEffect(() => { if (!cancellable) setConfirming(false); }, [cancellable]);
+  // The safe choice takes the focus, so a second Enter keeps the run going.
+  useEffect(() => { if (confirming) keep.current?.focus(); }, [confirming]);
   // The server says `resumable` of every run that is not done; whether resuming a failed one can help is in its reason.
   const helps = state !== "FAILED" || failureWords(reason ?? overview?.reason ?? null, mode).resumable;
   const resumable = resource?.resumable === true && state !== null && helps && (elsewhere || ["CANCELLED", "FAILED", "SUSPENDED_BUDGET", "SUSPENDED_RATE_LIMIT"].includes(state));
@@ -63,7 +74,10 @@ export function RunHeader({ runId, mode, resource, overview, overviewError = nul
       <h1 className="page-title">{project} · {MODE_WORDS[mode]}</h1>
       <StateChip state={state} />
       <div className="actions">
-        {isActive(state) && !elsewhere ? <button className="button" disabled={busy} type="button" onClick={() => { void act(() => runs.cancel(runId)); }}>Cancel</button> : null}
+        {!cancellable ? null : confirming ? <>
+          <button className="button" disabled={busy} type="button" onClick={() => { void act(() => runs.cancel(runId)).then(() => setConfirming(false)); }}>Confirm cancel</button>
+          <button className="button" disabled={busy} ref={keep} type="button" onClick={() => setConfirming(false)}>Keep running</button>
+        </> : <button className="button" disabled={busy} type="button" onClick={() => setConfirming(true)}>Cancel</button>}
         {resumable && state === "SUSPENDED_BUDGET" && typeof limit === "number" ? <form className="raise-limit" onSubmit={(event) => { event.preventDefault(); void act(() => runs.resume(runId, raised)); }}>
           <label className="field">token limit · now {tokens(limit)}<input aria-label="new token limit" min={limit + 1} step={1_000_000} type="number" value={raised} onChange={(event) => setRaised(Number(event.target.value))} /></label>
           <button className="button button--primary" disabled={busy || !(raised > limit)} type="submit">Raise to {tokens(raised)} and resume</button>

@@ -1,24 +1,32 @@
-import { useState, type ReactElement } from "react";
-import { useLoaded, type PlanResultRecord } from "../../api/runs.js";
+import "./results.css";
+import { Fragment, useMemo, useState, type ReactElement } from "react";
+import { useLoaded, type PlanOutline, type PlanResultRecord } from "../../api/runs.js";
 import { useApis } from "../../app/apis.js";
 import { formatTime } from "../../app/format.js";
 import { Link } from "../../app/router.js";
 import { counted, RESULT_WORDS, severityWord } from "../../app/words.js";
+import { holdsWords } from "./find.js";
 import { bySeverity } from "./issues.js";
 
 type Entry = PlanResultRecord["issues"][number];
+type Found = PlanResultRecord["foundWhileFixing"][number];
+/** The issues and tasks the run's plan holds, by ID: an entry's issue and task link to them only when they are its own. */
+interface Known { readonly issues: ReadonlySet<string>; readonly tasks: ReadonlySet<string> }
 
 /**
  * What came of carrying out the plan, from the `results.json` the coding agent writes into the saved plan's folder:
  * the counts first, the entries that break the file's rules (folded), then each issue under what the agent recorded
  * (fixed, no change needed, not reproducible, blocked, or a result in its own words), whether a test failed before the
  * fix and whether the fix was checked end to end, and the defects it found while fixing. The proofs are one click down.
+ * Each issue links to its record and each task to the plan's; Find and "Not proven by test" narrow the entries.
  * Until the file exists the tab says so and how it comes to exist; "Read results again" reads the folder afresh.
  */
 export function ResultsTab({ runId, planned }: { readonly runId: string; readonly planned: boolean }): ReactElement {
   const { runs } = useApis();
   const [version, setVersion] = useState(0);
   const read = useLoaded(planned ? `plan-results:${runId}` : null, () => runs.planResults(runId), version);
+  const outline = useLoaded(planned ? `plan-outline:${runId}` : null, () => runs.planOutline(runId)).value;
+  const known = useMemo(() => knownOf(outline), [outline]);
   const again = <button className="button" disabled={read.loading} type="button" onClick={() => setVersion((value) => value + 1)}>Read results again</button>;
   if (!planned) return <section aria-label="results" className="summary"><p className="state" data-state="unexamined">This run has no plan, so there is nothing to carry out.</p></section>;
   if (read.value === null && read.error === null) return <section aria-label="results" className="summary"><p role="status">reading the results</p></section>;
@@ -32,7 +40,17 @@ export function ResultsTab({ runId, planned }: { readonly runId: string; readonl
       <div className="actions">{again}</div>
     </div>
   </section>;
-  return <section aria-label="results" className="summary"><Carried record={record} again={again} /></section>;
+  return <section aria-label="results" className="summary"><Carried runId={runId} record={record} known={known} again={again} /></section>;
+}
+
+/**
+ * The plan's own tasks and the issues they fix or check after them, from its order of work. Until it is read (or when
+ * it cannot be) nothing links: an entry the executing agent wrote that names no issue or task of the plan, or names a
+ * check (`check 01`) rather than a task, never leads to a record that does not exist.
+ */
+function knownOf(outline: PlanOutline | null): Known {
+  if (outline === null) return { issues: new Set(), tasks: new Set() };
+  return { issues: new Set([...outline.tasks.flatMap(({ issues }) => issues), ...outline.checks.map(({ candidateId }) => candidateId)]), tasks: new Set(outline.tasks.map(({ id }) => id)) };
 }
 
 /** The groups an entry falls in, in this order; a result the agent wrote in its own words keeps its words. */
@@ -63,12 +81,25 @@ function workLine(entries: readonly Entry[], checks: boolean): string | null {
   return `${head}: ${parts.join(", ")}${!checks && wrong === 0 ? "; none turned out wrong" : ""}.`;
 }
 
-function Carried({ record, again }: { readonly record: PlanResultRecord; readonly again: ReactElement }): ReactElement {
+/** Whether an entry holds every word of Find in its issue, title, task, result, test or proof, and lacks a test's proof when only those are asked for. */
+function kept(entry: Entry | Found, query: string, unproven: boolean): boolean {
+  return (!unproven || entry.failedBefore !== true) && holdsWords("issue" in entry ? [entry.issue, entry.title, entry.task, entry.result, entry.test, entry.proof] : [entry.title, entry.where, entry.result, entry.test, entry.proof], query);
+}
+
+function Carried({ runId, record, known, again }: { readonly runId: string; readonly record: PlanResultRecord; readonly known: Known; readonly again: ReactElement }): ReactElement {
+  const [query, setQuery] = useState("");
+  const [unproven, setUnproven] = useState(false);
   const { summary } = record;
-  const own = record.issues.filter(({ result }) => result !== null && !(GROUPS as readonly string[]).includes(result));
-  const unreported = record.issues.filter(({ result }) => result === null);
+  const filtering = query.trim() !== "" || unproven;
+  const entries = filtering ? record.issues.filter((entry) => kept(entry, query, unproven)) : record.issues;
+  const found = filtering ? record.foundWhileFixing.filter((entry) => kept(entry, query, unproven)) : record.foundWhileFixing;
+  const own = (list: readonly Entry[]) => list.filter(({ result }) => result !== null && !(GROUPS as readonly string[]).includes(result));
+  const unreported = (list: readonly Entry[]) => list.filter(({ result }) => result === null);
   const checks = record.issues.filter(({ task }) => /^check\b/u.test(task ?? ""));
   const lines = [workLine(record.issues.filter((entry) => !checks.includes(entry)), false), workLine(checks, true)].filter((line) => line !== null);
+  const total = record.issues.length + record.foundWhileFixing.length;
+  const group = (title: string, of: (list: readonly Entry[]) => readonly Entry[], ownWords = false) =>
+    <ResultGroup key={title} runId={runId} known={known} title={title} entries={of(entries)} total={filtering ? of(record.issues).length : null} ownWords={ownWords} />;
   return <>
     <div className="summary-section">
       <div className="summary-section__head"><h2 className="panel-title">Results · {counted(summary.reported, "issue")} reported of {summary.issues}</h2>{again}</div>
@@ -83,12 +114,18 @@ function Carried({ record, again }: { readonly record: PlanResultRecord; readonl
       {lines.map((line) => <p className="prose" key={line}>{line}</p>)}
     </div>
     <Invalid entries={record.invalid ?? []} />
-    {GROUPS.map((result) => <ResultGroup key={result} title={RESULT_WORDS[result] ?? result} entries={record.issues.filter((entry) => entry.result === result)} />)}
-    <ResultGroup title="As the agent wrote it" entries={own} ownWords />
-    <ResultGroup title="Not reported yet" entries={unreported} />
-    {record.foundWhileFixing.length === 0 ? null : <section aria-labelledby="found-fixing-title" className="summary-section">
-      <h2 className="panel-title" id="found-fixing-title">Found while fixing · {record.foundWhileFixing.length.toLocaleString("en")}</h2>
-      <ul className="result-list">{record.foundWhileFixing.map((entry, index) => <li data-severity={entry.severity ?? undefined} key={index}>
+    {total === 0 ? null : <div className="results-find">
+      <label className="results-find__words">Find<input placeholder="issue, task or words" type="search" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
+      <button aria-pressed={unproven} className="button results-find__toggle" type="button" onClick={() => setUnproven((value) => !value)}>Not proven by test</button>
+      {filtering ? <p className="data" role="status">{(entries.length + found.length).toLocaleString("en")} of {total.toLocaleString("en")} match</p> : null}
+    </div>}
+    {filtering && entries.length + found.length === 0 ? <p className="state" data-state="unexamined">No entry matches.</p> : null}
+    {GROUPS.map((result) => group(RESULT_WORDS[result] ?? result, (list) => list.filter((entry) => entry.result === result)))}
+    {group("As the agent wrote it", own, true)}
+    {group("Not reported yet", unreported)}
+    {found.length === 0 ? null : <section aria-labelledby="found-fixing-title" className="summary-section">
+      <h2 className="panel-title" id="found-fixing-title">Found while fixing · {counts(found.length, filtering ? record.foundWhileFixing.length : null)}</h2>
+      <ul className="result-list">{found.map((entry, index) => <li data-severity={entry.severity ?? undefined} key={index}>
         <span className="result-list__title">{entry.title}</span>
         <span className="result-list__facts">{[entry.severity === null ? null : severityWord(entry.severity), entry.where, entry.result === null ? null : RESULT_WORDS[entry.result]?.toLowerCase() ?? entry.result, proven(entry.failedBefore)].filter((part) => part !== null).join(" · ")}</span>
         <Proof test={entry.test} proof={entry.proof} />
@@ -118,18 +155,26 @@ function Invalid({ entries }: { readonly entries: NonNullable<PlanResultRecord["
 
 function proven(failedBefore: boolean | null): string | null { return failedBefore === true ? "a test failed first" : failedBefore === false ? "no test could show it" : null; }
 
-/** One result's entries, most severe first, the first ten until "Show all" is asked for. */
-function ResultGroup({ title, entries, ownWords = false }: { readonly title: string; readonly entries: readonly Entry[]; readonly ownWords?: boolean }): ReactElement | null {
+/** A count, or while Find or the filter narrows the entries, how many of how many. */
+function counts(shown: number, total: number | null): string { return total === null ? shown.toLocaleString("en") : `${shown.toLocaleString("en")} of ${total.toLocaleString("en")}`; }
+
+/**
+ * One result's entries, most severe first, the first ten until "Show all" is asked for. Each issue links to its record
+ * and its task to the plan's, where the plan holds them; `total` is the group's count before Find narrowed it.
+ */
+function ResultGroup({ runId, known, title, entries, total, ownWords = false }: { readonly runId: string; readonly known: Known; readonly title: string; readonly entries: readonly Entry[]; readonly total: number | null; readonly ownWords?: boolean }): ReactElement | null {
   const [all, setAll] = useState(false);
   if (entries.length === 0) return null;
   const id = `results-${title.toLowerCase().replace(/\W+/gu, "-")}`;
   const sorted = bySeverity(entries.map((entry) => ({ issue: { severity: entry.severity ?? "informational" }, entry }))).map(({ entry }) => entry);
   const shown = all ? sorted : sorted.slice(0, RESULT_PAGE);
   return <section aria-labelledby={id} className="summary-section">
-    <h2 className="panel-title" id={id}>{title} · {entries.length.toLocaleString("en")}</h2>
+    <h2 className="panel-title" id={id}>{title} · {counts(entries.length, total)}</h2>
     <ul className="result-list">{shown.map((entry) => <li data-severity={entry.severity ?? undefined} key={`${entry.issue}:${entry.task ?? ""}`}>
-      <span className="result-list__title">{entry.title ?? entry.issue}</span>
-      <span className="result-list__facts">{[entry.severity === null ? null : severityWord(entry.severity), entry.task, ownWords ? entry.result : null, proven(entry.failedBefore), entry.checkedEndToEnd === true ? "checked end to end" : null].filter((part) => part !== null).join(" · ")}</span>
+      {known.issues.has(entry.issue) ? <Link className="result-list__title" to={{ page: "run", runId, tab: "issues", item: `issue:${entry.issue}` }}>{entry.title ?? entry.issue}</Link>
+        : <span className="result-list__title">{entry.title ?? entry.issue}</span>}
+      <span className="result-list__facts">{[entry.severity === null ? null : severityWord(entry.severity), entry.task === null ? null : known.tasks.has(entry.task) ? <Link to={{ page: "run", runId, tab: "plan", item: `trace:task:${entry.task}` }}>{entry.task}</Link> : entry.task,
+        ownWords ? entry.result : null, proven(entry.failedBefore), entry.checkedEndToEnd === true ? "checked end to end" : null].filter((part) => part !== null).map((part, index) => <Fragment key={index}>{index === 0 ? "" : " · "}{part}</Fragment>)}</span>
       <Proof test={entry.test} proof={entry.proof} />
     </li>)}</ul>
     {shown.length < sorted.length ? <button className="link-button more-link" type="button" onClick={() => setAll(true)}>Show all {sorted.length.toLocaleString("en")}</button> : null}

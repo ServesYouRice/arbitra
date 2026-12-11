@@ -67,6 +67,9 @@ monochrome terminal and colour-vision deficiency, and it keeps red free to mean 
 - **Body** — IBM Plex Sans 400, 16px / 1.62, max 66ch. Prose only.
 - **Data** — IBM Plex Mono 400, `font-variant-numeric: tabular-nums`, tracking `+0.03em`.
 
+The web app bundles the faces it uses (Mono 400, 500, 600; Sans 400, 600; Latin subset, woff2;
+`apps/web/src/app/fonts.css`), so a computer without IBM Plex installed shows them too.
+
 Setting headings in mono is deliberate: a tool whose output is a rendered directory of
 Markdown should not set its headings in a marketing grotesque.
 
@@ -107,7 +110,7 @@ one job, and each addressable; Settings joined them in November 2026:
 | Run | `?run=<id>&view=<tab>&item=<kind>:<id>` | One run: header, the decisions it waits on, the tabs its mode has, one details panel |
 | New run | `?page=new-run&from=<lineup>` | One lineup on one page: the project, how thorough (a card per depth, with each step's model and effort and what a run will use, from measured runs), the steps, each with its model and effort changed in place, what to read and what goes into the plan; checked by the orchestrator's preflight as it is filled in, saved when started |
 | Workflows | `?page=workflows` | The workflow graph editor |
-| Settings | `?page=settings` | This computer's settings, each saved as it is changed: whether the run helper resumes stopped runs, and its model |
+| Settings | `?page=settings` | This computer's settings, each saved as it is changed: whether the run helper resumes stopped runs, and its model; and the theme, light, dark or the system's, which the browser keeps |
 
 A run page reads top to bottom:
 
@@ -140,7 +143,9 @@ A run page reads top to bottom:
 - **Details panel.** Whatever is selected (a node, an issue, a plan step, a model attempt,
   an artifact), shown from the run's own records. It sits beside the tab, 360–440px, behind
   a 1px hairline, and exists only while something is selected. Below 1180px it is a modal
-  drawer from the right; below 900px the page is a single column.
+  drawer from the right over a backdrop that closes it, with focus kept inside; below 900px
+  the page is a single column. Opened from the Issues or Plan list, it steps through that list
+  as shown (Previous, Next, `j` and `k`).
 
 Panel padding is `--s4`; page content stops at 1480px. Sections are separated by a hairline,
 never a gap alone and never a shadow.

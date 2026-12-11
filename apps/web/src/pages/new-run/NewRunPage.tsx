@@ -15,7 +15,7 @@ import { alsoReadOf, getIn, modeOf, placeholders, setIn, suggestedName, withAlso
 import { DEFAULT_START, SCRIPTED_AUDIT, TEMPLATES } from "./templates.js";
 import { isDepthLineup } from "./depth.js";
 import { knownFiles, leftOut, reading, withPath, withTests } from "./reading.js";
-import { HowThorough, PlanScope, StepsList } from "./HowThorough.js";
+import { chosenTokens, HowThorough, PlanScope, StepsList } from "./HowThorough.js";
 import { AlsoRead, OverLimit, WhatToRead } from "./WhatToRead.js";
 import { antigravityState, missingClis, offeredModels, ThisComputer, type DetectedEnvironment } from "./ThisComputer.js";
 import type { UsageWindows, WindowsState } from "./windows.js";
@@ -282,8 +282,13 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
   const transports = new Set(modelProfiles(draft).map(({ transport }) => transport));
   const keyVariables = ((getIn(draft, ["workflow", "modelExecution", "endpoints"]) ?? []) as readonly { readonly apiKeyEnvVar?: unknown }[]).flatMap(({ apiKeyEnvVar }) => typeof apiKeyEnvVar === "string" ? [apiKeyEnvVar] : []);
   const auditors = result?.estimate?.estimate.auditors ?? null;
-  let step = 0;
-  const number = (): number => { step += 1; return step; };
+  const parts = partsOf(mode, scripted);
+  const part = (id: string): { readonly id: string; readonly number: number; readonly title: string } => { const index = parts.findIndex((entry) => entry.id === id); return { id, number: index + 1, title: parts[index]?.title ?? id }; };
+  const has = (id: string): boolean => parts.some((entry) => entry.id === id);
+  // What the project reads, as the project's own line says it, and the chosen depth's tokens where runs measured them.
+  const estimate = checkError === null && result?.estimateError === null ? result.estimate?.estimate : undefined;
+  const summary = project === "" || estimate === undefined ? null
+    : [counted(read?.files ?? estimate.files, alsoReadOf(draft).length === 0 ? "source file" : "file"), `${(read?.lines ?? estimate.lines).toLocaleString("en")} lines`, chosenTokens(draft, lines)].filter((words) => words !== null).join(" · ");
 
   return <div className="new-run">
     <div className="page-head"><div className="page-head__text">
@@ -292,8 +297,9 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
     </div></div>
     {loadError === null ? null : <p className="state" data-state="degraded" role="alert">The lineup could not be loaded · {loadError}</p>}
     {loaded === null ? loadError === null ? <p className="state" data-state="unexamined" role="status">loading the lineup</p> : null : <>
+    <SectionStrip parts={parts} summary={summary} />
 
-    <Section number={number()} title="Project" id="project">
+    <Section {...part("project")}>
       <div className="repository-row">
         <input aria-label="project folder" className="project-input" list="recent-projects" placeholder="the project's folder" spellCheck={false} value={repository} onChange={(event) => setRepository(event.target.value)} />
         <button className="button" disabled={picking} type="button" onClick={() => { void browse(); }}>{picking ? "choose the folder in the window that opened" : "Browse…"}</button>
@@ -304,7 +310,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
       {pickFailure === null ? null : <p className="state" data-state="degraded" role="alert">{pickFailure}</p>}
     </Section>
 
-    {mode === "audit" ? <Section number={number()} title="How thorough" id="thorough">
+    {mode === "audit" ? <Section {...part("thorough")}>
       {scripted ? <div className="lineup-cards"><div className="lineup-card" data-chosen="true">
         <span className="lineup-card__head"><span className="lineup-card__name">Scripted detectors</span><span className="lineup-card__tag">no model calls</span></span>
         <span className="lineup-card__when">Fixed detectors stand in for the finders. Nothing is spent: the run shows the steps work, not what models find.</span>
@@ -318,7 +324,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
         <ChangeModels draft={draft} edit={edit} offered={offered} />
       </details>}
       {scripted ? null : <WhenRunOut draft={draft} setDraft={setDraft} offered={offered} />}
-    </Section> : <Section number={number()} title={mode === "feature" ? "What to plan" : "What to test"} id="what">
+    </Section> : <Section {...part("what")}>
       {mode === "feature" ? <FeatureFields draft={draft} edit={edit} /> : <TestingFields draft={draft} edit={edit} />}
       <LineupChoice startKey={startKey} graph={graph} loaded={loaded} configurations={configurations} onChoose={(key) => navigate({ page: "new-run", from: key, graph: null }, { replace: true })} />
       <OpenValues open={open} />
@@ -329,11 +335,11 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
       <WhenRunOut draft={draft} setDraft={setDraft} offered={offered} />
     </Section>}
 
-    {mode === "audit" && !scripted ? <Section number={number()} title="Steps" id="steps">
+    {has("steps") ? <Section {...part("steps")}>
       <StepsList draft={draft} setDraft={setDraft} offered={offered} />
     </Section> : null}
 
-    <Section number={number()} title="What to read" id="read">
+    <Section {...part("read")}>
       {files === null && result?.folders !== undefined ? <OverLimit folders={result.folders.folders} complete={result.folders.complete} limit={Number(/REPOSITORY_FILE_LIMIT_EXCEEDED:(\d+)/u.exec(result.estimateError ?? "")?.[1] ?? 1_000)}
         exclude={exclude} onExclude={(next) => setDraft((current) => withExclude(current, next))} />
         : files === null ? <p className="note">{project === "" ? "Choose the project to see its folders, its tests and what each holds of the estimate." : result?.estimate == null ? "The folders show once the project is read." : `${counted(result.estimate.estimate.files, "file")} · ${result.estimate.estimate.lines.toLocaleString("en")} lines`}</p>
@@ -341,7 +347,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
       {mode === "testing" ? null : <AlsoRead kinds={alsoReadOf(draft)} onChange={(kind, on) => setDraft((current) => withAlsoRead(current, kind, on))} />}
     </Section>
 
-    {mode === "audit" && !scripted ? <Section number={number()} title="What goes into the plan" id="plan-scope">
+    {has("plan-scope") ? <Section {...part("plan-scope")}>
       <PlanScope draft={draft} setDraft={setDraft} />
     </Section> : null}
 
@@ -357,8 +363,8 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
         onUseLimit={(value) => { autoLimit.current = value; edit(TOKEN_LIMIT, value); }} onImport={(file) => { void importFile(file); }} />
     </details>
 
-    <section aria-label="start" className="start-bar">
-      <Readiness project={project} checking={checking || !fresh} error={checkError} result={fresh ? result : null} open={open} lines={read?.lines ?? null} missing={missingClis(environment, transports)} />
+    <section aria-label="start" className="start-bar" id="start" tabIndex={-1}>
+      <Readiness project={project} checking={checking || !fresh} error={checkError} result={fresh ? result : null} open={open} fillIn={mode === "audit" ? "thorough" : "what"} lines={read?.lines ?? null} missing={missingClis(environment, transports)} />
       <div className="actions">
         <button className="button button--primary" disabled={busy !== null || project === ""} type="button" onClick={() => { void start(); }}>{busy === "starting" ? "starting" : busy === "saving" && naming === null ? "saving" : START[mode]}</button>
         {naming === null ? <button className="button" disabled={busy !== null} type="button" onClick={() => setNaming(loaded?.savedId != null ? loaded.name : `${project === "" ? "" : `${projectName(project)} · `}${String(draft["auditDepth"] ?? mode)}`)}>{loaded?.savedId != null ? `Save changes to “${loaded.name}”` : "Save as a lineup"}</button>
@@ -388,9 +394,57 @@ function rememberRepository(path: string): void {
   try { localStorage.setItem(RECENT_REPOSITORIES, JSON.stringify([path, ...recentRepositories().filter((entry) => entry !== path)].slice(0, 8))); } catch { /* not kept */ }
 }
 
+/** A numbered section of the page: its title, and the shorter name the strip under the heading gives it. */
+interface Part { readonly id: string; readonly title: string; readonly short: string }
+
+/**
+ * The numbered sections the page shows for a lineup, in order. A scripted Audit has no steps and no plan to scope; a
+ * Feature or Testing run says what to plan or test where an Audit says how thorough, and has neither either.
+ */
+function partsOf(mode: Mode, scripted: boolean): readonly Part[] {
+  const models = mode === "audit" && !scripted;
+  const what = mode === "feature" ? "What to plan" : "What to test";
+  return [
+    { id: "project", title: "Project", short: "Project" },
+    mode === "audit" ? { id: "thorough", title: "How thorough", short: "How thorough" } : { id: "what", title: what, short: what },
+    ...models ? [{ id: "steps", title: "Steps", short: "Steps" }] : [],
+    { id: "read", title: "What to read", short: "What to read" },
+    ...models ? [{ id: "plan-scope", title: "What goes into the plan", short: "Plan" }] : [],
+  ];
+}
+
+/**
+ * Where each section is, in one line under the heading, then what the project reads once it is read. It scrolls with
+ * the page: a strip held over the form would cover its controls.
+ */
+function SectionStrip({ parts, summary }: { readonly parts: readonly Part[]; readonly summary: string | null }): ReactElement {
+  return <nav aria-label="sections" className="section-strip">
+    <ol className="section-strip__list">
+      {parts.map(({ id, short }, index) => <li key={id}><SectionLink to={id}>{`${index + 1} ${short}`}</SectionLink></li>)}
+      <li><SectionLink to="computer">This computer</SectionLink></li>
+      <li><SectionLink to="start">Start</SectionLink></li>
+    </ol>
+    {summary === null ? null : <p className="data section-strip__summary">{summary}</p>}
+  </nav>;
+}
+
+/**
+ * A jump to a section of this page, which takes the focus with it. The address keeps no fragment: the step in the
+ * history a fragment adds would ask to discard an edited lineup.
+ */
+function SectionLink({ to, children }: { readonly to: string; readonly children: ReactNode }): ReactElement {
+  return <a href={`#${to}`} onClick={(event) => {
+    event.preventDefault();
+    const target = document.getElementById(to);
+    if (target === null) return;
+    target.scrollIntoView({ block: "start" });
+    target.focus({ preventScroll: true });
+  }}>{children}</a>;
+}
+
 function Section({ number, title, id, aside, children }: { readonly number?: number; readonly title: string; readonly id: string; readonly aside?: ReactNode; readonly children: ReactNode }): ReactElement {
   const heading = <h2 className="panel-title" id={`${id}-title`}>{number === undefined ? title : `${number} · ${title}`}</h2>;
-  return <section aria-labelledby={`${id}-title`} className="form-section">{aside === undefined ? heading : <div className="form-section__head">{heading}{aside}</div>}{children}</section>;
+  return <section aria-labelledby={`${id}-title`} className="form-section" id={id} tabIndex={-1}>{aside === undefined ? heading : <div className="form-section__head">{heading}{aside}</div>}{children}</section>;
 }
 
 /** The project in one line once it is read: how much the run reads, or what stopped the reading, in words. */
@@ -447,24 +501,26 @@ function missingWords(missing: readonly { readonly name: string; readonly state:
 }
 
 /**
- * Whether the run can start, said once beside Start in one line: what is missing, pointing up to where it shows.
- * This computer's problems are not repeated; the lineup's own are listed one line each; every recorded code, and
- * the notes the check adds, are one click down.
+ * Whether the run can start, said once beside Start in one line: what is missing, with a link up to where it shows
+ * (`fillIn` is the section that lists the values still to fill in). This computer's problems are not repeated; the
+ * lineup's own are listed one line each; every recorded code, and the notes the check adds, are one click down.
  */
-function Readiness({ project, checking, error, result, open, lines, missing }: { readonly project: string; readonly checking: boolean; readonly error: string | null; readonly result: PreflightResult | null; readonly open: readonly string[]; readonly lines: number | null; readonly missing: readonly { readonly name: string; readonly state: string }[] }): ReactElement {
+function Readiness({ project, checking, error, result, open, fillIn, lines, missing }: { readonly project: string; readonly checking: boolean; readonly error: string | null; readonly result: PreflightResult | null; readonly open: readonly string[]; readonly fillIn: string; readonly lines: number | null; readonly missing: readonly { readonly name: string; readonly state: string }[] }): ReactElement {
+  const unread = <>Not ready: <SectionLink to="project">the project could not be read</SectionLink> (above).</>;
   if (project === "") return <p className="note">Choose the project first.</p>;
-  if (error !== null) return <p className="state" data-state="refuted">Not ready: the project could not be read (above).</p>;
+  if (error !== null) return <p className="state" data-state="refuted">{unread}</p>;
   if (result === null) return <p className="note" role="status">{checking ? "checking…" : ""}</p>;
   const errors = result.diagnostics.filter(({ severity }) => severity === "error");
   const warnings = result.diagnostics.filter(({ severity }) => severity === "warning");
   const computer = errors.filter(({ scope, code }) => scope === "environment" && code.startsWith("SUBSCRIPTION_CLI_"));
   const others = errors.filter((item) => !computer.includes(item));
   const ready = result.ready && open.length === 0 && lines !== 0;
-  const headline = ready ? "Ready to start." : result.estimateError !== null ? "Not ready: the project could not be read (above)."
-    : lines === 0 ? "Not ready: everything is left out."
-    : computer.length > 0 ? `Not ready: ${missing.length === 0 ? `${counted(computer.length, "problem")} with the CLIs on this computer` : missingWords(missing)}; see This computer above.`
+  const headline: ReactNode = ready ? "Ready to start." : result.estimateError !== null ? unread
+    : lines === 0 ? <>Not ready: <SectionLink to="read">everything is left out</SectionLink>.</>
+    : computer.length > 0 ? <>Not ready: {missing.length === 0 ? `${counted(computer.length, "problem")} with the CLIs on this computer` : missingWords(missing)}; see <SectionLink to="computer">This computer</SectionLink> above.</>
     : !result.valid ? `Not ready: ${counted(errors.length, "problem")} in the lineup.`
-    : errors.length > 0 ? `Not ready: ${counted(errors.length, "problem")} on this computer.` : `Not ready: ${counted(open.length, "value")} still to fill in.`;
+    : errors.length > 0 ? <>Not ready: <SectionLink to="computer">{counted(errors.length, "problem")} on this computer</SectionLink>.</>
+    : <>Not ready: <SectionLink to={fillIn}>{counted(open.length, "value")} still to fill in</SectionLink>.</>;
   return <div aria-label="check result" className="readiness" role="region">
     <p className="state" data-state={ready ? "verified" : "refuted"}>{headline}{result.modelBacked === false ? " It calls no model: scripted detectors." : ""}</p>
     {others.length === 0 ? null : <ul aria-label="problems" className="plain-list diagnostics">{others.map((item, index) => <li className="diagnostic__words" key={`${item.code}-${index}`}>{item.message}</li>)}</ul>}

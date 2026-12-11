@@ -24,14 +24,23 @@
 .plan-answer > span { display: grid; gap: var(--s1); min-width: 0; overflow-wrap: anywhere; }
 .plan-answer > input { width: var(--s4); height: var(--s4); min-height: 0; margin: 0; padding: 0; flex: none; accent-color: var(--ink); }
 .plan-answers__together { display: grid; gap: var(--s1); }
+/* The questions fold away under their title, so the tab below reads without scrolling past them; the count stays. */
+.plan-answers__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s3); }
+.plan-answers__toggle { min-height: var(--s5); padding: 0 var(--s3); }
+.plan-answers__body { display: grid; gap: var(--s2); min-width: 0; }
+.plan-answers__body[hidden] { display: none; }
 
 .run-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-items: start; }
 .run-body[data-details="true"] { grid-template-columns: minmax(0, 1fr) minmax(360px, 440px); }
 .run-main { min-width: 0; }
 
 .details { position: sticky; top: var(--s3); display: grid; align-content: start; gap: var(--s3); max-height: calc(100vh - var(--s5)); overflow: auto; padding: var(--s4); background: var(--surface); border: var(--hairline) solid var(--line); }
-.details__head { display: flex; align-items: start; justify-content: space-between; gap: var(--s2); padding-block-end: var(--s2); border-block-end: var(--hairline) solid var(--line); }
-.details__title { font: 600 var(--t-micro)/var(--lh-tight) var(--font-display); overflow-wrap: anywhere; }
+.details__head { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: var(--s2); padding-block-end: var(--s2); border-block-end: var(--hairline) solid var(--line); }
+.details__title { flex: 1 1 12rem; min-width: 0; font: 600 var(--t-micro)/var(--lh-tight) var(--font-display); overflow-wrap: anywhere; }
+/* Previous · 3 of 36 · Next, then close: they wrap under a long title rather than push the drawer wider. */
+.details__actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: var(--s2); margin-inline-start: auto; }
+.details__position { font: 400 var(--t-micro)/var(--lh-tight) var(--font-data); font-variant-numeric: tabular-nums; color: var(--body); white-space: nowrap; }
+.details__step[aria-disabled="true"] { color: var(--mute); cursor: not-allowed; }
 .details__body { display: grid; align-content: start; gap: var(--s3); min-width: 0; }
 .details__kind { font: 400 var(--t-micro)/var(--lh-tight) var(--font-data); color: var(--ink); }
 .details-stack { display: grid; gap: var(--s3); min-width: 0; font: 400 var(--t-micro)/var(--lh-tight) var(--font-data); }
@@ -41,6 +50,9 @@
 
 .activity { display: grid; gap: var(--s5); }
 .artifact-index > li[data-selected="true"] { background: var(--sunken); }
+
+/* The page behind the drawer, dimmed in its own ground colour; a click on it closes the drawer. Drawn only while the panel is a drawer. */
+.details-backdrop { position: fixed; inset: 0; z-index: 19; background: var(--ground); opacity: 0.72; }
 
 /* Below 1180px the details panel covers the page from the right, as a modal drawer. */
 @media (max-width: 1180px) {

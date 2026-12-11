@@ -4,9 +4,10 @@ import type { RunOverview } from "../../api/runs.js";
 import { useApis } from "../../app/apis.js";
 import { Link } from "../../app/router.js";
 import { severityWord } from "../../app/words.js";
+import { CopyButton } from "../../controls/CopyButton.js";
 import { useRunArtifact } from "../../views/issue-board/run-artifacts.js";
 import { stepModels } from "./facts.js";
-import { placeRange, useCheckAttempts, useIssues, type IssueView } from "./issues.js";
+import { placeRange, placeText, useCheckAttempts, useIssues, type IssueView } from "./issues.js";
 import { dissentText, NO_REASONS } from "./IssuesTab.js";
 import { attemptLabel, listWords, profileLabel } from "./models.js";
 
@@ -50,7 +51,7 @@ function IssueRecord({ runId, view, reasoned, overview, artifacts, refreshKey }:
   const secondSaid = second?.second?.outcome === "REJECTED" ? "also rejected it" : second?.second?.outcome === "CONFIRMED" ? "upheld it" : "could not settle it";
   return <div className="details-stack issue-panel" data-candidate-id={issue.candidateId}>
     <h3 className="issue-panel__title">{issue.claim.title}</h3>
-    <p className="data">{severityWord(issue.severity)} · {verdict}{first === undefined ? "" : ` · ${placeRange(first)}`}</p>
+    <p className="data">{severityWord(issue.severity)} · {verdict}{first === undefined ? null : <> · {placeRange(first)} <CopyButton className="link-button" label="Copy the place" text={placeText(first)} /></>}</p>
     {issue.dissent.length === 0 && issue.counterEvidence.length === 0 ? null : <section aria-label="disputed" className="details-section">
       <h4 className="panel-title">Disputed</h4>
       <ul className="plain-list">{issue.dissent.map((vote) => <li className="state" data-state="dissent" key={vote.authorId}>{dissentText(vote, models)}</li>)}

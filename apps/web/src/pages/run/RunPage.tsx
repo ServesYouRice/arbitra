@@ -6,6 +6,7 @@ import { useLoaded, useProgress, useRehydratedRun } from "../../api/runs.js";
 import { useApis } from "../../app/apis.js";
 import { basename, isActive, modeOfWorkflow } from "../../app/format.js";
 import { Link, useNavigation, type RunTab } from "../../app/router.js";
+import { runTitle, useDocumentTitle } from "../../app/title.js";
 import { ArtifactView } from "../../controls/ArtifactView.js";
 import { ViewBoundary } from "../../controls/ViewBoundary.js";
 import type { WorkflowNode } from "../../graph/GraphView.js";
@@ -18,7 +19,7 @@ import { TestingView } from "../../views/testing/TestingView.js";
 import { AttemptDetails } from "../../views/traces/TraceView.js";
 import { ActivityTab, recordLabel } from "./ActivityTab.js";
 import { DecisionBanner } from "./DecisionBanner.js";
-import { DetailsPanel } from "./DetailsPanel.js";
+import { DetailsPanel, type DetailsNavigation } from "./DetailsPanel.js";
 import { stepModels, type PreflightRecord } from "./facts.js";
 import { HowItRanTab } from "./HowItRanTab.js";
 import { IssuePanel } from "./IssuePanel.js";
@@ -41,7 +42,7 @@ import { TaskPanel } from "./TaskPanel.js";
  */
 export function RunPage({ runId, tab, item }: { readonly runId: string; readonly tab: RunTab | null; readonly item: string | null }): ReactElement {
   const apis = useApis();
-  const { navigate } = useNavigation();
+  const { navigate, route } = useNavigation();
   const [version, setVersion] = useState(0);
   const { resource, events, reason, error } = useRehydratedRun(apis.runs, runId, version);
   const state = resource?.state ?? null;
@@ -56,7 +57,10 @@ export function RunPage({ runId, tab, item }: { readonly runId: string; readonly
   const tabs = tabsFor(mode);
   const places = placesFor(mode);
   const known = resource !== null;
-  useNoticeOnStop(state, overview.value?.repository == null ? runId : basename(overview.value.repository));
+  const project = overview.value?.repository == null ? runId : basename(overview.value.repository);
+  useNoticeOnStop(state, project);
+  // The tab strip says whose move it is: `needs you · veritra · arbitra`.
+  useDocumentTitle(runTitle(state ?? overview.value?.state ?? null, project));
   // The header fills in from the overview, so the tab waits for it too: content that rendered
   // first was pushed down when the header grew, and a click aimed at a row landed on
   // whatever moved into its place.
@@ -66,10 +70,17 @@ export function RunPage({ runId, tab, item }: { readonly runId: string; readonly
   const stray = known && overview.value !== null && tab !== null && !places.includes(tab);
   useEffect(() => { if (stray) navigate({ page: "run", runId, tab: null, item: null }, { replace: true }); }, [stray, navigate, runId]);
   const selection = parseSelection(item);
+  // The Issues tab's verdict stays in the address as an issue is opened and closed.
+  const verdict = current === "issues" && route.page === "run" ? route.verdict ?? null : null;
   const select = useCallback((next: Selection | null): void => {
-    navigate({ page: "run", runId, tab: current === "summary" ? null : current, item: next === null ? null : selectionItem(next) }, { replace: true });
-  }, [navigate, runId, current]);
+    navigate({ page: "run", runId, tab: current === "summary" ? null : current, item: next === null ? null : selectionItem(next), verdict }, { replace: true });
+  }, [navigate, runId, current, verdict]);
   const selectNode = useCallback((id: string) => select({ kind: "node", id }), [select]);
+  // The list the open tab shows, in its order (the Issues tab's candidate IDs, the Plan tab's task IDs), so the details
+  // panel steps through it in place.
+  const [order, setOrder] = useState<{ readonly tab: RunTab; readonly ids: readonly string[] } | null>(null);
+  const issueOrder = useCallback((ids: readonly string[]) => setOrder({ tab: "issues", ids }), []);
+  const taskOrder = useCallback((ids: readonly string[]) => setOrder({ tab: "plan", ids }), []);
 
   if (!known && error !== null) return <section className="surface run-missing">
     <h1 className="page-title">This run could not be opened</h1>
@@ -84,9 +95,9 @@ export function RunPage({ runId, tab, item }: { readonly runId: string; readonly
   const content = !settled ? <p role="status">loading the run</p>
     : current === "summary" ? <SummaryTab runId={runId} mode={mode} run={resource} overview={overview.value} artifacts={artifacts} progress={progress} events={events} reason={reason} refreshKey={`${refreshKey}:${version}`} selectedNode={selectedNode} onSelectNode={selectNode} />
     : current === "issues" ? listing.loaded && !has(RUN_ARTIFACT_KINDS.canonicalIssues) ? <NotYet runId={runId} state={state ?? overview.value?.state ?? null} what="issues" />
-      : <IssuesTab runId={runId} overview={overview.value} artifacts={artifacts} refreshKey={refreshKey} selectedId={selection?.kind === "issue" ? selection.id : null} onSelect={(id) => select({ kind: "issue", id })} />
+      : <IssuesTab runId={runId} overview={overview.value} artifacts={artifacts} refreshKey={refreshKey} selectedId={selection?.kind === "issue" ? selection.id : null} onSelect={(id) => select({ kind: "issue", id })} onOrder={issueOrder} />
     : current === "plan" ? listing.loaded && !has(RUN_ARTIFACT_KINDS.plan) ? <NotYet runId={runId} state={state ?? overview.value?.state ?? null} what="plan" />
-      : mode === "audit" ? <PlanTab runId={runId} overview={overview.value} artifacts={artifacts} refreshKey={refreshKey} selectedTask={selection?.kind === "trace" && selection.level === "task" ? selection.id : null} onSelectTask={(id) => select({ kind: "trace", level: "task", id })} />
+      : mode === "audit" ? <PlanTab runId={runId} overview={overview.value} artifacts={artifacts} refreshKey={refreshKey} selectedTask={selection?.kind === "trace" && selection.level === "task" ? selection.id : null} onSelectTask={(id) => select({ kind: "trace", level: "task", id })} onOrder={taskOrder} />
       : <RecordedPlan runId={runId} refreshKey={refreshKey} selected={selection?.kind === "trace" ? selection : null} onSelect={(level, id) => select({ kind: "trace", level, id })} />
     : current === "results" ? <ResultsTab runId={runId} planned={has(RUN_ARTIFACT_KINDS.plan)} />
     : current === "how-it-ran" ? <HowItRanTab runId={runId} mode={mode} run={resource} overview={overview.value} progress={progress} events={events} artifacts={artifacts} refreshKey={`${refreshKey}:${version}`} selectedNode={selectedNode} onSelectNode={selectNode} />
@@ -96,15 +107,23 @@ export function RunPage({ runId, tab, item }: { readonly runId: string; readonly
 
   const details = selection === null || !settled ? null : (() => {
     const close = (): void => select(null);
+    // Where the selected item stands in the list its tab shows; none when it was opened from elsewhere or that list leaves it out.
+    const steps = (tab: RunTab, as: (id: string) => Selection): DetailsNavigation | null => {
+      const ids = order !== null && order.tab === tab && current === tab ? order.ids : [];
+      const index = ids.indexOf(selection.id);
+      if (index < 0) return null;
+      const go = (to: number): void => { const id = ids[to]; if (id !== undefined) select(as(id)); };
+      return { position: index + 1, total: ids.length, onPrevious: () => go(index - 1), onNext: () => go(index + 1) };
+    };
     if (selection.kind === "node") {
       const node = findNode(resource, artifacts, selection.id);
       return <DetailsPanel title={node === null ? `node ${selection.id}` : recordLabel(node, mode, stepModels(overview.value))} onClose={close}>
         {node === null ? <p className="state" data-state="unexamined">node {selection.id} is not in this run's graph</p> : <NodeDetails key={node.id} runId={runId} node={node} overview={overview.value} events={events} artifacts={artifacts} onSelect={select} />}
       </DetailsPanel>;
     }
-    if (selection.kind === "issue") return <DetailsPanel title={`issue ${selection.id}`} onClose={close}><IssuePanel key={selection.id} runId={runId} candidateId={selection.id} overview={overview.value} artifacts={artifacts} refreshKey={refreshKey} /></DetailsPanel>;
+    if (selection.kind === "issue") return <DetailsPanel title={`issue ${selection.id}`} onClose={close} navigation={steps("issues", (id) => ({ kind: "issue", id }))}><IssuePanel key={selection.id} runId={runId} candidateId={selection.id} overview={overview.value} artifacts={artifacts} refreshKey={refreshKey} /></DetailsPanel>;
     // An Audit's task opens in plain words; the traceability chain stays for Feature and Testing plans, and old links.
-    if (selection.kind === "trace" && selection.level === "task" && mode === "audit") return <DetailsPanel title={`task ${selection.id}`} onClose={close}><TaskPanel key={selection.id} runId={runId} taskId={selection.id} refreshKey={refreshKey} /></DetailsPanel>;
+    if (selection.kind === "trace" && selection.level === "task" && mode === "audit") return <DetailsPanel title={`task ${selection.id}`} onClose={close} navigation={steps("plan", (id) => ({ kind: "trace", level: "task", id }))}><TaskPanel key={selection.id} runId={runId} taskId={selection.id} refreshKey={refreshKey} /></DetailsPanel>;
     if (selection.kind === "trace") return <DetailsPanel title={`${selection.level} ${selection.id}`} onClose={close}><TraceDetails api={apis.artifacts} runId={runId} level={selection.level} id={selection.id} refreshKey={refreshKey} onSelect={(level, id) => select({ kind: "trace", level, id })} /></DetailsPanel>;
     if (selection.kind === "attempt") return <DetailsPanel title={`model attempt ${selection.id}`} onClose={close}><AttemptDetails key={selection.id} api={apis.traces} runId={runId} traceId={selection.id} /></DetailsPanel>;
     return <DetailsPanel title="artifact" onClose={close}><ArtifactView key={selection.id} api={apis.artifacts} runId={runId} artifactId={selection.id} /></DetailsPanel>;

@@ -69,7 +69,9 @@ describe("Feature contract controls", () => {
     const editor = screen.getByLabelText("draft JSON") as HTMLTextAreaElement;
     fireEvent.change(editor, { target: { value: "{not json" } });
     fireEvent.click(screen.getByRole("button", { name: "submit revision" }));
-    expect((await screen.findByRole("alert")).textContent).toContain("DRAFT_NOT_JSON");
+    // The parser's own words say what is wrong, not a code.
+    const parseError = (() => { try { JSON.parse("{not json"); return ""; } catch (cause) { return (cause as Error).message; } })();
+    expect((await screen.findByRole("alert")).textContent).toBe(`Not sent: the draft is not valid JSON (${parseError}).`);
     fireEvent.change(editor, { target: { value: JSON.stringify({ assumptions: [], ambiguities: [], acceptance: [], outOfScope: [] }) } });
     fireEvent.click(screen.getByRole("button", { name: "submit revision" }));
     await waitFor(() => expect(calls.some(({ path }) => path.endsWith("/revise"))).toBe(true));

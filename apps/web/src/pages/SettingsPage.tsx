@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import type { HelperModel, HelperSettings } from "../api/settings.js";
 import { useApis } from "../app/apis.js";
+import { THEMES, useTheme } from "../app/theme.js";
 import { runsThrough } from "./new-run/ChangeModels.js";
 import { MODEL_CATALOG, offeredCatalog, type CatalogModel } from "./new-run/model-catalog.js";
 import { offeredModels, type DetectedEnvironment } from "./new-run/ThisComputer.js";
@@ -9,7 +10,8 @@ import { modelName } from "./run/models.js";
 /**
  * This computer's settings: what the run helper does (`helper.autoResume`, `helper.model` in `<state>/settings.json`),
  * read and saved through the server's settings route (apps/server/src/settings.ts). A change is saved as it is made,
- * and counts without a restart: the helper reads the file at each decision.
+ * and counts without a restart: the helper reads the file at each decision. The appearance is this browser's own
+ * (theme.ts), kept in its local storage.
  */
 export function SettingsPage(): ReactElement {
   const apis = useApis();
@@ -38,20 +40,34 @@ export function SettingsPage(): ReactElement {
   return <>
     <div className="page-head"><div className="page-head__text">
       <h1 className="page-title">Settings</h1>
-      <p className="lead">How arbitra works on this computer. Saved in settings.json in its runs folder; a change counts at once, with no restart.</p>
+      <p className="lead">How arbitra works on this computer. The run helper's settings are saved in settings.json in its runs folder, the appearance in this browser; a change counts at once, with no restart.</p>
     </div></div>
     {loadFailure === null ? null : <p className="state" data-state="degraded" role="alert">The settings could not be read · {loadFailure}</p>}
     {helper === null ? loadFailure === null ? <p className="state" data-state="unexamined" role="status">reading the settings</p> : null
-      : <section aria-labelledby="helper-title" className="surface form-section">
+      : <section aria-labelledby="helper-title" className="surface surface-stack">
         <h2 className="panel-title" id="helper-title">run helper</h2>
-        <p className="prose">When a run stops on a usage limit, a time-out or a provider failure, the helper waits and resumes it: a minute after the limit resets, or a few minutes later. It resumes a run at most twice, never one you cancelled, and each thing it does shows on the run's page.</p>
+        <p className="prose">When a run stops on a usage limit, a time-out or a provider failure, the helper waits and resumes it: a minute after the limit resets, or a few minutes later. After a usage limit it resumes the run each time the limit resets, until twice in a row no model call is answered after the resume; after a time-out or a provider failure, at most twice. It never resumes a run you cancelled, and each thing it does shows on the run's page.</p>
         <label className="tick"><input checked={helper.autoResume} disabled={saving} type="checkbox" onChange={(event) => save({ autoResume: event.target.checked })} />
           <span>resume stopped runs<span className="field__hint">Off, every stop waits for you. A lineup can also turn it off for its own runs (<code>workflow.autoResume: false</code> in its configuration).</span></span></label>
         <HelperModelChoice model={helper.model} disabled={saving} environment={environment} onChoose={(model) => save({ model })} />
       </section>}
     {outcome === null ? null : outcome.saved ? <p className="state" data-state="verified" role="status">saved</p>
       : <p className="state" data-state="degraded" role="alert">Not saved · {outcome.failure}</p>}
+    <Appearance />
   </>;
+}
+
+/** Light, dark, or as the system is set: this browser's choice, shown at once and kept in this browser only. */
+function Appearance(): ReactElement {
+  const [theme, choose] = useTheme();
+  return <section aria-labelledby="appearance-title" className="surface surface-stack">
+    <h2 className="panel-title" id="appearance-title">appearance</h2>
+    <p className="prose">This browser's choice: it is kept here, not in settings.json, and another browser keeps its own.</p>
+    <div aria-labelledby="appearance-title" className="tick-list" role="radiogroup">
+      {THEMES.map((value) => <label className="tick" key={value}><input checked={theme === value} name="theme" type="radio" value={value} onChange={() => choose(value)} />
+        <span>{value}{value === "system" ? <span className="field__hint">light or dark, as this computer is set</span> : null}</span></label>)}
+    </div>
+  </section>;
 }
 
 /**
