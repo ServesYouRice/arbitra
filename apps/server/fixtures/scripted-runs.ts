@@ -14,7 +14,7 @@ import { runConfigSchema, type RunConfig } from "@arbitra/schemas/config.js";
  * Each scenario gets its own repository and a unique endpoint/image key, so one
  * orchestrator can serve every scenario concurrently and resume any of them.
  */
-export const SCRIPTED_SCENARIOS = ["audit", "checkpoint", "feature-blocked", "feature-proposal", "feature-slow", "testing-pass", "testing-failed", "testing-repair", "testing-empty", "testing-wide"] as const;
+export const SCRIPTED_SCENARIOS = ["audit", "checkpoint", "plan-questions", "feature-blocked", "feature-proposal", "feature-slow", "testing-pass", "testing-failed", "testing-repair", "testing-empty", "testing-wide"] as const;
 export type ScriptedScenario = typeof SCRIPTED_SCENARIOS[number];
 
 /** Model-authored text that must be rendered as inert text by every interface. */
@@ -69,7 +69,8 @@ export interface ScriptedRuntime {
 }
 
 const CALL_STAGES: readonly (readonly [string, string])[] = [["Derive a requirements", "requirements"], ["Explore affected", "exploration"], ["Independently review every", "review"], ["Propose a revised Feature requirements", "requirements-revision"],
-  ["Create one coherent", "planner"], ["Independently critique", "critic"], ["Identify production-risk", "risk"], ["Select Testing gaps", "selection"], ["Implement the assigned Testing task", "writer"]];
+  ["Create one coherent", "planner"], ["Independently critique", "critic"], ["Identify production-risk", "risk"], ["Select Testing gaps", "selection"], ["Implement the assigned Testing task", "writer"],
+  ["Audit the supplied", "discovery"], ["Review every", "peer-review"], ["Answer the single", "verification"], ["Produce a complete", "planner"], ["Answer each supplied open question", "answer-check"], ["Revise the supplied Plan IR to apply", "plan-answers"]];
 
 export function scriptedRuntime(root: string, options: { newRunId?: () => string } = {}): ScriptedRuntime {
   const scenarios = new Map<string, ScenarioState>();
@@ -96,21 +97,25 @@ export function scriptedRuntime(root: string, options: { newRunId?: () => string
     const key = /fixture\.example\/([A-Za-z0-9.-]+)\//u.exec(request.url)?.[1] ?? "";
     const state = scenarios.get(key);
     if (state === undefined) throw new Error(`UNKNOWN_FIXTURE_ENDPOINT:${request.url}`);
-    const body = request.body as { input?: { role?: string; content?: string; type?: string }[]; messages?: { content: unknown }[] };
-    // Anthropic's first message comes as text blocks when its shared start is marked for the cache.
-    const first = body.messages?.[0]?.content;
-    const user = body.input?.find(({ role }) => role === "user")?.content ?? (typeof first === "string" ? first : Array.isArray(first) ? first.map((part: { text?: unknown }) => typeof part.text === "string" ? part.text : "").join("") : "");
-    const layers = user.split("\n").filter((line) => line.trim() !== "").map((line) => JSON.parse(line) as { layer: string; value: { instruction?: string; artifacts?: string[] } });
-    const system = layers.find(({ layer }) => layer === "instruction")?.value.instruction ?? "";
+    const body = request.body as { input?: { role?: string; content?: string; type?: string }[]; system?: unknown; messages?: { content: unknown }[] };
+    // Anthropic's system prompt, and its first message when its shared start is marked for the cache, come as text blocks.
+    const text = (value: unknown): string | undefined => typeof value === "string" ? value : Array.isArray(value) ? value.map((part: { text?: unknown }) => typeof part.text === "string" ? part.text : "").join("") : undefined;
+    const user = body.input?.find(({ role }) => role === "user")?.content ?? text(body.messages?.[0]?.content) ?? "";
+    // A layered prompt carries its instruction and input as layers; the Audit stages after discovery send a system
+    // prompt and their input as plain JSON.
+    const layered = user.startsWith('{"layer"');
+    const layers = layered ? user.split("\n").filter((line) => line.trim() !== "").map((line) => JSON.parse(line) as { layer: string; value: { instruction?: string; artifacts?: string[] } }) : [];
+    const system = layered ? layers.find(({ layer }) => layer === "instruction")?.value.instruction ?? "" : body.input?.find(({ role }) => role === "system")?.content ?? text(body.system) ?? "";
     if (body.input?.some(({ type }) => type === "function_call_output") !== true) calls.push(CALL_STAGES.find(([prefix]) => system.startsWith(prefix))?.[1] ?? "unexpected");
     const framed = layers.flatMap(({ value }) => value.artifacts ?? [])[0] ?? "";
-    const content = /-->\n([\s\S]*)\n<\/repository_content>$/u.exec(framed)?.[1] ?? "{}";
-    const input = JSON.parse(content.replaceAll("&quot;", '"').replaceAll("&apos;", "'").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&")) as Record<string, unknown>;
+    const content = layered ? /-->\n([\s\S]*)\n<\/repository_content>$/u.exec(framed)?.[1] ?? "{}" : user === "" ? "{}" : user;
+    const input = JSON.parse(layered ? content.replaceAll("&quot;", '"').replaceAll("&apos;", "'").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&") : content) as Record<string, unknown>;
     const anthropic = request.url.includes("anthropic.fixture");
     const reply = (output: unknown) => ({ status: 200, headers: {}, body: anthropic
       ? { content: [{ type: "text", text: JSON.stringify(output) }], stop_reason: "end_turn", usage: { input_tokens: 20, output_tokens: 30 } }
       : { output_text: JSON.stringify(output), usage: { input_tokens: 20, output_tokens: 30 } } });
 
+    if (state.scenario === "plan-questions") return reply(planQuestionsReply(system, input));
     if (system.startsWith("Derive a requirements")) {
       if (state.slowPending) {
         state.slowPending = false;
@@ -204,6 +209,16 @@ async function writeAuditSources(repository: string): Promise<void> {
 }
 
 async function prepareModelScenario(repository: string, key: string, state: ScenarioState): Promise<RunConfig> {
+  if (state.scenario === "plan-questions") {
+    // An interactive model Audit: two finders of different vendors, the OpenAI one planning and the Anthropic one
+    // checking, so the Anthropic one also answers the plan's questions on its own.
+    await writeAuditSources(repository);
+    const execution = modelExecution(key);
+    return runConfigSchema.parse({ ...base, mode: "audit", models: { "auditor-a": models.planner, "auditor-b": models.reviewer }, workflow: {
+      preset: "audit-balanced", checkpoints: { mode: "interactive" },
+      modelExecution: { ...execution, modelEndpoints: { "auditor-a": "primary", "auditor-b": "anthropic" }, roles: { planner: "auditor-a", verifier: "auditor-b" } },
+    } });
+  }
   if (state.scenario.startsWith("feature-")) {
     return runConfigSchema.parse({ ...base, mode: "feature", models, workflow: {
       preset: "feature-simple",
@@ -240,6 +255,91 @@ function writerScript(state: ScenarioState, taskId: string, ordinal: number): re
   const number = taskId.replace("TASK-", "");
   if (state.scenario === "testing-repair" && number === "001" && ordinal > 1) return [{ path: "tests/001.test.ts", content: "test('001 repaired', () => {});\n" }];
   return [{ path: `tests/${number}.test.ts`, content: `test('${number}', () => {});\n` }];
+}
+
+/**
+ * The questions the `plan-questions` scenario's plan leaves open: three that block, two with the planner's suggestion
+ * (the other model agrees with the first and answers the second its own way) and one with none, plus one that does not
+ * block. So the form shows "Accept all suggested" for one question, choices for one and a written answer for one.
+ */
+export const PLAN_QUESTIONS = [
+  { id: "Q-null", question: "Throw or default when the label is missing?", blocking: true, blastRadius: "medium", suggestion: { answer: "Throw a typed error.", reason: "Callers already handle typed errors.", alternatives: ["Default to an empty label."] } },
+  { id: "Q-log", question: "Log the rejected value?", blocking: true, blastRadius: "low", suggestion: { answer: "Log at warn level.", reason: "It is rare and worth seeing.", alternatives: ["Do not log it."] } },
+  { id: "Q-callers", question: `Which callers may pass a value without a label? ${UNTRUSTED_TEXT}`, blocking: true, blastRadius: "high" },
+  { id: "Q-name", question: "What is the error class called?", blocking: false, blastRadius: "low", suggestion: { answer: "MissingLabelError", reason: "It matches the other error classes.", alternatives: [] } },
+] as const;
+
+/** The line both finders report, as `writeAuditSources` writes it. */
+const FLAGGED = { path: "src/handlers.ts", line: 3, text: "  return (value as " + "any).label!.trim();" };
+
+/**
+ * The replies of an interactive model Audit whose plan stops at the plan-questions checkpoint (`plan-questions`): each
+ * finder reports the same unchecked label, the reviewers accept it, the verifier confirms it, and the planner's single
+ * plan for it leaves `PLAN_QUESTIONS` open. Answers applied on resume give the plan back unchanged but for its title.
+ */
+function planQuestionsReply(system: string, input: Record<string, unknown>): unknown {
+  if (system.startsWith("Audit the supplied")) {
+    const auditorId = /Every sourceFindingId must start with (.+)\/ and be unique/u.exec(system)?.[1] ?? "auditor";
+    return { findings: [{ schemaVersion: 1, sourceFindingId: `${auditorId}/1`, category: "CORRECTNESS", title: "Label read without a check", severity: "high", status: "needs_verification", confidence: 0.8, productionBlocker: false,
+      locations: [{ id: `${auditorId}-L1`, path: FLAGGED.path, startLine: FLAGGED.line, endLine: FLAGGED.line }], evidence: [{ id: `${auditorId}-E1`, text: FLAGGED.text.trim(), locationIds: [`${auditorId}-L1`] }],
+      problem: "A value without a label throws a TypeError.", recommendedFix: "Check the label before reading it.", productionImpact: "", trigger: "", verification: "", dependencies: [], relatedRisks: [] }], truncated: false, unexaminedDueToBudget: [], limitations: [] };
+  }
+  if (system.startsWith("Classify the relationship")) {
+    const pairs = input["pairs"] as { pairId: string }[] | undefined;
+    return pairs === undefined ? { relationship: "same_root_cause", rationale: "Both read the same label" } : { decisions: pairs.map(({ pairId }) => ({ pairId, relationship: "same_root_cause", rationale: "Both read the same label" })) };
+  }
+  if (system.startsWith("Compare the supplied candidate pair")) return { operations: [], findings: [], locations: [] };
+  if (system.startsWith("Review every")) {
+    const candidates = Object.values(input["candidates"] as Record<string, { candidateId: string; sources: { evidence: { id: string }[] }[] }>);
+    return { operations: candidates.map(({ candidateId, sources }, index) => ({ operationId: `new:vote-${index}`, candidateId, authorId: "self", round: input["round"], type: "accept", citedEvidenceIds: sources.flatMap(({ evidence }) => evidence.map(({ id }) => id)), reason: "The label is read unchecked" })), locations: [], findings: [] };
+  }
+  if (system.startsWith("Answer the single")) {
+    const { request } = input as { request: { context: { citedContext: { evidenceId: string }[] } } };
+    return { outcome: "CONFIRMED", evidenceIds: request.context.citedContext.map(({ evidenceId }) => evidenceId), confidence: 0.9, reason: "The label is read without a check." };
+  }
+  if (system.startsWith("Answer each of the verification questions")) {
+    const { questions } = input as { questions: { request: { candidateId: string; context: { citedContext: { evidenceId: string }[] } } }[] };
+    return { answers: questions.map(({ request }) => ({ candidateId: request.candidateId, outcome: "CONFIRMED", evidenceIds: request.context.citedContext.map(({ evidenceId }) => evidenceId), confidence: 0.9, reason: "The label is read without a check." })) };
+  }
+  if (system.startsWith("Produce a complete")) {
+    const { canonicalIssues, premiseReport } = input as { canonicalIssues: { candidateId: string }[]; premiseReport: unknown };
+    return auditPlan(canonicalIssues.map(({ candidateId }) => candidateId), premiseReport);
+  }
+  if (system.startsWith("Answer each supplied open question")) {
+    // The other vendor takes the planner's suggestion for the missing label, and answers the logging question its own way.
+    const { questions } = input as { questions: { questionId: string; options: { label: string; answer: string }[] }[] };
+    return { answers: questions.map(({ questionId, options }) => questionId === "Q-null"
+      ? { questionId, option: options.find(({ answer }) => answer === "Throw a typed error.")?.label ?? "none", answer: "Throw a typed error.", reason: "Every caller already catches typed errors.", blastRadius: "low" }
+      : { questionId, option: "none", answer: "Log at debug level.", reason: "Warn is too loud for a routine value.", blastRadius: "low" }) };
+  }
+  if (system.startsWith("Revise the supplied Plan IR to apply the operator's answers")) {
+    // The reply keeps the answered questions; the runtime removes them.
+    return { ...(input["plan"] as object), title: "Answered plan" };
+  }
+  throw new Error(`UNEXPECTED_FIXTURE_PROMPT:${system.slice(0, 80)}`);
+}
+
+function auditPlan(acceptedIssueIds: readonly string[], premiseReport: unknown) {
+  return {
+    schemaVersion: 1, id: "plan-audit", title: "Guard missing labels", mode: "audit",
+    reasoningOutcome: "Scripted plan for browser acceptance.", implementationStrategy: ["Keep the guard with its regression test."], dependencies: [], acceptedIssueIds: [...acceptedIssueIds], unresolvedQuestions: PLAN_QUESTIONS,
+    validationContract: { schemaVersion: 1, validation: [{ id: "VAL-001", assertion: "A value without a label is handled as the answers decide.", evidence: ["regression test"] }] },
+    tasks: [{
+      schemaVersion: 1, id: "TASK-001", title: "Guard the label read",
+      goal: { objective: "Handle a value without a label (Q-null, Q-log, Q-callers).", doneWhen: ["The regression test passes."], stopWhen: ["Checks pass."], blockedWhen: ["Source is unavailable."] },
+      addresses: { issues: [...acceptedIssueIds], validation: ["VAL-001"], requirements: [] },
+      routing: { capability: "frontier", effort: "medium", advisor: null, advisorMaxUses: null, reason: ["fixture"] },
+      dependencies: { dependsOn: [], blocks: [], conflictsWith: [] },
+      scope: { likelyFiles: [FLAGGED.path], components: ["handlers"], interfaces: ["parse"] }, filesNotToTouch: [], readFirst: [FLAGGED.path], context: [], invariants: ["Labelled values parse as before."], outOfScope: [],
+      implementationGuidance: ["Keep the check next to the read."], acceptanceCriteria: ["A value without a label no longer throws a TypeError."],
+      verification: { preconditions: [], commands: [{ command: "pnpm test", expectedExitCode: 0, executionPolicy: "derived_repository_script" }], checks: ["Deterministic."] },
+      rollbackPlan: ["Revert the guard."], escalateIf: [], expectedEvidence: ["Passing check output."], estimatedTurns: 2,
+    }],
+    taskGraph: [],
+    traceability: { issueToValidation: acceptedIssueIds.map((issueId) => ({ issueId, validationIds: ["VAL-001"] })), requirementLinks: { schemaVersion: 1, links: [] } },
+    routingRecommendations: [{ taskId: "TASK-001", capability: "frontier", effort: "medium", reason: ["fixture"] }],
+    rolloutConcerns: [], migrationConcerns: [], premiseReport,
+  };
 }
 
 function featureDraft() {

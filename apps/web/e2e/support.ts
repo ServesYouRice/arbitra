@@ -31,12 +31,24 @@ export async function openRecord(page: Page, label: "Activity" | "Evaluation"): 
   await expect(page.getByRole("navigation", { name: "records" }).getByRole("link", { name: label, exact: true })).toHaveAttribute("aria-current", "page");
 }
 
-/** Model text in these runs tries to set a global and open dialogs; both must stay inert. */
+/**
+ * Model text in these runs tries to set a global and open dialogs; both must stay inert. The one dialog the app opens
+ * itself, the browser's question before a page with unsent answers is left (`beforeunload`), is accepted, so a reload
+ * goes ahead, and counted apart (`leavePrompts`).
+ */
 export async function guard(page: Page): Promise<void> {
   if (dialogs.has(page)) return;
-  const seen: string[] = []; dialogs.set(page, seen); page.on("dialog", (dialog) => { seen.push(dialog.message()); void dialog.dismiss(); });
+  const seen: string[] = []; dialogs.set(page, seen); leaves.set(page, 0);
+  page.on("dialog", (dialog) => {
+    if (dialog.type() === "beforeunload") { leaves.set(page, (leaves.get(page) ?? 0) + 1); void dialog.accept(); return; }
+    seen.push(dialog.message()); void dialog.dismiss();
+  });
   await page.addInitScript(() => { (window as unknown as { __arbitraInjected?: unknown }).__arbitraInjected = undefined; });
 }
+
+/** How many times the browser asked before the page was left (see `guard`). */
+const leaves = new WeakMap<Page, number>();
+export function leavePrompts(page: Page): number { return leaves.get(page) ?? 0; }
 
 export async function shot(page: Page, testInfo: TestInfo, name: string): Promise<void> {
   const directory = resolve(QA_DIRECTORY, testInfo.project.name);

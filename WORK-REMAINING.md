@@ -462,8 +462,7 @@ is needed, and code everywhere else.
    the property-management app (November 25): 21 blocking questions, each with a suggestion and the other vendor's
    answer; the two agreed on 7, and 12 of the 21 suggestions were "no option is known to work", holding the task for
    the owner. Open: whether the suggestions taken hold once the plan is carried out, and whether "no option is known"
-   is too often the planner's answer; no browser test covers the new form; an incremental run asks the other model
-   again.
+   is too often the planner's answer; an incremental run asks the other model again.
 4. **Short summary.** The Summary opens with at most 3 issues to worry about, each in two plain sentences (what can
    go wrong, who can trigger it) with its evidence one click down. Ranking is code: severity, then the verifier's
    verdict, then how many vendors found it; one of the 3 places is kept for a confirmed critical or high issue only
