@@ -1,0 +1,4 @@
+/* The artifact index's search: the field and its count side by side, wrapping onto lines on a phone. */
+.artifact-find { display: flex; flex-wrap: wrap; align-items: end; gap: var(--s2) var(--s3); min-width: 0; }
+.artifact-find > .field { flex: 0 1 20rem; min-width: 0; }
+.artifact-more { padding-block: var(--s2); }
