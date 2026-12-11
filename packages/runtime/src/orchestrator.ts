@@ -27,6 +27,7 @@ import type { PlanIR } from "@arbitra/schemas/plan.js";
 import { loadActivityTraces } from "@arbitra/persistence/trace.js";
 import { indexedTraceEntry, indexedTracePage } from "./trace-browser.js";
 import { evaluationMetrics } from "./evaluation-metrics.js";
+import { confirmedYield } from "./confirmed-yield.js";
 import { FeaturePipeline, validateModelFeature, type FeatureOutcome } from "./feature-pipeline.js";
 import { TestingPipeline, validateModelTesting, type TestingOutcome } from "./testing-pipeline.js";
 import type { TestingPlanExecutionOutcome } from "./testing-plan-executor.js";
@@ -69,7 +70,7 @@ import { workflowGraphReferenceSchema, workflowGraphSaveRequestSchema, workflowG
 import { authoredTemplates, boundedRounds, runnerGraphOf, validateAuthoredGraph, type AuthoredGraphValidation } from "./authored-graphs.js";
 import type { WorkflowGraph } from "@arbitra/workflow/graph-schema.js";
 import { PROJECT_COMMANDS_KIND, projectCommands } from "./project-commands.js";
-import { digestArtifact, needsDigest, summariseProgress, type ArtifactDigest } from "./run-progress.js";
+import { digestArtifact, needsDigest, summariseProgress, timeline, type ArtifactDigest } from "./run-progress.js";
 import type { RunProgress } from "@arbitra/schemas/run-progress.js";
 import { holdForRun, sleptSpans, withHostSuspends, type RunHost } from "./run-host.js";
 import type { KeepAwakeStatus } from "./keep-awake.js";
@@ -174,6 +175,13 @@ export interface RunListItem {
   /** The gate the CLI turns into an exit code; null until the run has completed. */
   readonly gate: { readonly status: "passed" | "failed"; readonly reasons: readonly string[] } | null;
   readonly problem: string | null;
+  /**
+   * How long the run worked, summed from each start or resume to its next stop, as its run page counts it. Null while
+   * it works, since the list is not read again each second, and when an event the sum needs has no time.
+   */
+  readonly elapsedMs?: number | null;
+  /** A completed Audit's confirmed issues, counted as `confirmed-yield.ts` counts them; null for every other run. */
+  readonly confirmedIssues?: number | null;
 }
 
 /** A run's list entry plus the settings it was created with, read from its stored context. */
@@ -1083,16 +1091,32 @@ export class Orchestrator {
     try {
       const context = await store.loadContext();
       const status = await this.status(runId);
-      const transition = [...await store.loadEvents()].reverse().find((event): event is Extract<RunEvent, { t: "run_transition" }> => event.t === "run_transition");
+      const events = await store.loadEvents();
+      const transition = [...events].reverse().find((event): event is Extract<RunEvent, { t: "run_transition" }> => event.t === "run_transition");
+      const mode = context.modelConfiguration?.mode ?? "audit";
       // The gate fails every unfinished run with run_not_completed, which says nothing the state does not.
       const gate = status.state === "COMPLETED" ? await this.gate(runId) : null;
-      return Object.freeze({ runId, state: status.state, reason: transition?.state === status.state ? transition.reason ?? null : null, mode: context.modelConfiguration?.mode ?? "audit",
+      // The run's clock from the events just read; an interval still open (a working run) has no end to count to.
+      const { run } = timeline(events, [], status.state, times.live);
+      return Object.freeze({ runId, state: status.state, reason: transition?.state === status.state ? transition.reason ?? null : null, mode,
         workflowId: status.workflow?.id ?? null, repository: context.repository, executor: context.modelConfiguration === undefined ? "scripted" : "models", ...times,
-        replayOf: context.replaySourceRunId ?? null, pendingDecisions: pendingDecisions(status.checkpoints), gate: gate === null ? null : Object.freeze({ status: gate.gateStatus, reasons: gate.reasons }), problem: null });
+        replayOf: context.replaySourceRunId ?? null, pendingDecisions: pendingDecisions(status.checkpoints), gate: gate === null ? null : Object.freeze({ status: gate.gateStatus, reasons: gate.reasons }), problem: null,
+        elapsedMs: run.endedAt === null ? null : run.elapsedMs, confirmedIssues: status.state === "COMPLETED" && mode === "audit" ? await this.#confirmedIssues(runId, store) : null });
     } catch (error) {
       return Object.freeze({ runId, state: null, reason: null, mode: null, workflowId: null, repository: null, executor: null, ...times, replayOf: null, pendingDecisions: 0, gate: null,
-        problem: error instanceof Error ? error.message : String(error) });
+        problem: error instanceof Error ? error.message : String(error), elapsedMs: null, confirmedIssues: null });
     }
+  }
+
+  /**
+   * A completed Audit's confirmed issues. Its issue set does not change once the run completed, so the count is read
+   * from it once and kept with the run's list entry. A run that recorded no issue set has no count.
+   */
+  async #confirmedIssues(runId: string, store: RunStore): Promise<number | null> {
+    const listed = this.#listCache.get(runId)?.item;
+    if (listed?.state === "COMPLETED" && typeof listed.confirmedIssues === "number") return listed.confirmedIssues;
+    if (!(await store.listArtifacts()).some(({ kind }) => kind === "canonical-issues")) return null;
+    return confirmedYield(await readStage<CanonicalIssueSet>(store, "canonical-issues"), {}, []).confirmed;
   }
 
   /**
