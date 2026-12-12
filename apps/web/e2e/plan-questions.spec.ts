@@ -1,0 +1,130 @@
+import { expect, test, type Page } from "@playwright/test";
+import { accessibilityAudit, createRun, expectInert, leavePrompts, open, stateChip, viewTab } from "./support.js";
+
+/**
+ * The plan's blocking questions in the decision banner, over an interactive model Audit stopped at them
+ * (`plan-questions` in apps/server/fixtures/scripted-runs.ts): Q-null both models answered alike, so "Accept all
+ * suggested" may take it; Q-log the other model answered its own way; Q-callers has no suggestion and is written out.
+ */
+const banner = (page: Page) => page.getByRole("region", { name: "This run is waiting for your decision" });
+const form = (page: Page) => banner(page).getByRole("form", { name: "plan questions" });
+const question = (page: Page, id: string) => form(page).getByRole("group", { name: new RegExp(`^${id} · `, "u") });
+const counter = (page: Page) => form(page).locator("#plan-questions-count");
+const send = (page: Page) => form(page).getByRole("button", { name: "send answers" });
+const written = (page: Page) => form(page).getByRole("textbox", { name: /^Q-callers · high impact/u });
+const together = (page: Page) => form(page).getByRole("checkbox", { name: /^Accept all suggested/u });
+
+test.describe("the plan's questions", () => {
+  test("answers are counted, kept through a reload and a move to another tab, and sent once", async ({ page, request }) => {
+    const runId = await createRun(request, "plan-questions");
+    await open(page, runId, "plan");
+    await expect(stateChip(page)).toHaveText("needs you");
+    await expect(form(page).getByText("plan questions · 3 blocking")).toBeVisible();
+    await expect(counter(page)).toHaveText("0 of 3 answered");
+    await expect(send(page)).toBeDisabled();
+    // The planner's suggestion first; the other model's own answer next, where it differs; none chosen in advance.
+    await expect(question(page, "Q-null")).toContainText("Q-null · medium impact · both models agree");
+    await expect(question(page, "Q-log").getByRole("radio")).toHaveCount(4);
+    const second = question(page, "Q-log").locator(".plan-answer").nth(1);
+    await expect(second).toContainText("Log at debug level.");
+    await expect(second).toContainText("Another model (auditor-b) answered this: Warn is too loud for a routine value.");
+    await expect(form(page).getByRole("radio", { checked: true })).toHaveCount(0);
+    // A question with no suggestion is written out; its model-authored text is shown literally and does nothing.
+    await expect(written(page)).toBeVisible();
+    await expect(form(page).getByText(/Which callers may pass a value without a label\? <img src=x onerror=/u)).toBeVisible();
+    await expectInert(page);
+    expect(await accessibilityAudit(page)).toEqual([]);
+
+    // Each answer counts at once; the send waits for every blocking question.
+    await question(page, "Q-log").getByRole("radio", { name: /^Log at debug level\./u }).check();
+    await expect(counter(page)).toHaveText("1 of 3 answered");
+    await expect(send(page)).toBeDisabled();
+    await written(page).fill("Only the import path.");
+    await expect(counter(page)).toHaveText("2 of 3 answered");
+    await expect(send(page)).toBeDisabled();
+
+    // The questions fold away and back, the count and answers staying as they are.
+    const toggle = form(page).getByRole("button", { name: "hide questions" });
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await toggle.click();
+    const show = form(page).getByRole("button", { name: "show 3 questions" });
+    await expect(show).toHaveAttribute("aria-expanded", "false");
+    await expect(question(page, "Q-log")).toBeHidden();
+    await expect(written(page)).toBeHidden();
+    await expect(counter(page)).toHaveText("2 of 3 answered");
+    expect(await accessibilityAudit(page)).toEqual([]);
+    await show.click();
+    await expect(question(page, "Q-log").getByRole("radio", { name: /^Log at debug level\./u })).toBeChecked();
+    await expect(written(page)).toHaveValue("Only the import path.");
+
+    // A reload keeps the unsent answers; the browser may ask first, and the guard accepts.
+    await page.reload();
+    await expect(counter(page)).toHaveText("2 of 3 answered");
+    await expect(question(page, "Q-log").getByRole("radio", { name: /^Log at debug level\./u })).toBeChecked();
+    await expect(written(page)).toHaveValue("Only the import path.");
+
+    // A move to another tab of the run and back keeps them too, and asks nothing.
+    const asked = leavePrompts(page);
+    await viewTab(page, "Issues").click();
+    await expect(viewTab(page, "Issues")).toHaveAttribute("aria-current", "page");
+    await viewTab(page, "Plan").click();
+    await expect(viewTab(page, "Plan")).toHaveAttribute("aria-current", "page");
+    await expect(counter(page)).toHaveText("2 of 3 answered");
+    await expect(question(page, "Q-log").getByRole("radio", { name: /^Log at debug level\./u })).toBeChecked();
+    await expect(written(page)).toHaveValue("Only the import path.");
+    expect(leavePrompts(page)).toBe(asked);
+
+    // Accept all suggested takes only the question both models answered alike; the others keep their own answers.
+    await expect(form(page).getByText("They are: Q-null (Throw a typed error.). Answer the others one by one.")).toBeVisible();
+    await together(page).check();
+    await expect(question(page, "Q-null")).toHaveCount(0);
+    await expect(form(page).getByText("Taken as suggested: Q-null (Throw a typed error.).")).toBeVisible();
+    await expect(question(page, "Q-log").getByRole("radio", { name: /^Log at debug level\./u })).toBeChecked();
+    await expect(written(page)).toHaveValue("Only the import path.");
+    await expect(counter(page)).toHaveText("3 of 3 answered");
+    await expect(send(page)).toBeEnabled();
+    expect(await accessibilityAudit(page)).toEqual([]);
+
+    // Sent once: recorded, nothing left to answer, and the run goes on only when resumed.
+    await send(page).click();
+    await expect(banner(page).getByRole("status")).toHaveText("answers recorded");
+    await expect(banner(page).getByText("plan questions · answered")).toBeVisible();
+    await expect(form(page)).toHaveCount(0);
+    await expect(stateChip(page)).toHaveText("needs you");
+    // Nothing unsent is left to ask about or to bring back.
+    const sentAt = leavePrompts(page);
+    await page.reload();
+    await expect(banner(page).getByText("plan questions · answered")).toBeVisible();
+    expect(leavePrompts(page)).toBe(sentAt);
+    expect(await page.evaluate(() => Object.keys(window.sessionStorage).filter((key) => key.startsWith("arbitra.plan-answers")))).toEqual([]);
+
+    await banner(page).getByRole("button", { name: "resume run" }).click();
+    await expect(stateChip(page)).toHaveText("done");
+    await expect(banner(page)).toHaveCount(0);
+    // The planner applied the answers as given: one taken together, one chosen otherwise, one written.
+    const artifacts = await (await request.get(`/runs/${runId}/artifacts`)).json() as { kind: string; artifactId: string }[];
+    const resolutions = artifacts.find(({ kind }) => kind === "plan-question-resolutions");
+    expect(resolutions).toBeDefined();
+    const record = await (await request.get(`/runs/${runId}/artifacts/${resolutions?.artifactId ?? ""}`)).json() as { content: string };
+    expect(JSON.parse(record.content)).toMatchObject({ rounds: [{ answeredBy: "operator", answers: [
+      { questionId: "Q-null", answer: "Throw a typed error.", how: "as_suggested", together: true },
+      { questionId: "Q-log", answer: "Log at debug level.", how: "chosen_otherwise" },
+      { questionId: "Q-callers", answer: "Only the import path.", how: "written" }] }] });
+    await expectInert(page);
+  });
+
+  test("on a 390 px phone the questions fit without sideways scrolling", async ({ page, request }) => {
+    const runId = await createRun(request, "plan-questions");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page, runId, "plan");
+    await expect(counter(page)).toHaveText("0 of 3 answered");
+    await question(page, "Q-log").getByRole("radio", { name: /^Log at debug level\./u }).check();
+    await written(page).fill("Only the import path.");
+    await together(page).check();
+    await expect(counter(page)).toHaveText("3 of 3 answered");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    expect(await form(page).evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+    expect(await accessibilityAudit(page)).toEqual([]);
+    await expectInert(page);
+  });
+});

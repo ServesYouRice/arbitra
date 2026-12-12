@@ -18,8 +18,6 @@ merged code). Where the build departs from the plan below, it says so here:
 - **New run:** the strip shows tokens only when the estimate gives them; a jump moves focus without a fragment. The
   lineup `<select>` no longer widens the page on a phone in WebKit.
 - **Fonts:** only the Latin `.woff2` files are bundled, through the app's own `fonts.css`.
-- **Still open:** no browser test reaches the plan questions (no fixture stops there); saving a scripted audit's plan
-  fails with `task.readFirst is not iterable` in `plan-export.ts`, a defect older than this work.
 
 Proposed work plan for `apps/web`, with additive fields in `packages/schemas` and `packages/runtime` that read only records a run already writes (Phases 3.1 and 5.1). Nothing here changes the audited repository, weakens existing gates, or departs from the design language in [`DESIGN-LANGUAGE.md`](DESIGN-LANGUAGE.md).
 
