@@ -5,10 +5,12 @@ import { arbitraBuild, detectEnvironment, type DetectedEnvironment } from "@arbi
 import { pickFolder } from "./folder-picker.js";
 import { registerHandoffRoutes } from "./handoff.js";
 import { registerSettingsRoutes } from "./settings.js";
+import { registerShortSummaryRoutes } from "./short-summary.js";
 import { runReport } from "@arbitra/runtime/run-report.js";
 import { readUsageWindows, type UsageWindows } from "@arbitra/runtime/usage-windows.js";
 import { processHost } from "@arbitra/runtime/run-host.js";
 import { RunHelper } from "@arbitra/runtime/run-helper.js";
+import { ShortSummaries } from "@arbitra/runtime/short-summaries.js";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertLoopbackHost, buildServer, DEFAULT_SERVER_HOST, DEFAULT_SERVER_PORT } from "./main.js";
@@ -48,8 +50,10 @@ export async function serve(): Promise<Serving> {
   const orchestrator = new Orchestrator({ repository: process.env["ARBITRA_REPOSITORY"] ?? process.cwd(), host: processHost(), ...(recorded === null ? {} : { build: recorded }) });
   // The run helper resumes the stops a resume helps (a usage limit after its reset, a time-out, a provider failure) and
   // takes up the waits recorded before this start; `helper.autoResume: false` in <state>/settings.json (the Settings
-  // page) turns it off.
-  const helper = new RunHelper({ orchestrator });
+  // page) turns it off. When a model Audit completes, it writes the short summary's sentences on the helper's model
+  // (packages/runtime/src/short-summaries.ts), after the run and never as part of it.
+  const summaries = new ShortSummaries({ orchestrator });
+  const helper = new RunHelper({ orchestrator, completed: (runId) => summaries.completed(runId) });
   await helper.start();
   const app = buildServer(controlPlaneCore(orchestrator));
   app.addHook("onClose", async () => { helper.stop(); });
@@ -79,6 +83,8 @@ export async function serve(): Promise<Serving> {
   registerHandoffRoutes(app, orchestrator);
   // The run helper's settings, which the Settings page reads and changes.
   registerSettingsRoutes(app, orchestrator.stateDirectory);
+  // The short summary's sentences, when the Summary asks for them.
+  registerShortSummaryRoutes(app, summaries);
   app.post("/repositories/pick", async () => ({ path: await pickFolder("Choose the project folder for arbitra to read") }));
   app.get<{ Params: { runId: string } }>("/diagnostics/runs/:runId", async (request, reply) => {
     const text = await runReport(orchestrator, request.params.runId, await environment.catch(() => null), build);

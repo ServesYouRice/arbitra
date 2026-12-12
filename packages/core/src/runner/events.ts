@@ -60,7 +60,14 @@ export type RunEvent =
   | { readonly t: "model_waiting"; readonly runId: string; readonly profile: string; readonly resetsAt: string; readonly until: string; readonly detail?: string; readonly at?: string }
   /** The last of a profile's calls that waited for its usage limit stopped waiting: they went on (`went_on`), the run was
    * cancelled (`cancelled`), or the finder was left out of the run and its answers are not needed (`left_out`). */
-  | { readonly t: "model_wait_ended"; readonly runId: string; readonly profile: string; readonly outcome: ModelWaitOutcome; readonly at?: string };
+  | { readonly t: "model_wait_ended"; readonly runId: string; readonly profile: string; readonly outcome: ModelWaitOutcome; readonly at?: string }
+  /** The short summary of a finished Audit (packages/runtime/src/short-summaries.ts): its sentences are being written,
+   * then were written, failed (the titles stand), or had no issue to describe. Recorded after the run, by the
+   * composition root; the runner never does. */
+  | { readonly t: "short_summary"; readonly runId: string; readonly status: ShortSummaryStatus; readonly at?: string };
+
+export const SHORT_SUMMARY_STATUSES = ["writing", "written", "failed", "nothing_to_describe"] as const;
+export type ShortSummaryStatus = (typeof SHORT_SUMMARY_STATUSES)[number];
 
 export const MODEL_WAIT_OUTCOMES = ["went_on", "cancelled", "left_out"] as const;
 export type ModelWaitOutcome = (typeof MODEL_WAIT_OUTCOMES)[number];
@@ -97,6 +104,7 @@ export function isRunEvent(record: unknown): record is RunEvent {
     && (value["resetsAt"] === undefined || typeof value["resetsAt"] === "string" && !Number.isNaN(Date.parse(value["resetsAt"]))) && (value["detail"] === undefined || typeof value["detail"] === "string");
   if (value["t"] === "model_waiting") return typeof value["profile"] === "string" && value["profile"] !== "" && [value["resetsAt"], value["until"]].every((time) => typeof time === "string" && !Number.isNaN(Date.parse(time)))
     && (value["detail"] === undefined || typeof value["detail"] === "string");
+  if (value["t"] === "short_summary") return SHORT_SUMMARY_STATUSES.includes(value["status"] as ShortSummaryStatus);
   if (value["t"] === "model_wait_ended") return typeof value["profile"] === "string" && value["profile"] !== "" && MODEL_WAIT_OUTCOMES.includes(value["outcome"] as ModelWaitOutcome);
   return false;
 }

@@ -34,6 +34,11 @@ Checked against the code on October 24, 2026.
   of source files.
 - **Each auditor sees the files of its share of the project**; the verifier sees the lines an issue cites and the
   question about it; the planner sees the confirmed issues and the files they cite.
+- **The short summary sees issue records, not code.** The run helper's model (`helper.model` in Settings) is sent the
+  records of at most three issues a finished Audit ranked first: title, description, severity, verdict, the reason
+  the check gave, which models found it and up to five file and line places, masked and framed as untrusted. It is
+  sent by itself only when that model's vendor already received the project in this run; otherwise only when you
+  click Write two sentences for each, which names the model first (`packages/runtime/src/short-summaries.ts`).
 
 ## Who receives it
 

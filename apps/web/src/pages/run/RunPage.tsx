@@ -93,7 +93,7 @@ export function RunPage({ runId, tab, item }: { readonly runId: string; readonly
   const has = (kind: string): boolean => artifacts.some((artifact) => artifact.kind === kind);
   const selectedNode = selection?.kind === "node" ? selection.id : null;
   const content = !settled ? <p role="status">loading the run</p>
-    : current === "summary" ? <SummaryTab runId={runId} mode={mode} run={resource} overview={overview.value} artifacts={artifacts} progress={progress} events={events} reason={reason} refreshKey={`${refreshKey}:${version}`} selectedNode={selectedNode} onSelectNode={selectNode} />
+    : current === "summary" ? <SummaryTab runId={runId} mode={mode} run={resource} overview={overview.value} artifacts={artifacts} progress={progress} events={events} reason={reason} refreshKey={`${refreshKey}:${version}`} selectedNode={selectedNode} onSelectNode={selectNode} onSelectIssue={(id) => select({ kind: "issue", id })} onChanged={refresh} />
     : current === "issues" ? listing.loaded && !has(RUN_ARTIFACT_KINDS.canonicalIssues) ? <NotYet runId={runId} state={state ?? overview.value?.state ?? null} what="issues" />
       : <IssuesTab runId={runId} overview={overview.value} artifacts={artifacts} refreshKey={refreshKey} selectedId={selection?.kind === "issue" ? selection.id : null} onSelect={(id) => select({ kind: "issue", id })} onOrder={issueOrder} />
     : current === "plan" ? listing.loaded && !has(RUN_ARTIFACT_KINDS.plan) ? <NotYet runId={runId} state={state ?? overview.value?.state ?? null} what="plan" />

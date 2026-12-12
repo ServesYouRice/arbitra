@@ -73,8 +73,9 @@ export function settingsFile(stateDirectory: string): HelperSettings {
 }
 
 /**
- * The model the helper asks where code cannot decide (`helper.model`): a stop no rule names and, once built, the
- * Feature interview. Any model a lineup could use, by the route that reaches it; a frontier one by default.
+ * The model the helper asks where code cannot decide (`helper.model`): the short summary's sentences
+ * (`short-summaries.ts`, through `helper-calls.ts`) and, once built, a stop no rule names and the Feature interview.
+ * Any model a lineup could use, by the route that reaches it; a frontier one by default.
  */
 export interface HelperModel { readonly transport: string; readonly modelId: string }
 export const DEFAULT_HELPER_MODEL: HelperModel = Object.freeze({ transport: "claude-code-cli", modelId: "claude-opus-5-5" });
@@ -85,7 +86,7 @@ export interface HelperSettingsRecord { readonly autoResume: boolean; readonly m
  * The routes a helper model may take: every transport arbitra has, except an OpenAI-compatible endpoint, which needs
  * an endpoint of its own that a route and a model ID do not name.
  */
-const HELPER_TRANSPORTS: ReadonlySet<string> = new Set(Object.keys(BUILTIN_TRANSPORT_FACTORIES).filter((transport) => transport !== "openai-chat"));
+export const HELPER_TRANSPORTS: ReadonlySet<string> = new Set(Object.keys(BUILTIN_TRANSPORT_FACTORIES).filter((transport) => transport !== "openai-chat"));
 const SETTINGS_FILE = "settings.json";
 
 /** The helper's settings as `<state directory>/settings.json` says them; the defaults for a missing or unreadable file. */
@@ -243,6 +244,11 @@ export interface RunHelperOptions {
   readonly windows?: () => Promise<UsageWindows>;
   /** Reads a stop no rule names; none is built yet, so such a stop is unknown. */
   readonly reader?: StopReader;
+  /**
+   * Called when a run the helper follows completes, and not awaited: the short summary (`short-summaries.ts`) is
+   * written then. It never holds the helper's other work on the run.
+   */
+  readonly completed?: (runId: string) => Promise<void>;
 }
 
 export class RunHelper {
@@ -251,6 +257,7 @@ export class RunHelper {
   readonly #settings: HelperSettings;
   readonly #windows: () => Promise<UsageWindows>;
   readonly #reader: StopReader | undefined;
+  readonly #completed: ((runId: string) => Promise<void>) | undefined;
   readonly #runs: string;
   readonly #timers = new Map<string, unknown>();
   /** Runs being followed, and whether one went live again while its following was ending. */
@@ -267,6 +274,7 @@ export class RunHelper {
     this.#settings = options.settings ?? settingsFile(options.orchestrator.stateDirectory);
     this.#windows = options.windows ?? (() => readUsageWindows());
     this.#reader = options.reader;
+    this.#completed = options.completed;
     this.#runs = runsDirectoryOf(options.orchestrator.stateDirectory);
   }
 
@@ -350,7 +358,10 @@ export class RunHelper {
 
   async #settled(runId: string): Promise<void> {
     const stop = await this.#stop(runId);
-    if (stop === null) return;
+    if (stop === null) {
+      if (this.#completed !== undefined && (await this.#orchestrator.status(runId)).state === "COMPLETED") void this.#completed(runId).catch(() => undefined);
+      return;
+    }
     const record = await this.#load(runId);
     if (stop.index <= record.handledStop) return;
     const reading = readFailure(stop.reason);

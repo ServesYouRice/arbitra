@@ -137,6 +137,8 @@ export class RunApi {
   /** The plan's order of work as its saved folder follows it, read from the run's records. */
   planOutline(runId: string): Promise<PlanOutline> { return this.request(`/handoff/runs/${encodeURIComponent(runId)}/outline`); }
   /** What the executing agent recorded in the saved plan's results.json; null until it has. */
+  /** Asks the run helper's model for the short summary's sentences (`POST /helper/runs/:id/short-summary`); they arrive as the run's `short-summary` artifact. */
+  writeShortSummary(runId: string): Promise<{ readonly status: "writing" }> { return this.request(`/helper/runs/${encodeURIComponent(runId)}/short-summary`, { method: "POST" }); }
   planResults(runId: string): Promise<{ readonly results: PlanResultRecord | null }> { return this.request(`/handoff/runs/${encodeURIComponent(runId)}/results`); }
   selectedRepository(): Promise<{ readonly repository: string }> { return this.request("/repositories/selected"); }
   /** Opens the system's folder dialog on this machine (the control plane's); null when it was cancelled. */
@@ -274,11 +276,13 @@ const LONGEST_TIMER_MS = 2_147_483_647;
  * The run helper acts on a failed run and one paused for usage once its stream ends: it leaves the stop to the person,
  * or waits until a time and then resumes it, and says so in a `helper_action` event. So the page listens again in a
  * moment while the helper has yet to decide on a fresh stop, or has just resumed the run or reached its time; at the
- * time it waits for; and not at all for a finished, cancelled, blocked or budget-paused run, a stop the helper left, or
- * an old one it never decided on. `quiet` counts the streams in a row that brought nothing new: after a few, the page
- * stops listening.
+ * time it waits for; and not at all for a cancelled, blocked or budget-paused run, a stop the helper left, or an old one
+ * it never decided on. A finished run is listened to again while its short summary is being written (`short_summary`
+ * events), and in the moments after it finished, before the helper has started writing it. `quiet` counts the streams in
+ * a row that brought nothing new: after a few, the page stops listening, except while a summary is being written.
  */
 export function listenAgainIn(state: string | undefined, events: readonly RunEvent[], quiet: number, now: number): number | null {
+  if (state === "COMPLETED") return summaryListen(events, quiet, now);
   if (state === undefined || !HELPER_STOPS.has(state)) return null;
   const stop = events.findLastIndex(({ t }) => t === "run_transition");
   const decision = events.slice(stop + 1).findLast(({ t }) => t === "helper_action");
@@ -293,6 +297,26 @@ export function listenAgainIn(state: string | undefined, events: readonly RunEve
     return Number.isFinite(until) && until > now ? Math.min(until - now + AFTER_HELPER_WAIT_MS, LONGEST_TIMER_MS) : soon;
   }
   return decision.action === "resume" ? soon : null;
+}
+
+/** A summary being written is listened for this often at most, as long as it is written. */
+const SUMMARY_LISTEN_MS = 10_000;
+/**
+ * A summary still being written after this long is taken to have stopped with the process that wrote it: the helper's
+ * call and its one retry take ten minutes each at most (HELPER_CALL_TIMEOUT_MS).
+ */
+export const SUMMARY_WRITES_MS = 25 * 60_000;
+
+/** When to listen again to a finished run for its short summary's sentences; null when none is coming. */
+function summaryListen(events: readonly RunEvent[], quiet: number, now: number): number | null {
+  const summary = events.findLast(({ t }) => t === "short_summary");
+  if (summary?.status === "writing") {
+    const started = Date.parse(summary.at ?? "");
+    return Number.isFinite(started) && now - started < SUMMARY_WRITES_MS ? Math.min(QUIET_FIRST_MS * 2 ** quiet, SUMMARY_LISTEN_MS) : null;
+  }
+  if (summary !== undefined || quiet >= QUIET_LISTENS) return null;
+  const finished = Date.parse(events.findLast(({ t, state }) => t === "run_transition" && state === "COMPLETED")?.at ?? "");
+  return Number.isFinite(finished) && now - finished < HELPER_DECIDES_MS ? Math.min(QUIET_FIRST_MS * 2 ** quiet, QUIET_MOST_MS) : null;
 }
 
 export interface Loaded<T> { readonly value: T | null; readonly error: string | null; readonly loading: boolean }

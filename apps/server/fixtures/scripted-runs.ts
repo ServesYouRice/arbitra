@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { HelperCalls, type HelperCallOptions } from "@arbitra/runtime/helper-calls.js";
+import { HELPER_TRANSPORTS } from "@arbitra/runtime/run-helper.js";
 import { Orchestrator, type RunnerGraph } from "@arbitra/runtime/orchestrator.js";
+import { ShortSummaries } from "@arbitra/runtime/short-summaries.js";
 import type { TestSandbox } from "@arbitra/runtime/test-sandbox.js";
 import { runConfigSchema, type RunConfig } from "@arbitra/schemas/config.js";
 
@@ -58,6 +61,8 @@ export const CHECKPOINT_GRAPH: RunnerGraph = {
 
 export interface ScriptedRuntime {
   readonly orchestrator: Orchestrator;
+  /** The short summary's writer, on scripted helper transports: whatever `helper.model` names, no model is called. */
+  readonly summaries: ShortSummaries;
   /** Create a scenario's repository and configuration, start it, and wait for it to settle (except `feature-slow`). */
   start(scenario: ScriptedScenario): Promise<{ readonly runId: string; readonly state: string; readonly repository: string; readonly config: RunConfig }>;
   /** A fresh Audit repository for a run the operator starts from the interface (P16 saved graphs). */
@@ -91,6 +96,9 @@ export function scriptedRuntime(root: string, options: { newRunId?: () => string
     },
   };
   const orchestrator = new Orchestrator({ repository: root, stateDirectory: join(root, "state"), providerOptions, testSandbox, graphs: { "e2e-checkpoint": CHECKPOINT_GRAPH }, ...(options.newRunId === undefined ? {} : { newRunId: options.newRunId }) });
+  // Every route the helper's model may take answers from the script, so the Settings page may name any of them.
+  const helperTransports: HelperCallOptions["factories"] = Object.fromEntries([...HELPER_TRANSPORTS].map((id) => [id, () => scriptedHelper(id, calls)]));
+  const summaries = new ShortSummaries({ orchestrator, calls: new HelperCalls(orchestrator.stateDirectory, { factories: helperTransports, maximumRetries: 0, timeoutMs: 5_000 }) });
 
   async function respond(request: { url: string; body: unknown; signal: AbortSignal }) {
     const key = /fixture\.example\/([A-Za-z0-9.-]+)\//u.exec(request.url)?.[1] ?? "";
@@ -178,7 +186,29 @@ export function scriptedRuntime(root: string, options: { newRunId?: () => string
     return repository;
   }
 
-  return { orchestrator, start, auditRepository, calls, checks: () => checks };
+  return { orchestrator, summaries, start, auditRepository, calls, checks: () => checks };
+}
+
+/**
+ * The helper's model, scripted: for each issue it is sent, two sentences built from the issue's record, the first
+ * carrying model-authored markup that every interface must show as text. A call is counted as `short-summary`.
+ */
+type HelperTransport = ReturnType<NonNullable<HelperCallOptions["factories"]>[string]>;
+function scriptedHelper(id: string, calls: string[]): HelperTransport {
+  return {
+    id,
+    async send(request) {
+      calls.push("short-summary");
+      const framed = request.messages.find(({ role }) => role === "user")?.content ?? "";
+      const content = /-->\n([\s\S]*)\n<\/repository_content>$/u.exec(framed)?.[1] ?? "{}";
+      const input = JSON.parse(content.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&")) as { issues?: { issueId: string; title: string; places: string[] }[] };
+      const issues = (input.issues ?? []).map(({ issueId, title, places }, index) => ({ issueId,
+        whatCanGoWrong: `Left as it is, the code at ${places[0] ?? "the place it cites"} can fail in the way the record names: ${title.toLowerCase()}.`,
+        whoCanTrigger: index === 0 ? `The record does not say who can reach this code ${UNTRUSTED_TEXT}.` : "The record does not say who can reach this code, so any caller of it can." }));
+      return { text: null, structured: { issues }, toolCalls: [], refusal: null, usage: { inputTokens: 40, outputTokens: 60, cacheReadTokens: null, cacheWriteTokens: null },
+        continuation: null, structuredOutputTier: "native_structured" as const, providerRequestId: null };
+    },
+  };
 }
 
 async function prepare(repository: string, key: string, state: ScenarioState): Promise<RunConfig> {

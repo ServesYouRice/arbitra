@@ -25,6 +25,15 @@
 .found-item__title { color: var(--ink); overflow-wrap: anywhere; }
 .found-item__place { color: var(--body); overflow-wrap: anywhere; }
 
+/* The issues to worry about first: a row each, its stripe as wide as its severity, the title opening its details. */
+.worry-list { display: grid; margin: 0; padding: 0; list-style: none; background: var(--surface); border: var(--hairline) solid var(--line); }
+.worry-item { display: grid; gap: var(--s1); padding: var(--s3) var(--s4); border-inline-start: var(--stripe) solid var(--ink); }
+.worry-item + .worry-item { border-block-start: var(--hairline) solid var(--line-soft); }
+.worry-item__title { font: 600 var(--t-body)/var(--lh-tight) var(--font-body); }
+.worry-item__sentences { margin: 0; max-width: 66ch; }
+.worry-item__facts { margin: 0; color: var(--body); font: 400 var(--t-micro)/var(--lh-tight) var(--font-data); overflow-wrap: anywhere; }
+.worry-note { display: grid; gap: var(--s2); }
+
 /* A run that stopped: what happened in words, framed by the state's stripe. */
 .summary-alert { display: grid; gap: var(--s3); padding: var(--s4); background: var(--surface); border: var(--hairline) solid var(--line); border-inline-start: var(--stripe) solid var(--alert-token, var(--faint)); }
 .summary-alert[data-tone="refuted"] { --alert-token: var(--refuted); }
@@ -83,6 +92,7 @@ a.verdict:hover { background: var(--sunken); }
   .summary { gap: var(--s4); }
   .watch-now, .plan-card, .summary-alert, .not-yet { padding: var(--s3); }
   .found-item { grid-template-columns: minmax(0, 1fr); padding: var(--s2) var(--s3); }
+  .worry-item { padding: var(--s2) var(--s3); }
   .summary .facts > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .summary .facts { padding: var(--s2) var(--s3); }
   .watch-foot .more-link { margin-inline-start: 0; }
@@ -90,7 +100,7 @@ a.verdict:hover { background: var(--sunken); }
   .result-list > li { padding: var(--s2) var(--s3); }
 }
 @media (forced-colors: active) {
-  .summary .facts, .watch-now, .found-list, .found-item, .summary-alert, .plan-card, .needs-list, .verdicts, .not-yet, .result-list, .result-list > li { border-color: CanvasText; }
+  .summary .facts, .watch-now, .found-list, .found-item, .worry-list, .worry-item, .summary-alert, .plan-card, .needs-list, .verdicts, .not-yet, .result-list, .result-list > li { border-color: CanvasText; }
 }
 
 /* The report to send the developer: its text and where it goes, the first time, on a line of its own. */

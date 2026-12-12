@@ -1,6 +1,6 @@
 # Remaining work
 
-Updated November 25, 2026, on `main`. This file lists open work only, each item with its next step and its place in
+Updated December 12, 2026, on `main`. This file lists open work only, each item with its next step and its place in
 the order below; an item is deleted once it is done, and Git keeps its history. Run records and measurements are in
 [real-project runs](docs/qa/real-runs.md), phase status in the [completion plan](docs/completion-plan.md), the design
 review in the [design audit](docs/design-audit.md), the research behind the pipeline in [research](docs/research.md),
@@ -378,8 +378,8 @@ the run's status, the report's lines that matter), never the whole run.
    `workflow.autoResume` and `helper.autoResume` in `<state>/settings.json`, both on. A run paused at its dollar cap is
    `fix-computer` and never resumed by itself. Open: the model reading of a stop no rule names (`StopReader`, not
    built: such a stop is never resumed); measure on the next real runs how many stops it resumed and how many of those
-   then finished. Built November 21: the Settings page sets `helper.autoResume` and `helper.model` (nothing calls the
-   model yet), and an open run page now picks up the helper's decision and a later resume without a reload. Also
+   then finished. Built November 21: the Settings page sets `helper.autoResume` and `helper.model` (its first call,
+   the short summary's sentences, was built December 12: "Less work for the user", item 4), and an open run page now picks up the helper's decision and a later resume without a reload. Also
    November 21, after a real-project audit's second Codex window was left to the owner as "the same stop": a usage
    limit's resumes count apart, and it is resumed again whenever it resets later than the one last resumed for, or
    with no reset given when calls were answered since; the same reset met again, or a limit met again after two
@@ -425,7 +425,7 @@ Seven features so the person only starts a run and approves results. The researc
 do and how far their numbers can be trusted, is in [what other tools do](docs/research-other-tools.md) (November 4,
 mostly read from search snippets). Its main lesson: the tools that save the most work act on their own in a copy of
 the code, check their own result with the same check that found the problem, and leave the last click to the person.
-Order: 2 (built, its open points below), 4 and 3 first (cheap), 7 alongside, then 1, then 6 and 5. Each uses the run helper's model where a model
+Order: 2 and 4 (built, their open points below), 3 first (cheap), 7 alongside, then 1, then 6 and 5. Each uses the run helper's model where a model
 is needed, and code everywhere else.
 
 1. **Fix it for me.** A button on the run's Summary that carries out the plan instead of exporting prompts only.
@@ -465,11 +465,24 @@ is needed, and code everywhere else.
    the owner. Open: whether the suggestions taken hold once the plan is carried out, and whether "no option is known"
    is too often the planner's answer; no browser test covers the new form; an incremental run asks the other model
    again.
-4. **Short summary.** The Summary opens with at most 3 issues to worry about, each in two plain sentences (what can
-   go wrong, who can trigger it) with its evidence one click down. Ranking is code: severity, then the verifier's
-   verdict, then how many vendors found it; one of the 3 places is kept for a confirmed critical or high issue only
-   one model found, since ranking by agreement buries those. One model call writes the sentences from the issue
-   records. Every other issue stays one click away; nothing filtered is hidden.
+4. **Short summary.** Built December 12 (`packages/runtime/src/short-summary.ts`, `short-summaries.ts`,
+   `helper-calls.ts`; protocol `short-summary` 1.0.0): a finished Audit's Summary opens with at most 3 issues to worry
+   about, ranked by code (severity, then the check's verdict, then how many vendors found it; rejected issues and
+   notes are not ranked), with one place kept for a confirmed critical or high issue one model found alone. The titles
+   show at once; each title opens the issue's details. One call of the run helper's model writes two sentences for
+   each (what can go wrong, who can trigger it) from those issues' records only, framed as untrusted data; code
+   refuses a reply that names another issue, leaves one out or is not one sentence each, and the titles stand, with the
+   failure recorded. It is the helper's first model call, and the interview and the repair proposals are to take the
+   same path (`HelperCalls`). It is written once when a model Audit completes, if the helper's model is of a vendor the
+   run already sent the project to; otherwise (another vendor, a scripted run, an older run, a failure) the Summary
+   asks for it on a click that names the model. Open:
+   - The sentences are unmeasured on real runs: whether they are right, and whether a person reads the 3 first and acts
+     sooner. Read the first few runs' sentences against their issues' records.
+   - The ranking is unmeasured too: whether the 3 are the ones the owner would have picked, and whether the kept place
+     surfaces real defects or a single model's false alarms (Sol found 412 confirmed issues alone on the
+     property-management app).
+   - Its call is not in the run's token count or its report; the record keeps what it used.
+   - An older arbitra cannot read a run whose events include `short_summary`, as with every new event.
 5. **Ask your run.** A chat on the run's page, and on each issue, answered only from the run's records (the
    issue, its verification, the snapshot's code at `file:line@commit`, the plan task); an answer that goes beyond
    them says so. It reads by tool calls over the run store, not by loading the run into the prompt. Its answers about
