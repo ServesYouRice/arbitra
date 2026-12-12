@@ -225,7 +225,7 @@ single-file app). It reads its settings from the environment:
 | `ARBITRA_WEB_DIST` | `apps/web/dist` | Web build to serve if its `index.html` exists; empty serves none |
 | `ARBITRA_BUILD` | the short Git commit, else `tooling/launch/build-id` | Build named in the diagnostics and recorded with each run it starts |
 
-It also registers five routes directly. They have no schema entry and do not pass
+It also registers six routes directly. They have no schema entry and do not pass
 `assertNoSecretEgress`; the loopback check and the error handler still apply.
 
 - `GET /diagnostics/environment` returns the build and what `detectEnvironment`
@@ -241,9 +241,43 @@ It also registers five routes directly. They have no schema entry and do not pas
   `.arbitra/plans/` (`packages/runtime/src/plan-export.ts`). Runs themselves never write there.
 - `POST /repositories/pick` opens the operating system's folder dialog on this machine and
   returns the chosen path, or `null` when cancelled (`apps/server/src/folder-picker.ts`).
+- `POST /helper/runs/:runId/short-summary` asks the run helper's model for a finished Audit's
+  short summary and answers 202 once the writing has started (`apps/server/src/short-summary.ts`;
+  see [The run helper's model calls](#the-run-helpers-model-calls)).
 
 When the web build is served, `apps/server/src/web-app.ts` answers any GET no route matches with
 a file from it, and refuses a path outside its root.
+
+### The run helper's model calls
+
+The run helper (`packages/runtime/src/run-helper.ts`) is code first; it calls a model only where its
+code cannot decide. Those calls go through `HelperCalls` (`packages/runtime/src/helper-calls.ts`):
+the model is `helper.model` in `<state>/settings.json`, read at each call; the transport is built
+from `BUILTIN_TRANSPORT_FACTORIES` and sent through the provider runtime, which retries, times out
+and reads a usage limit as a run's calls do; the system prompt is a bundled, versioned protocol; the
+input is what the caller gathered, inside the untrusted-content frame with secrets masked; and the
+reply must match the caller's schema and pass the caller's own check. A failure is a
+`HelperCallError` its caller records. A helper call is not a run's activity: it is in no run's
+traces or token budget, and its caller records what it used.
+
+The first such call is the **short summary** (`short-summary.ts` ranks and checks,
+`short-summaries.ts` writes). It runs in the server after the run, never inside it, decided
+December 12, 2026:
+
+- A run's outcome, gate and resume must not depend on a call that only words the result. Inside the
+  run, its failure would need a rule of its own not to fail the run, and a resume would replay it.
+- The ranking is plain code that imports nothing, so the web ranks the same issues at once from the
+  run's issue set and shows their titles before any sentence exists; the sentences are added from
+  the run's `short-summary` artifact, beside the issue set it names only.
+- Written once, it is kept as a record of the run that the artifact routes serve and the Activity
+  records list, so reopening the page costs nothing.
+
+When a model Audit completes, the run helper's `completed` hook writes it, if the helper's model is
+of a vendor the run already sent the project to: a run on one vendor is a choice of who receives the
+code. Otherwise (another vendor, a scripted run, an older run, or after a failure) the Summary asks
+for it through the route above, naming the model first. Each step is a `short_summary` event on the
+run (writing, then written, failed or nothing to describe), and an open page listens again while one
+is being written (`listenAgainIn` in `apps/web/src/api/runs.ts`).
 
 ### Web
 
@@ -257,7 +291,8 @@ selected item are a link and the back button walks them:
   details and the report), the one lifecycle action the state allows and what executed the
   run; a Summary that watches a working run from `GET /runs/:id/progress` (stage, time per
   stage, parts read per finding model, issues found so far, tokens, calls restarted after a
-  timeout) and leads a finished Audit with its plan to save; a decision banner above every
+  timeout) and leads a finished Audit with at most three issues to worry about first
+  (`pages/run/ShortSummary.tsx`), then its plan to save; a decision banner above every
   tab while the run is blocked, holding the human-checkpoint decisions, one answer field per
   blocking question an interactive Audit's plan left open, a link to requirements awaiting
   approval, and the resume that follows them; the tabs the run's mode can fill; and one
@@ -276,7 +311,8 @@ selected item are a link and the back button walks them:
   links to a new run that executes it. Unsaved edits guard every way out: in-app links, the
   back button and `beforeunload`.
 - **Settings** (`pages/SettingsPage.tsx`) reads and saves the run helper's part of
-  `<state>/settings.json` (`helper.autoResume`, `helper.model`) through `GET` and `PUT /settings`,
+  `<state>/settings.json` (`helper.autoResume`, and `helper.model`, which writes the short summary)
+  through `GET` and `PUT /settings`,
   a route of the local app (`apps/server/src/settings.ts`), as each is changed. The helper
   reads the file at each decision, so no restart is needed. Its appearance choice (light, dark
   or the system's) is the browser's own: `app/theme.ts` keeps it in local storage and sets

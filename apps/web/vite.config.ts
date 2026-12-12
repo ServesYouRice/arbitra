@@ -15,6 +15,8 @@ export default defineConfig({
     "@arbitra/runtime/leave-outs.js": fileURLToPath(new URL("../../packages/runtime/src/leave-outs.ts", import.meta.url)),
     // How lines and places read, shared with the plan export; the module imports nothing.
     "@arbitra/runtime/line-span.js": fileURLToPath(new URL("../../packages/runtime/src/line-span.ts", import.meta.url)),
+    // How the Summary ranks the issues to worry about first, shared with the server's short summary; the module imports nothing.
+    "@arbitra/runtime/short-summary.js": fileURLToPath(new URL("../../packages/runtime/src/short-summary.ts", import.meta.url)),
   } },
   // The entry chunk is what the size warning is for, and it sits near 300 kB. The only
   // chunk above the 500 kB default is elkjs, a single 1.4 MB vendor module that cannot be
@@ -32,7 +34,7 @@ export default defineConfig({
   server: {
     host: "127.0.0.1",
     port: 4173,
-    proxy: Object.fromEntries(["/configurations", "/repositories", "/estimate", "/preflight", "/runs", "/workflows", "/diagnostics", "/handoff", "/settings"].map((prefix) => [prefix, {
+    proxy: Object.fromEntries(["/configurations", "/repositories", "/estimate", "/preflight", "/runs", "/workflows", "/diagnostics", "/handoff", "/helper", "/settings"].map((prefix) => [prefix, {
       target: "http://127.0.0.1:4178",
       changeOrigin: false,
     }])),
