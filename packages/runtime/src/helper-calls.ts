@@ -52,8 +52,21 @@ export function helperRoute(transport: string): HelperRoute {
 /** The vendor a helper model belongs to, as a run's model profiles name theirs (`provider`). */
 export function helperProvider(model: HelperModel): string { return helperRoute(model.transport).providerId; }
 
+/** The vendor an endpoint actually reaches, only on an official route the helper also uses. */
+export function helperEndpointProvider(endpoint: Pick<ProviderEndpoint, "transport" | "endpoint">): string | null {
+  try {
+    // OpenAI's chat and Responses APIs share an origin, even though helpers use Responses.
+    const route = helperRoute(endpoint.transport === "openai-chat" ? "openai-responses" : endpoint.transport);
+    const matches = route.endpoint.startsWith("cli:") ? endpoint.endpoint === route.endpoint
+      : new URL(endpoint.endpoint).origin === new URL(route.endpoint).origin;
+    return matches ? route.providerId : null;
+  } catch { return null; }
+}
+
 /** One question to the helper's model. */
 export interface HelperQuestion<T> {
+  /** A caller that authorised a destination pins that selection through dispatch. Otherwise read current settings. */
+  readonly model?: HelperModel;
   /** What the call is for, as its activity is named (`short-summary/<run>`). */
   readonly purpose: string;
   /** The bundled protocol its system prompt is. */
@@ -120,7 +133,7 @@ export class HelperCalls {
   async model(): Promise<HelperModel> { return (await readHelperSettings(this.#stateDirectory)).model; }
 
   async ask<T>(question: HelperQuestion<T>): Promise<HelperAnswer<T>> {
-    const model = await this.model();
+    const model = question.model ?? await this.model();
     let protocol;
     let route: HelperRoute;
     try {
@@ -159,6 +172,12 @@ export class HelperCalls {
         });
       } catch (error) {
         if (error instanceof ProviderUsageLimitError) throw new HelperCallError("usage_limit", "HELPER_CALL_USAGE_LIMIT", error.message, model, used);
+        if (error instanceof ProviderInvocationFailure) {
+          if (error.causeCode === "AUTH" || ["CLI_NOT_INSTALLED", "CLI_NOT_LOGGED_IN", "CLI_VERSION_UNSUPPORTED", "CLI_TOO_OLD_FOR_MODEL"].includes(error.transportCode ?? "")) {
+            throw new HelperCallError("setup", "HELPER_CALL_SETUP", error.message, model, used);
+          }
+          if (error.causeCode === "MALFORMED_RESPONSE") throw new HelperCallError("malformed", "HELPER_CALL_NOT_JSON", error.message, model, used);
+        }
         const code = error instanceof ProviderInvocationFailure ? `HELPER_CALL_FAILED:${error.causeCode}` : "HELPER_CALL_FAILED";
         throw new HelperCallError("provider", code, message(error), model, used);
       }

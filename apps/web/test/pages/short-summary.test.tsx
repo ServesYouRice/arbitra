@@ -1,13 +1,18 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { rankIssues, type ShortSummaryRecord, type SummaryIssue } from "@arbitra/runtime/short-summary.js";
+import { ShortSummary, failureWords } from "../../src/pages/run/ShortSummary.js";
+import { ApiProvider } from "../../src/app/apis.js";
+import { NavigationProvider } from "../../src/app/router.js";
+import { SUMMARY_WRITES_MS } from "../../src/api/runs.js";
+import type { RunEvent } from "../../src/api/sse.js";
 import { App } from "../../src/app/App.js";
 import { ARTIFACT_CONTENT } from "../views/fixtures.js";
 import { address, stubBrowser, stubControlPlane, visit } from "../support.js";
 import { artifactRoutes, metrics, overview, resource } from "./fixtures.js";
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); visit(""); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); visit(""); });
 
 const issues = (ARTIFACT_CONTENT["canonical-issues"] as { readonly issues: readonly (SummaryIssue & { readonly claim: { readonly title: string } })[] }).issues;
 const places = rankIssues(issues);
@@ -26,6 +31,19 @@ function open(record: ShortSummaryRecord | null, extra: Readonly<Record<string, 
   visit("?run=run-1");
   render(<App />);
   return calls;
+}
+
+/** Render just this panel so a replay's temporary empty event list and the server's next events are controlled. */
+function openPanel(record: ShortSummaryRecord | null, events: readonly RunEvent[], onChanged = vi.fn()) {
+  stubBrowser();
+  const contents = record === null ? ARTIFACT_CONTENT : { ...ARTIFACT_CONTENT, "short-summary": record };
+  stubControlPlane({ ...artifactRoutes("run-1", contents), "GET /settings": SETTINGS, "POST /helper/runs/run-1/short-summary": { status: "writing" } });
+  const artifacts = Object.keys(contents).map((kind) => ({ artifactId: `artifact:${kind}`, kind, mediaType: "application/json", bytes: 256, redacted: true as const }));
+  const panel = (next: readonly RunEvent[]) => <ApiProvider><NavigationProvider renderLeave={() => null}>
+    <ShortSummary runId="run-1" overview={overview()} artifacts={artifacts} events={next} refreshKey={0} onSelectIssue={() => undefined} onChanged={onChanged} />
+  </NavigationProvider></ApiProvider>;
+  const view = render(panel(events));
+  return { replay: (next: readonly RunEvent[]) => view.rerender(panel(next)), onChanged };
 }
 
 describe("the issues to worry about first", () => {
@@ -57,6 +75,47 @@ describe("the issues to worry about first", () => {
     await waitFor(() => { expect(asked).toBe(1); });
     expect(calls).toContain("POST /helper/runs/run-1/short-summary");
   });
+
+  it("names the current helper during a retry and keeps writing through the accepted request and event replay", async () => {
+    const failed = { t: "short_summary", runId: "run-1", status: "failed", at: "2026-12-12T10:00:00Z" };
+    const panel = openPanel(summary({ status: "failed", code: "HELPER_CALL_FAILED", detail: "connection reset" }), [failed]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write them again" }));
+    await waitFor(() => expect(panel.onChanged).toHaveBeenCalledOnce());
+    expect(screen.getByRole("status").textContent).toMatch(/^Opus 5\.5 through Claude Code is writing/u);
+    panel.replay([]);
+    expect(screen.queryByRole("button", { name: "Write them again" })).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain("is writing");
+    const writing = { ...failed, status: "writing", at: new Date().toISOString() };
+    panel.replay([failed, writing]);
+    expect(screen.getByRole("status").textContent).toContain("is writing");
+    panel.replay([failed, writing, { ...writing, status: "failed" }]);
+    expect(await screen.findByRole("button", { name: "Write them again" })).toBeTruthy();
+  });
+
+  it.each([false, true])("offers a retry after an interrupted write expires on an open tab (asked: %s)", async (asked) => {
+    const intervals = vi.spyOn(globalThis, "setInterval");
+    const started = Date.now();
+    const now = vi.spyOn(Date, "now").mockReturnValue(started);
+    const panel = openPanel(null, asked ? [] : [{ t: "short_summary", runId: "run-1", status: "writing", at: new Date(started).toISOString() }]);
+    if (asked) {
+      fireEvent.click(await screen.findByRole("button", { name: "Write two sentences for each" }));
+      await waitFor(() => expect(panel.onChanged).toHaveBeenCalledOnce());
+      panel.replay([]);
+    }
+    expect((await screen.findByRole("status")).textContent).toContain("is writing");
+    now.mockReturnValue(started + SUMMARY_WRITES_MS + 1);
+    const tick = intervals.mock.calls.find(([, interval]) => interval === 30_000)?.[0];
+    if (typeof tick !== "function") throw new Error("writing deadline has no clock");
+    act(() => { tick(); });
+    expect(screen.getByRole("button", { name: "Write two sentences for each" })).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it.each([
+    ["HELPER_CALL_SETUP", "the model could not be reached from this computer"],
+    ["HELPER_CALL_NOT_JSON", "the model's reply did not pass arbitra's check"],
+    ["HELPER_CALL_FAILED:HTTP", "the call to the model failed"],
+  ])("explains %s", (code, words) => { expect(failureWords(code)).toBe(words); });
 
   it("keeps the titles when the sentences could not be written, says why in words, and keeps the recorded code one click down", async () => {
     open(summary({ status: "failed", code: "SHORT_SUMMARY_ISSUE_UNKNOWN", detail: "SHORT_SUMMARY_ISSUE_UNKNOWN: C-9 is not one of the issues supplied" }));

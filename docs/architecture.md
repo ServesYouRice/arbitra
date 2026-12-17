@@ -252,7 +252,7 @@ a file from it, and refuses a path outside its root.
 
 The run helper (`packages/runtime/src/run-helper.ts`) is code first; it calls a model only where its
 code cannot decide. Those calls go through `HelperCalls` (`packages/runtime/src/helper-calls.ts`):
-the model is `helper.model` in `<state>/settings.json`, read at each call; the transport is built
+the model is `helper.model` in `<state>/settings.json`, selected for each call; the transport is built
 from `BUILTIN_TRANSPORT_FACTORIES` and sent through the provider runtime, which retries, times out
 and reads a usage limit as a run's calls do; the system prompt is a bundled, versioned protocol; the
 input is what the caller gathered, inside the untrusted-content frame with secrets masked; and the
@@ -273,11 +273,22 @@ December 12, 2026:
   records list, so reopening the page costs nothing.
 
 When a model Audit completes, the run helper's `completed` hook writes it, if the helper's model is
-of a vendor the run already sent the project to: a run on one vendor is a choice of who receives the
-code. Otherwise (another vendor, a scripted run, an older run, or after a failure) the Summary asks
+of a vendor the run already sent the project to, established from the durable provider attempts in
+its `model-activity-…-trace` artifacts, rather than its configured profiles or free-text provider labels.
+Each attempt's `transportId` resolves an endpoint ID in the run configuration. Only that vendor's official
+CLI route or the API origin the helper itself uses counts; local servers, gateways and unknown or unresolved
+endpoints never do. A completed attempt or measured input usage establishes prior use, provided the attempt
+was not released; an output-limit error alone or an ambiguous failure does not. Trace artifacts are read by
+their content references from one listing, skipping unreadable records individually. The authorised helper
+model is pinned through dispatch, so a Settings change cannot widen the destination. A run on one vendor is a choice of who receives the code. Otherwise (another vendor,
+a scripted run, missing or unreadable records, or after a failure) the Summary asks
 for it through the route above, naming the model first. Each step is a `short_summary` event on the
 run (writing, then written, failed or nothing to describe), and an open page listens again while one
-is being written (`listenAgainIn` in `apps/web/src/api/runs.ts`).
+is being written (`listenAgainIn` in `apps/web/src/api/runs.ts`). The output reserve is 16,000 tokens,
+including reasoning. Server shutdown aborts and drains summary calls before closing. A failed artifact
+publish still attempts a terminal failure event; if recording fails or the process disappears, an open
+page's clock restores the retry button after the 25-minute writing deadline. A local request remains
+pending through event replay, until its terminal event or that deadline.
 
 ### Web
 

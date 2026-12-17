@@ -1,5 +1,8 @@
-import { HelperCallError, HelperCalls, helperProvider } from "./helper-calls.js";
+import { HelperCallError, HelperCalls, helperEndpointProvider, helperProvider } from "./helper-calls.js";
+import type { HelperModel } from "./run-helper.js";
+import type { InvocationTrace } from "@arbitra/providers/runtime.js";
 import { RunStore, runsDirectoryOf } from "./run-store.js";
+import { providerExecutionSchema } from "@arbitra/schemas/provider-execution.js";
 import { parseShortSummary, rankIssues, SHORT_SUMMARY_KIND, SHORT_SUMMARY_PROTOCOL, SHORT_SUMMARY_SCHEMA, shortSummaryInput, type IssueSentences, type ShortSummaryRecord, type SummaryIssue, type SummaryPlace } from "./short-summary.js";
 
 /**
@@ -39,8 +42,8 @@ export interface ShortSummariesOptions {
   readonly now?: () => number;
 }
 
-/** The sentences' share of the reply: three issues of two sentences each fit well inside it. */
-const MAXIMUM_OUTPUT_TOKENS = 4_000;
+/** Includes the model's reasoning as well as the six sentences, as verification's output reserve does. */
+const MAXIMUM_OUTPUT_TOKENS = 16_000;
 
 /** The run's records the short summary reads. */
 interface SummarySource {
@@ -56,6 +59,7 @@ export class ShortSummaries {
   readonly #calls: HelperCalls;
   readonly #now: () => number;
   readonly #runs: string;
+  readonly #controller = new AbortController();
   /** The runs whose summary is being written now, and when each finishes. */
   readonly #writing = new Map<string, Promise<ShortSummaryRecord>>();
 
@@ -76,9 +80,9 @@ export class ShortSummaries {
       if ((await store.listArtifacts()).some(({ kind }) => kind === SHORT_SUMMARY_KIND)) return;
       const source = await this.#source(runId);
       if (source === null) return;
-      const lineup = new Set(Object.values(source.vendors));
-      if (!lineup.has(helperProvider(await this.#calls.model()))) return;
-      await this.#begin(runId, "completed", source);
+      const model = await this.#calls.model();
+      if (!await this.#usedVendor(store, helperProvider(model))) return;
+      await this.#begin(runId, "completed", source, model);
     } catch { /* the summary waits for the person to ask */ }
   }
 
@@ -101,7 +105,37 @@ export class ShortSummaries {
   /** Settles once the summary being written for the run, if any, is recorded (for tests and shutdown). */
   async idle(runId: string): Promise<ShortSummaryRecord | null> { return await this.#writing.get(runId)?.catch(() => null) ?? null; }
 
-  async #begin(runId: string, trigger: ShortSummaryRecord["trigger"], source: SummarySource): Promise<void> {
+  /** Stops new writes, cancels the model calls and drains their terminal records before the server closes. */
+  async close(): Promise<void> {
+    this.#controller.abort();
+    await Promise.all(this.#writing.values());
+  }
+
+  /**
+   * Only an official destination and evidence of a response establish prior use. The trace's transportId is the
+   * endpoint ID, not the transport name; providerId is an arbitrary scheduling label. Released attempts and failures
+   * without measured input prove nothing. Skip unreadable artifacts individually; no evidence leaves it to ask().
+   */
+  async #usedVendor(store: RunStore, vendor: string): Promise<boolean> {
+    const execution = providerExecutionSchema.safeParse((await store.loadContext()).modelConfiguration?.workflow["modelExecution"]);
+    if (!execution.success) return false;
+    const endpoints = new Map(execution.data.endpoints.map((endpoint) => [endpoint.id, endpoint]));
+    const artifacts = (await store.listArtifacts()).filter(({ kind }) => kind.startsWith("model-activity-") && kind.endsWith("-trace"));
+    for (const { ref } of artifacts) {
+      try {
+        const trace = await store.artifacts.get<{ readonly attempts?: readonly InvocationTrace[] }>(ref);
+        if (Array.isArray(trace.attempts) && trace.attempts.some((attempt) => {
+          const endpoint = endpoints.get(attempt.transportId);
+          return endpoint !== undefined && helperEndpointProvider(endpoint) === vendor && attempt.released === undefined
+            && (attempt.outcome === "completed" || (attempt.usage?.inputTokens ?? 0) > 0);
+        })) return true;
+      } catch { /* this artifact proves nothing; another may establish prior use */ }
+    }
+    return false;
+  }
+
+  async #begin(runId: string, trigger: ShortSummaryRecord["trigger"], source: SummarySource, model?: HelperModel): Promise<void> {
+    if (this.#controller.signal.aborted) throw new ShortSummaryRefused(409, "SHORT_SUMMARY_CLOSED: the server is stopping");
     if (this.#writing.has(runId)) return;
     const store = this.#store(runId);
     const places = rankIssues(source.issues, (finder) => source.vendors[finder] ?? finder);
@@ -111,22 +145,23 @@ export class ShortSummaries {
     try { await store.appendEvent({ t: "short_summary", runId, status: "writing" }, "expensive"); }
     catch (error) { this.#writing.delete(runId); resolve({ ...base, at: this.#iso(), outcome: { status: "failed", code: "SHORT_SUMMARY_NOT_RECORDED", detail: String(error) } }); throw error; }
     void (async () => {
-      const record = await this.#write(base, source);
-      try {
-        await store.publish(SHORT_SUMMARY_KIND, record);
-        await store.appendEvent({ t: "short_summary", runId, status: record.outcome.status }, "expensive");
-      } catch { /* a summary that could not be recorded is asked for again */ }
+      const record = await this.#write(base, source, model);
+      let status = record.outcome.status;
+      try { await store.publish(SHORT_SUMMARY_KIND, record); }
+      catch { status = "failed"; /* the terminal event still lets an open page offer a retry */ }
+      try { await store.appendEvent({ t: "short_summary", runId, status }, "expensive"); }
+      catch { /* if both records fail, the page's writing deadline allows a retry */ }
       return record;
     })().then((record) => { this.#writing.delete(runId); resolve(record); });
   }
 
   /** The ranked issues' sentences, or why there are none. Never throws. */
-  async #write(base: Pick<ShortSummaryRecord, "schemaVersion" | "issueSetId" | "places" | "trigger">, source: SummarySource): Promise<ShortSummaryRecord> {
+  async #write(base: Pick<ShortSummaryRecord, "schemaVersion" | "issueSetId" | "places" | "trigger">, source: SummarySource, selectedModel?: HelperModel): Promise<ShortSummaryRecord> {
     if (base.places.length === 0) return Object.freeze({ ...base, at: this.#iso(), outcome: { status: "nothing_to_describe" as const } });
     const ids = base.places.map(({ candidateId }) => candidateId);
     try {
       const answer = await this.#calls.ask<readonly IssueSentences[]>({
-        purpose: `short-summary/${source.issueSetId}`, protocol: SHORT_SUMMARY_PROTOCOL, responseSchema: SHORT_SUMMARY_SCHEMA, maximumOutputTokens: MAXIMUM_OUTPUT_TOKENS,
+        ...(selectedModel === undefined ? {} : { model: selectedModel }), signal: this.#controller.signal, purpose: `short-summary/${source.issueSetId}`, protocol: SHORT_SUMMARY_PROTOCOL, responseSchema: SHORT_SUMMARY_SCHEMA, maximumOutputTokens: MAXIMUM_OUTPUT_TOKENS,
         input: shortSummaryInput(base.places, source.issues, source.places), parse: (value) => parseShortSummary(value, ids),
       });
       return Object.freeze({ ...base, at: this.#iso(), outcome: { status: "written" as const, sentences: answer.value }, model: answer.model, protocol: answer.protocol, usage: answer.usage });

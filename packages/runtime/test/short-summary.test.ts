@@ -1,9 +1,11 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { TransportRequest, TransportResponse } from "@arbitra/providers/transport-contract.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TransportError, type TransportErrorCode, type TransportRequest, type TransportResponse } from "@arbitra/providers/transport-contract.js";
+import type { InvocationTrace } from "@arbitra/providers/runtime.js";
 import { runConfigSchema } from "@arbitra/schemas/config.js";
+import { providerExecutionSchema } from "@arbitra/schemas/provider-execution.js";
 import { HelperCalls, helperProvider, helperRoute } from "../src/helper-calls.js";
 import { RunStore, runsDirectoryOf } from "../src/run-store.js";
 import { HELPER_TRANSPORTS } from "../src/run-helper.js";
@@ -72,7 +74,7 @@ describe("what the model is sent and what is taken from its reply", () => {
   it("sends the ranked issues' records only, with at most five places each", () => {
     const issues = [issue("C-1", "high", "confirmed", ["auditor-a"], { verificationReason: "The catch is empty." }), issue("C-2", "low", "not checked", ["auditor-a"])];
     const places = Array.from({ length: 7 }, (_, index) => ({ path: "src/a.ts", startLine: index + 1, endLine: index === 0 ? 1 : index + 3 }));
-    const input = shortSummaryInput(rankIssues(issues, vendorOf).slice(0, 1), issues, () => places) as { issues: Record<string, unknown>[] };
+    const input = shortSummaryInput(rankIssues(issues, vendorOf).slice(0, 1), issues, () => [...places.slice(0, 2), ...places]) as { issues: Record<string, unknown>[] };
     expect(input.issues).toEqual([{ issueId: "C-1", title: "Title of C-1", description: "What C-1 does wrong.", severity: "high", verdict: "confirmed", foundByModels: 1, checkReason: "The catch is empty.",
       places: ["src/a.ts:1", "src/a.ts:2-4", "src/a.ts:3-5", "src/a.ts:4-6", "src/a.ts:5-7"] }]);
   });
@@ -83,6 +85,18 @@ describe("what the model is sent and what is taken from its reply", () => {
     expect(parseShortSummary({ issues: [good("C-2"), good("C-1")] }, ["C-1", "C-2"])).toEqual([good("C-2"), good("C-1")]);
     // Surrounding space is trimmed; a closing quote may follow the stop; a file name or "e.g." is not a second sentence.
     expect(sentence("  Reading config.ts fails, e.g. on a \"null\" value.\" ", "f")).toBe("Reading config.ts fails, e.g. on a \"null\" value.\"");
+  });
+
+  it.each([
+    "An unauthenticated caller sending a crafted request (e.g. POST /runs) can overwrite the file.",
+    "Unencrypted traffic (HTTP vs. HTTPS) exposes session cookies.",
+    "An attacker can use a public route, i.e. GET /runs, to read the data.",
+    "The U.S. API route exposes data for every caller.",
+    "The handler accepts record No. One without checking it.",
+    "Invalid fields, headers, etc. All reach the same unchecked path.",
+    "A caller can wait... Then submit the forged request.",
+  ])("accepts a single sentence with abbreviations or an ellipsis: %s", (text) => {
+    expect(parseShortSummary({ issues: [{ ...good("C-1"), whatCanGoWrong: text }] }, ["C-1"])[0]?.whatCanGoWrong).toBe(text);
   });
 
   it.each([
@@ -115,8 +129,9 @@ describe("the helper's model calls", () => {
 describe("writing a finished run's short summary", () => {
   let state: string;
   let sent: TransportRequest[];
-  let answer: (request: TransportRequest) => Partial<TransportResponse>;
+  let answer: (request: TransportRequest, signal: AbortSignal) => Partial<TransportResponse> | Promise<Partial<TransportResponse>>;
   const runId = "run-summary-1";
+  const traceKind = `model-activity-${"a".repeat(64)}-trace`;
   let issues: SummaryIssue[];
 
   beforeEach(async () => {
@@ -131,12 +146,18 @@ describe("writing a finished run's short summary", () => {
   });
   afterEach(async () => { await rm(state, { recursive: true, force: true }); });
 
-  /** A completed Audit's records: its context with the lineup's vendors, its issues and their places. */
-  async function finishedRun(models: "subscription" | "scripted" = "subscription"): Promise<RunStore> {
+  function attempt(overrides: Partial<InvocationTrace> = {}): InvocationTrace {
+    return { activityId: "auditor-a/discovery", providerId: "anthropic", modelId: "replace-with-your-model-id", transportId: "claude-code",
+      attempt: 1, outcome: "completed", errorCode: null, usage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: null, cacheWriteTokens: null }, ...overrides };
+  }
+
+  /** A completed Audit's records: its context, durable provider attempts, issues and their places. */
+  async function finishedRun(models: "subscription" | "scripted" = "subscription", attempts: readonly InvocationTrace[] | null = [attempt()]): Promise<RunStore> {
     const store = new RunStore(runsDirectoryOf(state), runId);
     const template = runConfigSchema.parse(JSON.parse(await readFile(new URL("../../../examples/model-backed/subscription-audit.json", import.meta.url), "utf8")));
     await store.saveContext({ repository: state, repositoryDigest: "a".repeat(64), scope: { kind: "repository" }, consensusPolicy: "risk_weighted", maximumRounds: 1, criticEnabled: false,
       ...(models === "subscription" ? { modelConfiguration: template } : {}) });
+    if (models === "subscription" && attempts !== null) await store.publish(traceKind, { modelProfileId: "auditor-a", attempts });
     await store.publish("source-findings", [{ sourceFindingId: "auditor-a/C-1-0", locations: [{ id: "L-1", path: "src/handlers.ts", startLine: 2, endLine: 2 }] }]);
     await store.publish("canonical-issues", { schemaVersion: 1, issues });
     await store.appendEvent({ t: "run_transition", runId, state: "COMPLETED" });
@@ -144,9 +165,9 @@ describe("writing a finished run's short summary", () => {
   }
 
   function writer(options: { readonly helper?: { transport: string; modelId: string }; readonly state?: string } = {}): ShortSummaries {
-    const transport = { id: "scripted", send: async (request: TransportRequest): Promise<TransportResponse> => {
+    const transport = { id: "scripted", send: async (request: TransportRequest, signal: AbortSignal): Promise<TransportResponse> => {
       sent.push(request);
-      return { text: null, structured: null, toolCalls: [], refusal: null, usage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: null, cacheWriteTokens: null }, continuation: null, structuredOutputTier: "native_structured", providerRequestId: null, ...answer(request) };
+      return { text: null, structured: null, toolCalls: [], refusal: null, usage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: null, cacheWriteTokens: null }, continuation: null, structuredOutputTier: "native_structured", providerRequestId: null, ...await answer(request, signal) };
     } };
     const factories = Object.fromEntries([...HELPER_TRANSPORTS].map((id) => [id, () => transport]));
     return new ShortSummaries({ orchestrator: { stateDirectory: state, status: async () => ({ state: options.state ?? "COMPLETED" }) },
@@ -180,10 +201,137 @@ describe("writing a finished run's short summary", () => {
       protocol: { protocolId: "short-summary", protocolVersion: "1.0.0" }, usage: { inputTokens: 100, outputTokens: 50 }, outcome: { status: "written" } });
     expect(record.outcome.status === "written" ? record.outcome.sentences.map(({ issueId }) => issueId) : []).toEqual(["C-1", "C-2"]);
     expect(record.issueSetId).toMatch(/^canonical-issues-/u);
+    // Only Anthropic was invoked, but ranking still counts the configured finders' vendors.
+    expect(record.places[0]).toMatchObject({ finders: 2, vendors: 2 });
     expect(await summaryEvents(store)).toEqual(["writing", "written"]);
     // Written once: a second completion does not ask again.
     await summaries.completed(runId);
     expect(sent).toHaveLength(1);
+  });
+
+  it("pins the authorised helper model if settings change before dispatch", async () => {
+    await finishedRun();
+    const model = vi.spyOn(HelperCalls.prototype, "model")
+      .mockResolvedValueOnce({ transport: "claude-code-cli", modelId: "claude-opus-5-5" })
+      .mockResolvedValue({ transport: "codex-cli", modelId: "gpt-6.2-sol" });
+    try {
+      const summaries = writer();
+      await summaries.completed(runId);
+      await summaries.idle(runId);
+      expect(sent[0]?.modelId).toBe("claude-opus-5-5");
+      expect(model).toHaveBeenCalledTimes(1);
+    } finally { model.mockRestore(); }
+  });
+
+  it("does not authorise a configured but never invoked vendor, and still writes when asked", async () => {
+    const store = await finishedRun("subscription", [attempt({ providerId: "openai", transportId: "codex", activityId: "auditor-b/discovery" })]);
+    const summaries = writer();
+    await summaries.completed(runId);
+    await summaries.idle(runId);
+    expect(sent).toHaveLength(0);
+    expect(await summaryEvents(store)).toEqual([]);
+    expect(await summaries.ask(runId)).toEqual({ status: "writing" });
+    await summaries.idle(runId);
+    expect(sent).toHaveLength(1);
+    expect(await recorded(store)).toMatchObject({ trigger: "asked", outcome: { status: "written" } });
+  });
+
+  it.each([
+    ["a completed response with unreported usage", attempt({ usage: null })],
+    ["a failed batch item with measured input", attempt({ outcome: "failed", errorCode: "BATCH_ITEM_ERRORED", usage: { inputTokens: 100, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null } })],
+  ] as const)("writes automatically with evidence of %s", async (_description, recordedAttempt) => {
+    const store = await finishedRun("subscription", [recordedAttempt]);
+    const summaries = writer();
+    await summaries.completed(runId);
+    await summaries.idle(runId);
+    expect(sent).toHaveLength(1);
+    expect(await recorded(store)).toMatchObject({ trigger: "completed", outcome: { status: "written" } });
+  });
+
+  it.each(["missing", "unreadable", "no attempts", "terminal only", "local refusal", "not dispatched", "unknown failure", "output limit"] as const)("leaves %s records to the button", async (records) => {
+    const store = await finishedRun("subscription", records === "missing" ? null : []);
+    const kind = traceKind;
+    if (records === "unreadable") {
+      const artifact = (await store.listArtifacts()).find((artifact) => artifact.kind === kind);
+      if (artifact === undefined) throw new Error("fixture trace absent");
+      await writeFile(join(store.directory, artifact.ref.relativePath), "not json");
+    }
+    if (records === "terminal only") await store.publish(kind, { terminal: { outcome: "success", transportId: "claude-code" } });
+    if (records === "local refusal" || records === "not dispatched" || records === "unknown failure" || records === "output limit") {
+      await store.publish(kind, { attempts: [attempt({ outcome: "failed", errorCode: records === "local refusal" ? "AUTH" : records === "not dispatched" ? "CANCELLED" : records === "output limit" ? "OUTPUT_LIMIT" : "HTTP", usage: null,
+        ...(records === "unknown failure" || records === "output limit" ? {} : { released: records === "local refusal" ? "credential_missing" : "not_dispatched" }) })] });
+    }
+    const summaries = writer();
+    await summaries.completed(runId);
+    await summaries.idle(runId);
+    expect(sent).toHaveLength(0);
+    expect(await summaryEvents(store)).toEqual([]);
+    expect(await summaries.ask(runId)).toEqual({ status: "writing" });
+    await summaries.idle(runId);
+    expect(sent).toHaveLength(1);
+    expect(await recorded(store)).toMatchObject({ trigger: "asked", outcome: { status: "written" } });
+  });
+
+  it.each([
+    ["anthropic-messages", "https://api.anthropic.com/v1", "anthropic-api", "claude-code-cli", true],
+    ["claude-code-cli", "cli://claude-code", "anthropic-cli", "claude-code-cli", true],
+    ["openai-chat", "https://api.openai.com/v1", "api-budget", "openai-responses", true],
+    ["gemini-native", "https://generativelanguage.googleapis.com/v1beta", "gemini", "gemini-native", true],
+    ["antigravity-cli", "cli://antigravity", "gemini", "gemini-native", true],
+    ["openai-chat", "http://127.0.0.1:8000/v1", "openai", "openai-responses", false],
+    ["openai-responses", "https://llm-gateway.internal/v1", "openai", "openai-responses", false],
+    ["anthropic-messages", "https://api.anthropic.com.example.org/v1", "anthropic", "claude-code-cli", false],
+    ["anthropic-messages", "http://api.anthropic.com/v1", "anthropic", "claude-code-cli", false],
+    ["anthropic-messages", "https://api.anthropic.com:8443/v1", "anthropic", "claude-code-cli", false],
+    ["unknown", "https://api.anthropic.com/v1", "anthropic", "claude-code-cli", false],
+  ] as const)("resolves %s at %s independently of provider label %s", async (transport, endpoint, providerId, helperTransport, automatic) => {
+    await writeFile(join(state, "settings.json"), JSON.stringify({ helper: { model: { transport: helperTransport, modelId: "test-model" } } }));
+    const store = await finishedRun("subscription", [attempt({ providerId, transportId: "claude-code" })]);
+    const context = await store.loadContext();
+    const configuration = context.modelConfiguration;
+    const profile = configuration?.models["auditor-a"];
+    if (profile === undefined || configuration === undefined) throw new Error("fixture configuration absent");
+    const execution = providerExecutionSchema.parse(configuration.workflow["modelExecution"]);
+    await store.replaceContext({ ...context, modelConfiguration: runConfigSchema.parse({ ...configuration, models: { ...configuration.models, "auditor-a": { ...profile, provider: providerId, transport } }, workflow: { ...configuration.workflow, modelExecution: {
+      ...execution, rateLimits: { ...execution.rateLimits, [providerId]: { rpm: 60, tpm: 1_000_000, maxConcurrent: 1 } }, endpoints: [...execution.endpoints.filter(({ id }) => id !== "claude-code"), { id: "claude-code", providerId, transport, endpoint, ...(endpoint.startsWith("cli:") ? { auth: "subscription_login" as const } : { apiKeyEnvVar: "ARBITRA_TEST_KEY" }) }],
+    } } }) });
+    const summaries = writer();
+    await summaries.completed(runId);
+    await summaries.idle(runId);
+    expect(sent).toHaveLength(automatic ? 1 : 0);
+    if (!automatic) {
+      await summaries.ask(runId);
+      await summaries.idle(runId);
+      expect(sent).toHaveLength(1);
+    }
+  });
+
+  it("refuses an unresolved endpoint even when its label names the helper's vendor", async () => {
+    await finishedRun("subscription", [attempt({ transportId: "absent-endpoint" })]);
+    const summaries = writer();
+    await summaries.completed(runId);
+    expect(sent).toHaveLength(0);
+    await summaries.ask(runId);
+    await summaries.idle(runId);
+    expect(sent).toHaveLength(1);
+  });
+
+  it.each(["corrupt", "missing", "malformed"] as const)("skips a %s trace before a valid one without looking up every artifact again", async (broken) => {
+    const store = await finishedRun("subscription", [attempt({ providerId: "openai", transportId: "codex" })]);
+    const first = (await store.listArtifacts()).find(({ kind }) => kind === traceKind);
+    if (first === undefined) throw new Error("fixture trace absent");
+    if (broken === "corrupt") await writeFile(join(store.directory, first.ref.relativePath), "not json");
+    if (broken === "missing") await rm(join(store.directory, first.ref.relativePath));
+    if (broken === "malformed") await store.publish(traceKind, { attempts: "invalid" });
+    await store.publish(`model-activity-${"b".repeat(64)}-trace`, { attempts: [attempt()] });
+    const read = vi.spyOn(RunStore.prototype, "readArtifact");
+    try {
+      const summaries = writer();
+      await summaries.completed(runId);
+      await summaries.idle(runId);
+      expect(sent).toHaveLength(1);
+      expect(read.mock.calls.some(([id]) => id.startsWith("model-activity-"))).toBe(false);
+    } finally { read.mockRestore(); }
   });
 
   it("leaves it to the person when the helper's model is of a vendor the run did not send the project to", async () => {
@@ -226,6 +374,73 @@ describe("writing a finished run's short summary", () => {
     await summaries.ask(runId);
     expect(await summaries.idle(runId)).toMatchObject({ outcome: { status: "failed", code: "HELPER_CALL_NOT_JSON" } });
     expect(await summaryEvents(store)).toEqual(["writing", "failed", "writing", "failed", "writing", "failed"]);
+  });
+
+  it("leaves room for reasoning tokens alongside a valid short reply", async () => {
+    const store = await finishedRun();
+    const reply = answer;
+    answer = async (request, signal) => {
+      // Like a CLI without an output-cap flag: the complete answer is refused if reported output exceeds the reserve.
+      const outputTokens = 8_000;
+      if (outputTokens > request.maximumOutputTokens) throw new TransportError("OUTPUT_LIMIT", "reasoning and answer exceed the output reserve", false);
+      return { ...await reply(request, signal), usage: { inputTokens: 100, outputTokens, cacheReadTokens: null, cacheWriteTokens: null } };
+    };
+    const summaries = writer();
+    await summaries.ask(runId);
+    await summaries.idle(runId);
+    expect(await recorded(store)).toMatchObject({ outcome: { status: "written" }, usage: { outputTokens: 8_000 } });
+  });
+
+  it("records a terminal failure when publishing the summary fails, then allows a retry", async () => {
+    const store = await finishedRun();
+    const publish = RunStore.prototype.publish;
+    const spy = vi.spyOn(RunStore.prototype, "publish").mockImplementation(async function (this: RunStore, kind, value, nodeId) {
+      if (kind === SHORT_SUMMARY_KIND) throw new Error("disk write refused");
+      return publish.call(this, kind, value, nodeId);
+    });
+    const summaries = writer();
+    try {
+      await summaries.ask(runId);
+      await summaries.idle(runId);
+      expect(await summaryEvents(store)).toEqual(["writing", "failed"]);
+    } finally { spy.mockRestore(); }
+    await summaries.ask(runId);
+    await summaries.idle(runId);
+    expect(await summaryEvents(store)).toEqual(["writing", "failed", "writing", "written"]);
+  });
+
+  it("aborts and drains an in-flight call on close, records its failure, and refuses new writes", async () => {
+    const store = await finishedRun();
+    let aborted = false;
+    answer = async (_request, signal) => new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => { aborted = true; reject(new TransportError("CANCELLED", "stopped", false)); }, { once: true });
+    });
+    const summaries = writer();
+    await summaries.ask(runId);
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    await summaries.close();
+    expect(aborted).toBe(true);
+    expect(await summaryEvents(store)).toEqual(["writing", "failed"]);
+    expect(await recorded(store)).toMatchObject({ outcome: { status: "failed", code: "HELPER_CALL_FAILED:CANCELLED" } });
+    await expect(summaries.ask(runId)).rejects.toMatchObject({ statusCode: 409 });
+    await summaries.completed(runId);
+    expect(sent).toHaveLength(1);
+  });
+
+  it.each([
+    ["AUTH", "missing key", "HELPER_CALL_SETUP"],
+    ["INVALID_REQUEST", "CLI_NOT_INSTALLED: missing executable", "HELPER_CALL_SETUP"],
+    ["AUTH", "CLI_NOT_LOGGED_IN: sign in first", "HELPER_CALL_SETUP"],
+    ["INVALID_REQUEST", "CLI_VERSION_UNSUPPORTED: update the CLI", "HELPER_CALL_SETUP"],
+    ["INVALID_REQUEST", "CLI_TOO_OLD_FOR_MODEL: update the CLI", "HELPER_CALL_SETUP"],
+    ["MALFORMED_RESPONSE", "invalid transport JSON", "HELPER_CALL_NOT_JSON"],
+    ["HTTP", "connection reset", "HELPER_CALL_FAILED:HTTP"],
+  ] as const)("records %s / %s with a useful failure category", async (code: TransportErrorCode, message, expected) => {
+    await finishedRun();
+    answer = () => { throw new TransportError(code, message, false); };
+    const summaries = writer();
+    await summaries.ask(runId);
+    expect(await summaries.idle(runId)).toMatchObject({ outcome: { status: "failed", code: expected } });
   });
 
   it("makes no call when no issue is left to worry about", async () => {

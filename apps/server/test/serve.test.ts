@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ShortSummaries } from "@arbitra/runtime/short-summaries.js";
 import { ArbitraAlreadyRunningError, serve } from "../src/server-main.js";
 
 const OLD_BUILD = "0b1a25f (2026-10-22), from a download";
@@ -26,7 +27,7 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-afterEach(() => { vi.unstubAllEnvs(); });
+afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 describe("serve at an address another arbitra holds", () => {
   it("names another build instead of opening it, and treats its own build as already running", async () => {
@@ -51,6 +52,7 @@ describe("serve at an address another arbitra holds", () => {
     vi.stubEnv("ARBITRA_REPOSITORY", root);
     vi.stubEnv("ARBITRA_WEB_DIST", "");
     for (const cli of ["CLAUDE_CODE", "CODEX", "ANTIGRAVITY", "GEMINI"]) vi.stubEnv(`ARBITRA_${cli}_EXECUTABLE`, join(root, "no-such-cli.exe"));
+    const summariesClosed = vi.spyOn(ShortSummaries.prototype, "close");
     const started = await serve();
     try {
       expect(started.alreadyRunning).toBe(false);
@@ -62,6 +64,7 @@ describe("serve at an address another arbitra holds", () => {
       expect(windows.claude).toMatchObject({ state: "not_read" });
     } finally {
       await started.close();
+      expect(summariesClosed).toHaveBeenCalledTimes(1);
       await rm(root, { recursive: true, force: true });
     }
   });

@@ -122,7 +122,7 @@ export function shortSummaryInput(places: readonly RankedIssue[], issues: readon
       if (issue === undefined) return [];
       return [{ issueId: candidateId, title: issue.claim.title, description: issue.claim.description, severity, verdict, foundByModels: finders,
         ...(issue.verificationReason === undefined ? {} : { checkReason: issue.verificationReason }),
-        places: placesOf(issue).slice(0, PLACES_SENT).map(({ path, startLine, endLine }) => startLine === endLine ? `${path}:${startLine}` : `${path}:${startLine}-${endLine}`) }];
+        places: [...new Set(placesOf(issue).map(({ path, startLine, endLine }) => startLine === endLine ? `${path}:${startLine}` : `${path}:${startLine}-${endLine}`))].slice(0, PLACES_SENT) }];
     }),
   };
 }
@@ -167,7 +167,10 @@ export function sentence(value: unknown, field: string): string {
   if (/[\u0000-\u001f\u007f\u2028\u2029]/u.test(text)) throw new ShortSummaryRejected("SHORT_SUMMARY_NOT_A_SENTENCE", `${field} has a line break or a control character`);
   if (text.length < 12 || text.length > SENTENCE_CHARACTERS) throw new ShortSummaryRejected("SHORT_SUMMARY_NOT_A_SENTENCE", `${field} is ${text.length} characters; a sentence here is 12 to ${SENTENCE_CHARACTERS}`);
   if (!/[.!?]["'’”)\]]?$/u.test(text)) throw new ShortSummaryRejected("SHORT_SUMMARY_NOT_A_SENTENCE", `${field} does not end a sentence`);
-  if (/[.!?]["'’”)\]]?\s+["'‘“([]?\p{Lu}/u.test(text)) throw new ShortSummaryRejected("SHORT_SUMMARY_NOT_A_SENTENCE", `${field} holds more than one sentence`);
+  // Common abbreviations and ellipses can precede a capital inside one sentence. Ignore their stops only for this
+  // heuristic; keep the original text and the terminal punctuation/length checks above.
+  const boundaries = text.replace(/\b(?:e\.g|i\.e|vs|etc|U\.S|No)\.|\.{2,}/giu, (part) => part.replaceAll(".", ""));
+  if (/[.!?]["'’”)\]]?\s+["'‘“([]?\p{Lu}/u.test(boundaries)) throw new ShortSummaryRejected("SHORT_SUMMARY_NOT_A_SENTENCE", `${field} holds more than one sentence`);
   return text;
 }
 

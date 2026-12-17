@@ -37,7 +37,13 @@ Checked against the code on October 24, 2026.
 - **The short summary sees issue records, not code.** The run helper's model (`helper.model` in Settings) is sent the
   records of at most three issues a finished Audit ranked first: title, description, severity, verdict, the reason
   the check gave, which models found it and up to five file and line places, masked and framed as untrusted. It is
-  sent by itself only when that model's vendor already received the project in this run; otherwise only when you
+  sent by itself only when this run's durable provider-attempt records establish that the model's vendor already
+  received the project: a completed attempt or measured input tokens, with no release of its usage reservation.
+  The attempt's endpoint ID must resolve in the run configuration to that vendor's official CLI route or the same
+  API origin the helper uses; provider labels do not establish a destination. Local servers, gateways, unknown or
+  unresolved endpoints never count. An output-limit error alone or a request refused locally proves no prior use.
+  Unreadable records are skipped individually; no valid evidence means no automatic call. The authorised model is
+  held through dispatch even if Settings changes meanwhile. Without that evidence, it is sent only when you
   click Write two sentences for each, which names the model first (`packages/runtime/src/short-summaries.ts`).
 
 ## Who receives it

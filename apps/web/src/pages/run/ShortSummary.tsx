@@ -1,7 +1,7 @@
-import { useMemo, useState, type ReactElement } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { rankIssues, SHORT_SUMMARY_KIND, type RankedIssue, type ShortSummaryRecord } from "@arbitra/runtime/short-summary.js";
 import type { ArtifactDescriptor } from "../../api/artifacts.js";
-import { SUMMARY_WRITES_MS, useLoaded, type RunOverview } from "../../api/runs.js";
+import { SUMMARY_WRITES_MS, useLoaded, useNow, type RunOverview } from "../../api/runs.js";
 import type { RunEvent } from "../../api/sse.js";
 import { useApis } from "../../app/apis.js";
 import { formatTime } from "../../app/format.js";
@@ -72,19 +72,30 @@ function Sentences({ runId, record: written, places, events, onChanged }: { read
   const apis = useApis();
   const settings = useLoaded("settings", () => apis.settings.load());
   const [asking, setAsking] = useState<"idle" | "asking" | { readonly error: string }>("idle");
-  const last = events.findLast(({ t }) => t === "short_summary");
+  const [askedAt, setAskedAt] = useState<number | null>(null);
+  const beforeAsk = useRef(0);
+  const summaryEvents = events.filter(({ t }) => t === "short_summary");
+  const last = summaryEvents.at(-1);
   const at = Date.parse(last?.at ?? "");
-  const writing = asking === "asking" || last?.status === "writing" && Number.isFinite(at) && Date.now() - at < SUMMARY_WRITES_MS;
+  const now = useNow(asking === "asking" || last?.status === "writing", 30_000);
+  // Keep a local request pending through the event replay, until its terminal event or the interrupted-write deadline.
+  useEffect(() => {
+    if (asking !== "asking") return;
+    if ((summaryEvents.length > beforeAsk.current && last?.status !== "writing") || (askedAt !== null && now - askedAt >= SUMMARY_WRITES_MS)) setAsking("idle");
+  }, [asking, askedAt, now, last?.status, summaryEvents.length]);
+  const writing = asking === "asking" || last?.status === "writing" && Number.isFinite(at) && now - at < SUMMARY_WRITES_MS;
   const helper = settings.value?.helper.model ?? null;
   const by = (model: { readonly transport: string; readonly modelId: string } | null | undefined): string => model == null ? "the run helper's model" : `${modelName(model.modelId)} through ${routeWord(model.transport)}`;
   const ask = (): void => {
+    beforeAsk.current = summaryEvents.length;
+    setAskedAt(Date.now());
     setAsking("asking");
-    void apis.runs.writeShortSummary(runId).then(() => { setAsking("idle"); onChanged(); }, (cause: unknown) => setAsking({ error: cause instanceof Error ? cause.message : String(cause) }));
+    void apis.runs.writeShortSummary(runId).then(() => { onChanged(); }, (cause: unknown) => setAsking({ error: cause instanceof Error ? cause.message : String(cause) }));
   };
   const button = (label: string) => <button className="link-button more-link" type="button" disabled={writing} onClick={ask}>{label}</button>;
   const sends = <>It sends the records of {places === 1 ? "this issue" : `these ${places} issues`}, not the project's code, to {by(helper)}, the run helper's model in Settings.</>;
   const refused = typeof asking === "object" ? <p className="state" data-state="degraded">The sentences could not be asked for ({asking.error}).</p> : null;
-  if (writing) return <p className="note" role="status">{by(written?.model ?? helper)} is writing two sentences for each, from their records; the titles stand until then.</p>;
+  if (writing) return <p className="note" role="status">{by(helper ?? written?.model)} is writing two sentences for each, from their records; the titles stand until then.</p>;
   if (written?.outcome.status === "written") return <p className="note worry-note">Each issue's two sentences are {by(written.model)}'s reading of its record, written {formatTime(written.at)} and checked by arbitra to name only these issues; the evidence is in the issue.</p>;
   if (written?.outcome.status === "failed") return <div className="worry-note">
     <p className="note">The sentences could not be written, so the titles stand: {failureWords(written.outcome.code)}.</p>

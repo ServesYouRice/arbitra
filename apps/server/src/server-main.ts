@@ -56,7 +56,7 @@ export async function serve(): Promise<Serving> {
   const helper = new RunHelper({ orchestrator, completed: (runId) => summaries.completed(runId) });
   await helper.start();
   const app = buildServer(controlPlaneCore(orchestrator));
-  app.addHook("onClose", async () => { helper.stop(); });
+  app.addHook("onClose", async () => { helper.stop(); await summaries.close(); });
   // The built web app is served from the same address when it exists (`pnpm build` makes it); ARBITRA_WEB_DIST names
   // another build, and an empty value leaves the control plane alone, as for the Vite dev server.
   const webRoot = resolve(process.env["ARBITRA_WEB_DIST"] ?? join(here(), "..", "..", "..", "web", "dist"));
