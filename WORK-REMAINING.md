@@ -463,8 +463,7 @@ is needed, and code everywhere else.
    the property-management app (November 25): 21 blocking questions, each with a suggestion and the other vendor's
    answer; the two agreed on 7, and 12 of the 21 suggestions were "no option is known to work", holding the task for
    the owner. Open: whether the suggestions taken hold once the plan is carried out, and whether "no option is known"
-   is too often the planner's answer; no browser test covers the new form; an incremental run asks the other model
-   again.
+   is too often the planner's answer; an incremental run asks the other model again.
 4. **Short summary.** Built December 12 (`packages/runtime/src/short-summary.ts`, `short-summaries.ts`,
    `helper-calls.ts`; protocol `short-summary` 1.0.0): a finished Audit's Summary opens with at most 3 issues to worry
    about, ranked by code (severity, then the check's verdict, then how many vendors found it; rejected issues and
