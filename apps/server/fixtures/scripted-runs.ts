@@ -97,19 +97,17 @@ export function scriptedRuntime(root: string, options: { newRunId?: () => string
     const key = /fixture\.example\/([A-Za-z0-9.-]+)\//u.exec(request.url)?.[1] ?? "";
     const state = scenarios.get(key);
     if (state === undefined) throw new Error(`UNKNOWN_FIXTURE_ENDPOINT:${request.url}`);
-    const body = request.body as { input?: { role?: string; content?: string; type?: string }[]; system?: unknown; messages?: { content: unknown }[] };
-    // Anthropic's system prompt, and its first message when its shared start is marked for the cache, come as text blocks.
+    const body = request.body as { input?: { role?: string; content?: string; type?: string }[]; messages?: { content: unknown }[] };
+    // Anthropic's first message comes as text blocks when its shared start is marked for the cache.
     const text = (value: unknown): string | undefined => typeof value === "string" ? value : Array.isArray(value) ? value.map((part: { text?: unknown }) => typeof part.text === "string" ? part.text : "").join("") : undefined;
     const user = body.input?.find(({ role }) => role === "user")?.content ?? text(body.messages?.[0]?.content) ?? "";
-    // A layered prompt carries its instruction and input as layers; the Audit stages after discovery send a system
-    // prompt and their input as plain JSON.
-    const layered = user.startsWith('{"layer"');
-    const layers = layered ? user.split("\n").filter((line) => line.trim() !== "").map((line) => JSON.parse(line) as { layer: string; value: { instruction?: string; artifacts?: string[] } }) : [];
-    const system = layered ? layers.find(({ layer }) => layer === "instruction")?.value.instruction ?? "" : body.input?.find(({ role }) => role === "system")?.content ?? text(body.system) ?? "";
+    // Every scripted model stage uses a layered prompt: its instruction and framed input are separate layers.
+    const layers = user.split("\n").filter((line) => line.trim() !== "").map((line) => JSON.parse(line) as { layer: string; value: { instruction?: string; artifacts?: string[] } });
+    const system = layers.find(({ layer }) => layer === "instruction")?.value.instruction ?? "";
     if (body.input?.some(({ type }) => type === "function_call_output") !== true) calls.push(CALL_STAGES.find(([prefix]) => system.startsWith(prefix))?.[1] ?? "unexpected");
     const framed = layers.flatMap(({ value }) => value.artifacts ?? [])[0] ?? "";
-    const content = layered ? /-->\n([\s\S]*)\n<\/repository_content>$/u.exec(framed)?.[1] ?? "{}" : user === "" ? "{}" : user;
-    const input = JSON.parse(layered ? content.replaceAll("&quot;", '"').replaceAll("&apos;", "'").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&") : content) as Record<string, unknown>;
+    const content = /-->\n([\s\S]*)\n<\/repository_content>$/u.exec(framed)?.[1] ?? "{}";
+    const input = JSON.parse(content.replaceAll("&quot;", '"').replaceAll("&apos;", "'").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&")) as Record<string, unknown>;
     const anthropic = request.url.includes("anthropic.fixture");
     const reply = (output: unknown) => ({ status: 200, headers: {}, body: anthropic
       ? { content: [{ type: "text", text: JSON.stringify(output) }], stop_reason: "end_turn", usage: { input_tokens: 20, output_tokens: 30 } }

@@ -32,15 +32,17 @@ export async function openRecord(page: Page, label: "Activity" | "Evaluation"): 
 }
 
 /**
- * Model text in these runs tries to set a global and open dialogs; both must stay inert. The one dialog the app opens
- * itself, the browser's question before a page with unsent answers is left (`beforeunload`), is accepted, so a reload
- * goes ahead, and counted apart (`leavePrompts`).
+ * Model text in these runs tries to set a global and open dialogs; both must stay inert. A leave prompt is accepted
+ * only during `reloadAllowingLeavePrompt`; every other dialog is recorded for `expectInert` and dismissed.
  */
 export async function guard(page: Page): Promise<void> {
   if (dialogs.has(page)) return;
   const seen: string[] = []; dialogs.set(page, seen); leaves.set(page, 0);
   page.on("dialog", (dialog) => {
-    if (dialog.type() === "beforeunload") { leaves.set(page, (leaves.get(page) ?? 0) + 1); void dialog.accept(); return; }
+    if (dialog.type() === "beforeunload") {
+      leaves.set(page, (leaves.get(page) ?? 0) + 1);
+      if (allowedLeave.delete(page)) { void dialog.accept(); return; }
+    }
     seen.push(dialog.message()); void dialog.dismiss();
   });
   await page.addInitScript(() => { (window as unknown as { __arbitraInjected?: unknown }).__arbitraInjected = undefined; });
@@ -49,6 +51,18 @@ export async function guard(page: Page): Promise<void> {
 /** How many times the browser asked before the page was left (see `guard`). */
 const leaves = new WeakMap<Page, number>();
 export function leavePrompts(page: Page): number { return leaves.get(page) ?? 0; }
+
+/** Allow at most one leave prompt during this reload; the permission ends even if the reload fails or asks nothing. */
+const allowedLeave = new WeakSet<Page>();
+export async function reloadAllowingLeavePrompt(page: Page): Promise<void> {
+  await guard(page);
+  allowedLeave.add(page);
+  try { await page.reload(); }
+  finally { allowedLeave.delete(page); }
+}
+
+/** Probe the app's leave guard without relying on whether the browser chooses to show a native prompt. */
+export const beforeUnloadBlocked = (page: Page): Promise<boolean> => page.evaluate(() => { const event = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(event); return event.defaultPrevented; });
 
 export async function shot(page: Page, testInfo: TestInfo, name: string): Promise<void> {
   const directory = resolve(QA_DIRECTORY, testInfo.project.name);

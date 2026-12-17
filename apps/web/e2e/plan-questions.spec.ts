@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { accessibilityAudit, createRun, expectInert, leavePrompts, open, stateChip, viewTab } from "./support.js";
+import { accessibilityAudit, beforeUnloadBlocked, createRun, expectInert, leavePrompts, open, reloadAllowingLeavePrompt, stateChip, viewTab } from "./support.js";
 
 /**
  * The plan's blocking questions in the decision banner, over an interactive model Audit stopped at them
@@ -22,6 +22,7 @@ test.describe("the plan's questions", () => {
     await expect(form(page).getByText("plan questions · 3 blocking")).toBeVisible();
     await expect(counter(page)).toHaveText("0 of 3 answered");
     await expect(send(page)).toBeDisabled();
+    expect(await beforeUnloadBlocked(page)).toBe(false);
     // The planner's suggestion first; the other model's own answer next, where it differs; none chosen in advance.
     await expect(question(page, "Q-null")).toContainText("Q-null · medium impact · both models agree");
     await expect(question(page, "Q-log").getByRole("radio")).toHaveCount(4);
@@ -38,6 +39,7 @@ test.describe("the plan's questions", () => {
     // Each answer counts at once; the send waits for every blocking question.
     await question(page, "Q-log").getByRole("radio", { name: /^Log at debug level\./u }).check();
     await expect(counter(page)).toHaveText("1 of 3 answered");
+    expect(await beforeUnloadBlocked(page)).toBe(true);
     await expect(send(page)).toBeDisabled();
     await written(page).fill("Only the import path.");
     await expect(counter(page)).toHaveText("2 of 3 answered");
@@ -57,11 +59,12 @@ test.describe("the plan's questions", () => {
     await expect(question(page, "Q-log").getByRole("radio", { name: /^Log at debug level\./u })).toBeChecked();
     await expect(written(page)).toHaveValue("Only the import path.");
 
-    // A reload keeps the unsent answers; the browser may ask first, and the guard accepts.
-    await page.reload();
+    // A reload keeps the unsent answers; only this reload may open a leave prompt.
+    await reloadAllowingLeavePrompt(page);
     await expect(counter(page)).toHaveText("2 of 3 answered");
     await expect(question(page, "Q-log").getByRole("radio", { name: /^Log at debug level\./u })).toBeChecked();
     await expect(written(page)).toHaveValue("Only the import path.");
+    expect(await beforeUnloadBlocked(page)).toBe(true);
 
     // A move to another tab of the run and back keeps them too, and asks nothing.
     const asked = leavePrompts(page);
@@ -91,6 +94,7 @@ test.describe("the plan's questions", () => {
     await expect(banner(page).getByText("plan questions · answered")).toBeVisible();
     await expect(form(page)).toHaveCount(0);
     await expect(stateChip(page)).toHaveText("needs you");
+    expect(await beforeUnloadBlocked(page)).toBe(false);
     // Nothing unsent is left to ask about or to bring back.
     const sentAt = leavePrompts(page);
     await page.reload();
@@ -118,13 +122,25 @@ test.describe("the plan's questions", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await open(page, runId, "plan");
     await expect(counter(page)).toHaveText("0 of 3 answered");
+    // The loaded order of work links back to the decision banner. Measure the full form, including Q-null's legend.
+    await expect(page.getByRole("link", { name: "Answer first", exact: true })).toBeVisible();
+    await expect(question(page, "Q-null")).toBeVisible();
+    await expect(question(page, "Q-log")).toBeVisible();
+    await expect(written(page)).toBeVisible();
+    await expectQuestionsFit(page);
     await question(page, "Q-log").getByRole("radio", { name: /^Log at debug level\./u }).check();
     await written(page).fill("Only the import path.");
     await together(page).check();
     await expect(counter(page)).toHaveText("3 of 3 answered");
-    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
-    expect(await form(page).evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
-    expect(await accessibilityAudit(page)).toEqual([]);
+    await expect(question(page, "Q-null")).toHaveCount(0);
+    await expectQuestionsFit(page);
     await expectInert(page);
   });
 });
+
+/** Check the page and the question form in both states of Accept all suggested. */
+async function expectQuestionsFit(page: Page): Promise<void> {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  expect(await form(page).evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+  expect(await accessibilityAudit(page)).toEqual([]);
+}
