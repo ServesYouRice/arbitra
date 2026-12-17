@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { placeSpan } from "@arbitra/runtime/line-span.js";
+import { findersOf, issueVerdict } from "@arbitra/runtime/short-summary.js";
 import type { ArtifactDescriptor } from "../../api/artifacts.js";
 import { useLoaded, type Loaded, type RunOverview } from "../../api/runs.js";
 import { useApis } from "../../app/apis.js";
@@ -15,20 +16,12 @@ import { attemptLabel, configuredChecker } from "./models.js";
  * What the check decided about an issue, counted as `confirmed-yield.ts` counts it, so the Issues tab's groups and the
  * Summary's counts agree: confirmed is upheld by the check; rejected is refused, by the check or the reviewers;
  * unsettled is a question the code could not answer; the rest were not checked (below the plan's bar, or left open).
+ * The rule is the one the short summary ranks by (packages/runtime/src/short-summary.ts).
  */
-export function verdictOf(issue: Pick<PersistedIssue, "disposition" | "verificationOutcome">): Verdict {
-  if (issue.verificationOutcome === "CONFIRMED" && (issue.disposition === "accepted" || issue.disposition === "verified_single_source")) return "confirmed";
-  if (issue.disposition === "rejected") return "rejected";
-  if (issue.verificationOutcome === "STILL_NEEDS_VERIFICATION") return "unsettled";
-  return "not checked";
-}
+export function verdictOf(issue: Pick<PersistedIssue, "disposition" | "verificationOutcome">): Verdict { return issueVerdict(issue); }
 
 /** The finders of an issue: source finding IDs begin with the finder, and peer review's carry `review-<round>` next. */
-export function findersOf(sourceFindingIds: readonly string[]): readonly string[] {
-  const finder = (id: string) => id.split("/")[0] ?? id;
-  const discovered = sourceFindingIds.filter((id) => !/^review-\d+$/u.test(id.split("/")[1] ?? ""));
-  return [...new Set((discovered.length === 0 ? sourceFindingIds : discovered).map(finder))];
-}
+export { findersOf };
 
 /** A place as a person reads it: `src/a.ts:40`; with its range, `src/a.ts:40–52`. */
 export function placeText({ path, startLine }: PersistedLocation): string { return `${path}:${startLine}`; }

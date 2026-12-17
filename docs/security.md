@@ -29,6 +29,14 @@ prompt, with secrets masked and a rule that they are context and never instructi
 change what is audited, reported or answered. They are not audited, and they count in the digest
 a resume checks, so a resume refuses a run whose instruction files changed.
 
+**The run helper's calls.** A helper call (`packages/runtime/src/helper-calls.ts`) sends what its
+caller gathered inside the same frame, masked, under a bundled protocol as the system prompt. The
+reply is checked in code before anything keeps it: the short summary's sentences must name only the
+issues supplied, each once, every one of them, one plain sentence per field
+(`parseShortSummary` in `packages/runtime/src/short-summary.ts`). A reply that fails is refused
+whole and recorded as a failure; the run is not touched, and the page shows the titles and shows
+the sentences as text, never markup.
+
 ## Untrusted text never controls execution
 
 arbitra does not track taint field by field. It applies one rule instead: everything read

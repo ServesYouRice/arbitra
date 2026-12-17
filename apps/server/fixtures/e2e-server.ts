@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { controlPlaneCore } from "@arbitra/runtime/control-plane-core.js";
 import { registerHandoffRoutes } from "../src/handoff.js";
 import { registerSettingsRoutes } from "../src/settings.js";
+import { registerShortSummaryRoutes } from "../src/short-summary.js";
 import { buildServer, DEFAULT_SERVER_HOST } from "../src/main.js";
 import { serveWebApp } from "../src/web-app.js";
 import { SCRIPTED_SCENARIOS, scriptedRuntime, type ScriptedScenario } from "./scripted-runs.js";
@@ -34,6 +35,8 @@ app.post("/__fixture/repositories/audit", async () => ({ repository: await runti
 registerHandoffRoutes(app, runtime.orchestrator);
 // The run helper's settings, which the Settings page reads and changes, in the fixture's own state directory.
 registerSettingsRoutes(app, runtime.orchestrator.stateDirectory);
+// The short summary's sentences on request, written by the scripted helper model: no model is called.
+registerShortSummaryRoutes(app, runtime.summaries);
 serveWebApp(app, webRoot);
 
 await app.listen({ host: DEFAULT_SERVER_HOST, port });
