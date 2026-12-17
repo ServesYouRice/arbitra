@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test, type APIRequestContext, type Locator, type Page, type TestInfo } from "@playwright/test";
-import { accessibilityAudit, coveredControls, expectInert, openRecord, QA_ROOT, stateChip, viewTab } from "./support.js";
+import { accessibilityAudit, beforeUnloadBlocked, coveredControls, expectInert, openRecord, QA_ROOT, stateChip, viewTab } from "./support.js";
 
 /**
  * Browser acceptance for operator-authored workflow graphs (completion plan P16).
@@ -40,7 +40,6 @@ const nativeDialogs: string[] = [];
 test.afterEach(() => { expect(nativeDialogs.splice(0)).toEqual([]); });
 const validation = (editor: Locator): Locator => editor.getByRole("region", { name: "server validation" }).getByRole("status");
 const nodeButton = (editor: Locator, kind: string, id: string): Locator => editor.getByRole("list", { name: "graph nodes" }).getByRole("button", { name: new RegExp(`^${kind} node ${id}( · entry)?$`, "u") });
-const beforeUnloadBlocked = (page: Page): Promise<boolean> => page.evaluate(() => { const event = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(event); return event.defaultPrevented; });
 
 async function typeNodeId(page: Page, input: Locator, id: string): Promise<void> {
   await input.focus();
