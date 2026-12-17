@@ -23,6 +23,7 @@ import { PlanCard } from "./PlanCard.js";
 import { RepositoryChanged, reusesFinishedWork } from "./RepositoryChanged.js";
 import { reportText } from "./RunReport.js";
 import { SendReport } from "./SendReport.js";
+import { ShortSummary } from "./ShortSummary.js";
 import { StageGraph, stageViews } from "./StageGraph.js";
 
 export interface SummaryProps {
@@ -37,12 +38,16 @@ export interface SummaryProps {
   readonly refreshKey: unknown;
   readonly selectedNode: string | null;
   readonly onSelectNode: (id: string) => void;
+  /** Opens an issue's details panel: the evidence of an issue to worry about, one click down. */
+  readonly onSelectIssue: (candidateId: string) => void;
+  /** The run's records changed here (the short summary was asked for), so the page reads them again. */
+  readonly onChanged: () => void;
 }
 
 /**
  * What a person needs from the run first. While it works: where it stands, the stages and what it has found so far.
- * When it stopped: what happened and what to do, in words. When it is done: the plan to save into the project, what
- * needs the person, the issues by verdict and how the run went.
+ * When it stopped: what happened and what to do, in words. When it is done: an Audit's issues to worry about first, the
+ * plan to save into the project, what needs the person, the issues by verdict and how the run went.
  */
 export function SummaryTab(props: SummaryProps): ReactElement {
   const state = props.run?.state ?? props.overview?.state ?? null;
@@ -290,7 +295,10 @@ export function UsageLimitPause({ reason, helper = false }: { readonly reason: s
   </Alert>;
 }
 
-/** A finished Audit: the plan to save first, then what needs the person, the issues by verdict, and how it ran. */
+/**
+ * A finished Audit: the issues to worry about first, at most three in two sentences each, then the plan to save, what
+ * needs the person, the issues by verdict, and how it ran.
+ */
 function AuditDone(props: SummaryProps): ReactElement {
   const { runId, artifacts, overview, progress, refreshKey } = props;
   const { artifacts: api, evaluation } = useApis();
@@ -300,6 +308,7 @@ function AuditDone(props: SummaryProps): ReactElement {
   const data = useStageData(props, Date.now());
   const questions = plan.value?.unresolvedQuestions.filter(({ blocking }) => blocking).length ?? 0;
   return <>
+    <ShortSummary runId={runId} overview={overview} artifacts={artifacts} events={props.events} refreshKey={refreshKey} onSelectIssue={props.onSelectIssue} onChanged={props.onChanged} />
     {plan.value === null ? <p className="state" data-state="unexamined">{plan.state === "loading" ? "reading the plan" : plan.state === "error" ? `The plan could not be read (${plan.error ?? "error"}).` : "This run wrote no plan: it found no issue that needs one."}</p>
       : <PlanCard runId={runId} plan={plan.value} questions={questions} />}
     <NeedsYou runId={runId} questions={questions} confirmed={confirmed} reasons={overview?.gate?.reasons ?? []} />

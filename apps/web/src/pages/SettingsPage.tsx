@@ -92,7 +92,7 @@ function HelperModelChoice({ model, disabled, environment, onChoose }: { readonl
         {models.map((choice, index) => <option key={choice.modelId} value={valueOf({ transport, modelId: choice.modelId })}>{optionText(choice, index)}</option>)}
       </optgroup>)}
     </select></label>
-    <p className="field__hint">The model the helper asks where its rules cannot decide: a stop no rule names, and the Feature interview. Neither is built yet, so nothing calls it today. A frontier model is the default.</p>
+    <p className="field__hint">Writes a finished Audit's short summary, automatically when its vendor already received the project on an official route, or when you ask on the Summary tab. A frontier model is the default.</p>
   </>;
 }
 

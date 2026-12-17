@@ -14,7 +14,7 @@ const fact = (region: HTMLElement, label: string): string | null | undefined => 
 const main = (): HTMLElement => document.querySelector("main") as HTMLElement;
 
 describe("the run page", () => {
-  it("opens a finished audit on its Summary: the plan to save first, what needs the person, the issues by verdict, how it ran, and no recorded code", async () => {
+  it("opens a finished audit on its Summary: the issues to worry about first, the plan to save, what needs the person, the issues by verdict, how it ran, and no recorded code", async () => {
     stubBrowser();
     stubControlPlane({ "GET /runs/run-1": resource(), "GET /runs/run-1/overview": overview(), "GET /runs/run-1/metrics": metrics(), "GET /handoff/runs/run-1": { saved: [] }, ...artifactRoutes("run-1") });
     visit("?run=run-1");
@@ -25,8 +25,10 @@ describe("the run page", () => {
     expect(within(tabs).getAllByRole("link").map((link) => link.textContent)).toEqual(["Summary", "Issues", "Plan", "Results", "How it ran"]);
     expect(within(tabs).getByRole("link", { name: "Summary" }).getAttribute("aria-current")).toBe("page");
     const plan = await screen.findByRole("region", { name: "The plan is ready · 1 task for 1 issue" });
-    // The plan comes first on the page, and saving it is the page's one primary action.
-    expect(main().querySelector(".summary > *")?.getAttribute("aria-labelledby")).toBe("plan-card-title");
+    // The issues to worry about come first on the page, then the plan, and saving it is the page's one primary action.
+    expect([...main().querySelectorAll(".summary > section")].slice(0, 2).map((section) => section.getAttribute("aria-labelledby"))).toEqual(["worry-title", "plan-card-title"]);
+    const worry = screen.getByRole("region", { name: "Worry about first" });
+    expect(within(worry).getAllByRole("listitem").length).toBeLessThanOrEqual(3);
     expect(within(plan).getByRole("button", { name: "Save the plan into the project" }).className).toContain("button--primary");
     expect(document.querySelectorAll("main .button--primary")).toHaveLength(1);
     expect(await within(plan).findByText("Not saved yet. Nothing in the project changes until you save.")).toBeTruthy();

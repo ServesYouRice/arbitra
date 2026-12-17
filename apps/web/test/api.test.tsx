@@ -126,7 +126,7 @@ describe("live run state", () => {
     expect(await screen.findByText("none:0:no reason")).toBeTruthy();
   });
 
-  it("listens again after the stream ends while the run helper may resume the run, shows only what is new, and stops on a finished run", async () => {
+  it("listens again after the stream ends while the run helper may resume the run, shows only what is new, and stops on a finished run once its short summary is written", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     try {
       vi.setSystemTime(new Date("2026-11-11T11:00:00.000Z"));
@@ -153,13 +153,18 @@ describe("live run state", () => {
       expect(sources).toHaveLength(3);
       send(2, [...paused, wait, { t: "helper_action", action: "resume", reason: USAGE, kind: "resume-now", result: "The helper resumed the run.", at: "2026-11-11T14:02:00.000Z" }, { t: "run_transition", state: "CREATED", reason: "resumed", at: "2026-11-11T14:02:00.000Z" }, { t: "run_transition", state: "RUNNING", at: "2026-11-11T14:02:01.000Z" }]);
       expect(screen.getByText("RUNNING:RUNNING,SUSPENDED_RATE_LIMIT,wait,resume,CREATED,RUNNING")).toBeTruthy();
-      // The resumed run's stream stays open while it works; once it has finished, nothing moves it on.
+      // The resumed run's stream stays open while it works. Once it has finished, the page listens again in a moment, as
+      // the helper starts the short summary then; once that is written, nothing moves the run on.
       state = "COMPLETED";
-      send(2, [{ t: "run_transition", state: "COMPLETED", at: "2026-11-11T15:00:00.000Z" }]); end(2);
+      const completed = { t: "run_transition", state: "COMPLETED", at: new Date(Date.now()).toISOString() };
+      send(2, [completed]); end(2);
       await act(async () => { await Promise.resolve(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(sources).toHaveLength(4);
+      send(3, [...paused, wait, { t: "helper_action", action: "resume" }, { t: "run_transition", state: "CREATED" }, { t: "run_transition", state: "RUNNING" }, completed, { t: "short_summary", status: "written", at: completed.at }]); end(3);
       await act(async () => { await vi.advanceTimersByTimeAsync(24 * 3_600_000); });
-      expect(sources).toHaveLength(3);
-      expect(screen.getByText("COMPLETED:RUNNING,SUSPENDED_RATE_LIMIT,wait,resume,CREATED,RUNNING,COMPLETED")).toBeTruthy();
+      expect(sources).toHaveLength(4);
+      expect(screen.getByText("COMPLETED:RUNNING,SUSPENDED_RATE_LIMIT,wait,resume,CREATED,RUNNING,COMPLETED,short_summary")).toBeTruthy();
       expect(sources.every(({ closed }) => closed)).toBe(true);
     } finally { vi.useRealTimers(); }
   });
@@ -202,8 +207,16 @@ describe("live run state", () => {
     const now = Date.parse("2026-11-11T11:00:30.000Z");
     const stop = (state: string, at = "2026-11-11T11:00:00.000Z") => ({ t: "run_transition", runId: "run-1", state, at });
     const helper = (action: string, until?: string) => ({ t: "helper_action", runId: "run-1", action, ...(until === undefined ? {} : { until }) });
-    // The helper acts only on a failed run and one paused for usage.
-    for (const state of ["COMPLETED", "CANCELLED", "BLOCKED", "SUSPENDED_BUDGET", "RUNNING"]) expect(listenAgainIn(state, [stop(state)], 0, now), state).toBeNull();
+    // The helper acts only on a failed run and one paused for usage, and writes a finished run's short summary.
+    for (const state of ["CANCELLED", "BLOCKED", "SUSPENDED_BUDGET", "RUNNING"]) expect(listenAgainIn(state, [stop(state)], 0, now), state).toBeNull();
+    // A finished run: in a moment while the helper may start its short summary, and on while it is being written; not
+    // once it is written, failed or had nothing to describe, nor for a finish long past or a writing that has stopped.
+    const summary = (status: string, at = "2026-11-11T11:00:10.000Z") => ({ t: "short_summary", runId: "run-1", status, at });
+    expect([0, 5, 6].map((quiet) => listenAgainIn("COMPLETED", [stop("COMPLETED")], quiet, now))).toEqual([2_000, 30_000, null]);
+    expect(listenAgainIn("COMPLETED", [stop("COMPLETED", "2026-11-11T10:50:00.000Z")], 0, now)).toBeNull();
+    expect([0, 3, 9].map((quiet) => listenAgainIn("COMPLETED", [stop("COMPLETED"), summary("writing")], quiet, now))).toEqual([2_000, 10_000, 10_000]);
+    expect(listenAgainIn("COMPLETED", [stop("COMPLETED", "2026-11-11T10:00:00.000Z"), summary("writing", "2026-11-11T10:30:00.000Z")], 0, now)).toBeNull();
+    for (const status of ["written", "failed", "nothing_to_describe"]) expect(listenAgainIn("COMPLETED", [stop("COMPLETED"), summary(status)], 0, now), status).toBeNull();
     // A fresh stop: in a moment, then twice as long each time nothing new came, then not at all.
     expect([0, 1, 2, 3, 4, 5, 6].map((quiet) => listenAgainIn("FAILED", [stop("FAILED")], quiet, now))).toEqual([2_000, 4_000, 8_000, 16_000, 30_000, 30_000, null]);
     // A stop the helper never decided on is an old one, or one from before the helper, with no time.

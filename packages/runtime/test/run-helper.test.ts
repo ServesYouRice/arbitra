@@ -135,6 +135,16 @@ describe("the run helper", () => {
     await rm(directory, { recursive: true, force: true });
   });
 
+  it("tells the short summary when a run it follows completes, and only then", async () => {
+    const completed: string[] = [];
+    const made = await helper({ completed: async (runId) => { completed.push(runId); } });
+    await orchestrator.begin("run-done"); await orchestrator.end("run-done", "COMPLETED");
+    await orchestrator.stops("run-failed", "FAILED", UPSTREAM);
+    await vi.waitFor(() => { expect(completed).toEqual(["run-done"]); });
+    await waiting(made, "run-failed");
+    expect(completed).toEqual(["run-done"]);
+  });
+
   it("resumes a run paused on a usage limit a minute after the reset the provider gave", async () => {
     const made = await helper();
     await orchestrator.stops("run-1", "SUSPENDED_RATE_LIMIT", usage(at(60 * MINUTE)));

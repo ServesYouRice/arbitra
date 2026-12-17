@@ -30,6 +30,7 @@ describe("the Settings page", () => {
     render(<App />);
     expect(screen.getByRole("link", { name: "Settings" }).getAttribute("aria-current")).toBe("page");
     const helper = await screen.findByRole("region", { name: "run helper" });
+    expect(within(helper).getByText(/Writes a finished Audit's short summary, automatically when its vendor already received the project on an official route/u)).toBeTruthy();
     const resume = within(helper).getByRole("checkbox", { name: /^resume stopped runs/u });
     expect((resume as HTMLInputElement).checked).toBe(true);
     const model = within(helper).getByRole("combobox", { name: "helper's model" });
