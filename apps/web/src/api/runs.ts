@@ -55,10 +55,14 @@ export interface EstimateResource { readonly estimate: { readonly files: number;
    * out. `complete` is false when the scope without its leave-outs is more than a run reads; only the files read are
    * listed then. Absent from an older server. */
   readonly read?: { readonly complete: boolean; readonly files: readonly ReadFile[] };
+  /** How the files were chosen: by Git's listing, in a folder of no Git project (`none`), or without asking Git (`off`). Absent from an older server. */
+  readonly listing?: "listed" | "none" | "off";
   /** Files that look generated, vendored or minified, each with its reason: suggestions for the scope's leave-outs. */
   readonly suggestedLeaveOut?: readonly { readonly path: string; readonly lines: number; readonly reason: string }[];
   /** The project's instructions for coding agents, found whether or not the scope sends them (`sent`). Absent from an older server. */
   readonly agentInstructions?: { readonly sent: boolean; readonly paths: readonly string[] }; readonly gate: string }
+/** The files a check said a run reads, by path, and the project's instruction files it said are sent. */
+export interface FileSelection { readonly files: readonly string[]; readonly instructions?: readonly string[] }
 export interface ReadFile { readonly path: string; readonly lines: number; readonly test: boolean; readonly leftOut: boolean }
 
 /** One run in the run list, as the orchestrator read it from the run's own records. */
@@ -146,7 +150,8 @@ export class RunApi {
   selectRepository(path: string): Promise<unknown> { return this.request("/repositories/select", { method: "POST", body: JSON.stringify({ path }) }); }
   preflight(config: unknown, repository = ""): Promise<PreflightResult> { return this.request("/preflight", { method: "POST", body: JSON.stringify(repository.trim() === "" ? { config } : { config, repository }) }); }
   estimate(configurationId: string, repository = ""): Promise<EstimateResource> { return this.request("/estimate", { method: "POST", body: JSON.stringify(runBody(configurationId, repository)) }); }
-  start(configurationId: string, repository = ""): Promise<RunResource> { return this.request("/runs", { method: "POST", body: JSON.stringify(runBody(configurationId, repository)) }); }
+  /** `selection` is what the check showed; the server refuses to start a run that would read other files. */
+  start(configurationId: string, repository = "", selection?: FileSelection): Promise<RunResource> { return this.request("/runs", { method: "POST", body: JSON.stringify({ ...runBody(configurationId, repository), ...(selection === undefined ? {} : { selection }) }) }); }
   status(runId: string): Promise<RunResource> { return this.request(`/runs/${encodeURIComponent(runId)}`); }
   /** `maximumTokens` raises the run's token limit before it resumes (a run paused on its budget). */
   resume(runId: string, maximumTokens?: number): Promise<RunResource> { return this.request(`/runs/${encodeURIComponent(runId)}/resume`, { method: "POST", ...(maximumTokens === undefined ? {} : { body: JSON.stringify({ maximumTokens }) }) }); }

@@ -26,7 +26,11 @@ Checked against the code on October 24, 2026.
   `.husky`; never `.claude/settings.local.json`, which is one person's). A folder
   that is not a Git project but holds several (say a handbook and the deployment repository it describes) is read the
   same way: each project inside it leaves out what its own `.gitignore` covers. Files outside every Git project are all
-  read.
+  read. When Git cannot list a project's files, arbitra reads nothing and says so; only "Read ignored files too"
+  (`scope.plainFolder`) reads such a project without Git's ignore list. A diff follows the same rules.
+- **Files you leave out are never sent.** The check before a run still reads them on this computer, to count their lines
+  and spot generated ones; nothing of them is saved. Start sends only the files the check showed: if others have
+  appeared since, New run shows them first.
 - **Secrets masked first.** Every message to a model passes the secret masker: AWS access keys, `sk-` API keys,
   GitHub tokens, bearer tokens, values assigned to secret-named fields such as `DB_PASSWORD` or `clientSecret`, and
   private keys (masked across the whole file; one whose END line is missing, every line below it that reads as key text). Saved results are masked the same way. Masking is pattern based: a

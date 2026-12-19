@@ -1,7 +1,7 @@
 import "./new-run.css";
 import { useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode, type SetStateAction } from "react";
 import { useConfigurations } from "../../api/configurations.js";
-import type { PreflightResult, ReadFile } from "../../api/runs.js";
+import type { FileSelection, PreflightResult, ReadFile } from "../../api/runs.js";
 import { useLoaded } from "../../api/runs.js";
 import type { GraphListing } from "../../api/workflows.js";
 import { useApis } from "../../app/apis.js";
@@ -11,10 +11,10 @@ import { counted } from "../../app/words.js";
 import { stableJson } from "../../graph/editor-model.js";
 import { modelProfiles, record } from "../run/models.js";
 import { withStrongestOffered, type OfferedModels } from "./model-catalog.js";
-import { alsoReadOf, getIn, instructionsSent, modeOf, placeholders, setIn, suggestedName, withAlsoRead, withGraph, withInstructionsSent, type Draft, type Mode } from "./draft.js";
+import { alsoReadOf, getIn, instructionsSent, modeOf, placeholders, setIn, suggestedName, withAlsoRead, withGraph, withInstructionsSent, withPlainFolder, type Draft, type Mode } from "./draft.js";
 import { DEFAULT_START, SCRIPTED_AUDIT, TEMPLATES } from "./templates.js";
 import { isDepthLineup } from "./depth.js";
-import { knownFiles, leftOut, reading, withPath, withTests } from "./reading.js";
+import { knownFiles, leftOut, reading, withPath, withTests, selectionChanges, selectionOf } from "./reading.js";
 import { chosenTokens, HowThorough, PlanScope, StepsList } from "./HowThorough.js";
 import { AlsoRead, OverLimit, SendInstructions, WhatToRead } from "./WhatToRead.js";
 import { JustGo } from "./JustGo.js";
@@ -44,6 +44,16 @@ const excludeOf = (draft: Draft): readonly string[] => { const value = getIn(dra
 const withExclude = (draft: Draft, exclude: readonly string[]): Draft => setIn(draft, ["scope", "exclude"], exclude.length === 0 ? undefined : [...exclude]);
 /** What a check depends on. Leave-outs are counted on the page from the check's list of files, while that list is whole. */
 const checkKey = (draft: Draft, repository: string, wholeList: boolean): string => stableJson({ repository, draft: wholeList ? withExclude(draft, []) : draft });
+/** The files a check lets a run read with these leave-outs; null when its server lists none, or the list no longer covers them. */
+const shownSelection = (check: Checked, draft: Draft, repository: string): FileSelection | null => {
+  const { files, result } = check;
+  const whole = result.estimate?.read?.complete === true;
+  if (files === null || check.repository !== repository || stableJson(getIn(whole ? withExclude(check.draft, []) : check.draft, ["scope"])) !== stableJson(getIn(whole ? withExclude(draft, []) : draft, ["scope"]))) return null;
+  const instructions = result.estimate?.agentInstructions;
+  return selectionOf(files, instructions === undefined ? null : instructions.sent ? instructions.paths : [], excludeOf(draft));
+};
+/** Changed files a refused start names before it says how many more there are. */
+const CHANGES_NAMED = 5;
 const projectName = (path: string): string => path.replace(/[\\/]+$/u, "").split(/[\\/]/u).at(-1) ?? path;
 
 /**
@@ -269,8 +279,16 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
   const start = async (): Promise<void> => {
     setFailure([]); setNotice(null);
     starting.current = true;
+    // What the page shows now: Start checks the project again, and other files than these are shown before they are sent.
+    const shown = check === null ? null : shownSelection(check, draft, project);
     const checked = await runCheck().finally(() => { starting.current = false; });
     if (checked === null || !startable(checked.result, checked.draft)) return;
+    const selection = shownSelection(checked, checked.draft, checked.repository);
+    const changes = shown === null || selection === null ? [] : selectionChanges(shown, selection);
+    if (changes.length > 0) {
+      setFailure([`The files this run reads changed since the page last read the project: ${changes.slice(0, CHANGES_NAMED).join(", ")}${changes.length > CHANGES_NAMED ? ` and ${changes.length - CHANGES_NAMED} more` : ""}. The page now shows them. Press ${START[mode]} again to go on.`]);
+      return;
+    }
     // A run starts from a saved lineup: the one loaded when it is unchanged, else this project's last start.
     const unchanged = loaded?.savedId != null && stableJson(checked.draft) === stableJson(loaded.draft);
     const lastStart = `last start · ${projectName(checked.repository)}`;
@@ -278,7 +296,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
     if (id === null || id === undefined) return;
     setBusy("starting");
     try {
-      const run = await apis.runs.start(id, checked.repository);
+      const run = await apis.runs.start(id, checked.repository, selection ?? undefined);
       rememberRepository(checked.repository);
       setGuard(null);
       navigate({ page: "run", runId: run.runId, tab: null, item: null });
@@ -335,7 +353,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
       </div>
       <datalist id="recent-projects">{recentRepositories().map((path) => <option key={path} value={path} />)}</datalist>
       {recentRepositories().length === 0 ? null : <div className="recent"><span className="note">Recent</span>{recentRepositories().map((path) => <button className="button" key={path} title={path} type="button" onClick={() => setRepository(path)}>{projectName(path)}</button>)}</div>}
-      <ProjectLine project={project} checking={checking && !fresh} error={checkError} result={result} read={read} sourceOnly={alsoReadOf(draft).length === 0} onLeaveOut={(path) => onSuggestion(path, true)} />
+      <ProjectLine project={project} checking={checking && !fresh} error={checkError} result={result} read={read} sourceOnly={alsoReadOf(draft).length === 0} onLeaveOut={(path) => onSuggestion(path, true)} onPlainFolder={(on) => setDraft((current) => withPlainFolder(current, on))} />
       {pickFailure === null ? null : <p className="state" data-state="degraded" role="alert">{pickFailure}</p>}
     </Section>
 
@@ -488,18 +506,22 @@ function Section({ number, title, id, aside, children }: { readonly number?: num
 }
 
 /** The project in one line once it is read: how much the run reads, or what stopped the reading, in words. */
-function ProjectLine({ project, checking, error, result, read, sourceOnly, onLeaveOut }: { readonly project: string; readonly checking: boolean; readonly error: string | null; readonly result: PreflightResult | null; readonly read: ReturnType<typeof reading> | null; readonly sourceOnly: boolean; readonly onLeaveOut: (path: string) => void }): ReactElement | null {
+function ProjectLine({ project, checking, error, result, read, sourceOnly, onLeaveOut, onPlainFolder }: { readonly project: string; readonly checking: boolean; readonly error: string | null; readonly result: PreflightResult | null; readonly read: ReturnType<typeof reading> | null; readonly sourceOnly: boolean; readonly onLeaveOut: (path: string) => void; readonly onPlainFolder: (on: boolean) => void }): ReactElement | null {
   if (project === "") return null;
   if (error !== null) return <Problem words={readFailure(error, project)} code={error} />;
   if (result === null) return <p className="note" role="status">{checking ? "reading the project…" : ""}</p>;
   if (result.estimateError !== null) {
     const large = tooLarge(result.estimateError);
-    return <Problem words={readFailure(result.estimateError, project)} code={result.estimateError}>{large === null ? null : <button className="button button--small" type="button" onClick={() => onLeaveOut(large)}>Leave it out</button>}</Problem>;
+    return <Problem words={readFailure(result.estimateError, project)} code={result.estimateError}>{large === null ? null : <button className="button button--small" type="button" onClick={() => onLeaveOut(large)}>Leave it out</button>}
+      {unlisted(result.estimateError) === null ? null : <button className="button button--small" type="button" onClick={() => onPlainFolder(true)}>Read ignored files too</button>}</Problem>;
   }
   const estimate = result.estimate?.estimate;
   if (estimate === undefined) return <p className="note">{checking ? "reading the project…" : "Read once the lineup is valid."}</p>;
   const files = read?.files ?? estimate.files; const lines = read?.lines ?? estimate.lines;
-  return <p className="data project-line" role="status">{counted(files, sourceOnly ? "source file" : "file")} · {lines.toLocaleString("en")} lines{read === null || read.testLines === 0 ? "" : `, ${read.testLines.toLocaleString("en")} of them tests`}{checking ? " · reading again…" : ""}</p>;
+  const line = <p className="data project-line" role="status">{counted(files, sourceOnly ? "source file" : "file")} · {lines.toLocaleString("en")} lines{read === null || read.testLines === 0 ? "" : `, ${read.testLines.toLocaleString("en")} of them tests`}{checking ? " · reading again…" : ""}</p>;
+  if (result.estimate?.listing === "none") return <>{line}<p className="note">This folder is not a Git project, so no file is left out as ignored.</p></>;
+  if (result.estimate?.listing !== "off") return line;
+  return <>{line}<div className="state problem-line" data-state="attention"><p>Files that Git ignores are read too, because Git is not asked.</p><button className="button button--small" type="button" onClick={() => onPlainFolder(false)}>Leave ignored files out</button></div></>;
 }
 
 /** What the check found in words, with the recorded code one click down. */
@@ -510,12 +532,20 @@ function Problem({ words, code, tone = "refuted", children }: { readonly words: 
 /** The file a read refused for its size; New run leaves it out with one click. The code ends with its path, which may hold spaces. */
 function tooLarge(code: string): string | null { return /REPOSITORY_FILE_TOO_LARGE:(.+)$/su.exec(code)?.[1] ?? null; }
 
+/** The project whose files Git could not list, "." for the whole one, and what Git said. */
+function unlisted(code: string): { readonly folder: string; readonly reason: string } | null {
+  const match = /REPOSITORY_GIT_LISTING_FAILED:(.+?): .*?so nothing was read: (.*)$/su.exec(code);
+  return match === null ? null : { folder: match[1] ?? ".", reason: match[2] ?? "" };
+}
+
 /** Why the project could not be read, and what to do: the snapshot's refusals in words. */
 export function readFailure(code: string, project: string): string {
   const files = /REPOSITORY_FILE_LIMIT_EXCEEDED:(\d+)/u.exec(code);
   if (files !== null) return `The project has more than ${Number(files[1]).toLocaleString("en")} source files, more than one run reads. Leave out folders under What to read, or read some folders only under More options.`;
   const large = tooLarge(code);
   if (large !== null) return `${large} is larger than 512 KB, more than a run reads in one file.`;
+  const git = unlisted(code);
+  if (git !== null) return `Git could not say which files ${git.folder === "." ? "this project" : git.folder} ignores, so nothing was read. ${/not found on this computer/u.test(git.reason) ? "Install Git" : "Repair the project in Git"}${git.folder === "." ? "" : ", or leave that folder out"}, then check again. Reading ignored files too can send private or generated files to the models.`;
   if (/REPOSITORY_NOT_FOUND/u.test(code)) return `There is no folder at ${project}.`;
   if (/REPOSITORY_NOT_DIRECTORY/u.test(code)) return `${project} is a file, not a folder.`;
   if (/SCOPE_EXCLUSION_COVERS_REPOSITORY/u.test(code)) return "The leave-outs cover the whole project, so there is nothing to read.";

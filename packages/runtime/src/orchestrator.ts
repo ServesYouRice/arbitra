@@ -296,6 +296,8 @@ export class Orchestrator {
         currency: null,
         basis: Object.keys(validated.models).length > 0 ? "configured_models_cost_unknown_without_pricing_and_outputs" : "scripted_auditors_make_no_provider_calls",
       }),
+      // How the files were chosen: by Git's listing, in a folder of no Git project (`none`), or without asking Git (`off`).
+      listing: snapshot.listing ?? "listed",
       read: Object.freeze({ complete: whole !== null, files: Object.freeze(listed.files.map((file) => Object.freeze({ path: file.path, lines: file.lines.length, test: isTestPath(file.path), leftOut: !read.has(file.path) }))) }),
       // Over the files before the leave-outs too, so a suggestion already taken stays listed as taken.
       suggestedLeaveOut: await suggestLeaveOuts(listed),
@@ -343,8 +345,11 @@ export class Orchestrator {
       ...(this.#providerOptions.cli === undefined ? {} : { cli: this.#providerOptions.cli }) };
   }
 
-  /** Start a run and return as soon as it is created; it continues in the background. */
-  async start(config: RunConfig, repository = this.repository): Promise<RunResource> {
+  /**
+   * Start a run and return as soon as it is created; it continues in the background. `checked` is the selection a check
+   * showed before Start: a project whose files are no longer that selection is refused, so nothing unseen is sent.
+   */
+  async start(config: RunConfig, repository = this.repository, checked?: CheckedSelection): Promise<RunResource> {
     const validated = this.configurations.validate(config);
     const { graph, authored } = await this.#assertRunnable(validated);
     // Fail before a run, snapshot or provider call exists rather than at first dispatch.
@@ -357,6 +362,7 @@ export class Orchestrator {
     const store = new RunStore(this.#runsDirectory, runId);
     const selectedRepository = resolve(repository);
     const snapshot = await snapshotRepository(selectedRepository, SNAPSHOT_FILE_LIMIT, { scope: validated.scope, ...testingSnapshotOptions(validated) });
+    if (checked !== undefined) assertSelection(snapshot, checked);
     const modelConfiguration = Object.keys(validated.models).length > 0 ? validated : undefined;
     const checkpointPolicy = checkpointPolicyOf(validated);
     // A saved graph's identity is fixed in the run context, and its loop's explicit
@@ -1483,6 +1489,20 @@ function schemaDiagnostics(failure: unknown): PreflightDiagnostic[] {
 /** The files a run read; with the project's instructions for coding agents when it sent them, so a resume reads the same. */
 function snapshotDigest(snapshot: RepositorySnapshot): string {
   return createHash("sha256").update(JSON.stringify(snapshot.instructions === undefined ? snapshot.files : { files: snapshot.files, instructions: snapshot.instructions })).digest("hex");
+}
+
+/** The files a check said a run reads, by path, and the project's instruction files it said are sent. */
+export interface CheckedSelection { readonly files: readonly string[]; readonly instructions?: readonly string[] }
+
+/** Refuses a snapshot that holds other files than the check showed (409). A file whose text alone changed is the same selection. */
+function assertSelection(snapshot: RepositorySnapshot, checked: CheckedSelection): void {
+  const differences = (now: readonly { readonly path: string }[], before: readonly string[]): readonly string[] => {
+    const seen = new Set(before); const paths = new Set(now.map(({ path }) => path));
+    return [...[...paths].filter((path) => !seen.has(path)).map((path) => `added ${path}`), ...before.filter((path) => !paths.has(path)).map((path) => `removed ${path}`)];
+  };
+  const changed = [...differences(snapshot.files, checked.files), ...checked.instructions === undefined ? [] : differences(snapshot.instructions ?? [], checked.instructions)];
+  if (changed.length === 0) return;
+  throw Object.assign(new Error(`SCOPE_SELECTION_CHANGED: the files this run would read changed since the check: ${changed.slice(0, CHANGED_FILES_NAMED).join(", ")}${changed.length > CHANGED_FILES_NAMED ? ` and ${changed.length - CHANGED_FILES_NAMED} more` : ""}. Check the project again, then start.`), { statusCode: 409 });
 }
 
 /** Files a refusal names before it says how many more changed. */

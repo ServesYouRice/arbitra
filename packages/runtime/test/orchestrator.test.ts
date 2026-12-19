@@ -356,6 +356,40 @@ describe("the control-plane port", () => {
     } finally { rmSync(project, { recursive: true, force: true }); }
   });
 
+  it("starts no run that would read other files than the check showed, and none whose files Git cannot list", async () => {
+    const project = mkdtempSync(join(tmpdir(), "arbitra-selection-"));
+    try {
+      const { mkdir, writeFile } = await import("node:fs/promises");
+      await writeFile(join(project, "main.ts"), "export {};\n", "utf8");
+      await writeFile(join(project, "AGENTS.md"), "Use pnpm.\n", "utf8");
+      const core = controlPlaneCore(orchestrator());
+      const scoped = { ...config, scope: { kind: "repository", agentInstructions: true } };
+      const checked = await core.runs.preflight({ config: scoped, repository: project }) as { estimate: { listing: string; read: { files: { path: string }[] }; agentInstructions: { paths: string[] } } };
+      expect(checked.estimate.listing).toBe("none");
+      const selection = { files: checked.estimate.read.files.map(({ path }) => path), instructions: checked.estimate.agentInstructions.paths };
+      expect(selection).toEqual({ files: ["main.ts"], instructions: ["AGENTS.md"] });
+      const saved = await core.configurations.save({ name: "selection", config: scoped }) as { id: string };
+      const before = await core.runs.list();
+      await writeFile(join(project, "scratch.ts"), "export const private_ = 1;\n", "utf8");
+      await mkdir(join(project, "docs")); await writeFile(join(project, "docs", "CLAUDE.md"), "Notes.\n", "utf8");
+      const start = (body: object) => core.runs.start({ configurationId: saved.id, repository: project, ...body });
+      await expect(start({ selection })).rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/^SCOPE_SELECTION_CHANGED: .*added scratch\.ts, added docs\/CLAUDE\.md\./u) as unknown });
+      expect(await core.runs.list()).toEqual(before);
+      rmSync(join(project, "scratch.ts")); rmSync(join(project, "docs"), { recursive: true });
+      // The same files with another text are the selection the check showed.
+      await writeFile(join(project, "main.ts"), "export const edited = true;\n", "utf8");
+      const started = await start({ selection }) as { runId: string };
+      expect(started.runId).toMatch(/^run-/u);
+      // A `.git` Git cannot read: which files it ignores is unknown, so nothing is read and no run exists.
+      await mkdir(join(project, ".git"));
+      const listed = (await core.runs.list() as readonly unknown[]).length;
+      expect(await core.runs.preflight({ config: scoped, repository: project })).toMatchObject({ ready: false, estimate: null, estimateError: expect.stringMatching(/^REPOSITORY_GIT_LISTING_FAILED:\.: /u) as unknown });
+      await expect(start({})).rejects.toThrow("REPOSITORY_GIT_LISTING_FAILED");
+      expect(await core.runs.list()).toHaveLength(listed);
+      expect(await core.runs.preflight({ config: { ...scoped, scope: { ...scoped.scope, plainFolder: true } }, repository: project })).toMatchObject({ ready: true, estimate: { listing: "off" } });
+    } finally { rmSync(project, { recursive: true, force: true }); }
+  });
+
   it("rejects cancellation of an unknown run instead of fabricating success", async () => {
     await expect(orchestrator().cancel("run-absent")).rejects.toThrow("RUN_ABSENT:run-absent");
   });

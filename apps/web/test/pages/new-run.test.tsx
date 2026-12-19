@@ -708,7 +708,7 @@ describe("the new-run page", () => {
     stubBrowser();
     const calls = stubControlPlane({ ...BASE_ROUTES, "POST /preflight": READY,
       "POST /configurations": ({ body }: { body: { name: string; config: unknown } }) => { expect(body.name).toBe("last start · fixture"); return { id: "cfg-1", name: body.name, config: body.config }; },
-      "POST /runs": ({ body }: { body: unknown }) => { expect(body).toEqual({ configurationId: "cfg-1", repository: "/work/fixture" }); return resource({ runId: "run-new", state: "CREATED" }); },
+      "POST /runs": ({ body }: { body: unknown }) => { expect(body).toEqual({ configurationId: "cfg-1", repository: "/work/fixture", selection: { files: ["mobile/lib/app.dart", "mobile/lib/db.g.dart", "server/main.go"] } }); return resource({ runId: "run-new", state: "CREATED" }); },
       "GET /runs/run-new": resource({ runId: "run-new" }), "GET /runs/run-new/overview": overview({ runId: "run-new" }), ...artifactRoutes("run-new") });
     visit(FORM);
     render(<App />);
@@ -719,6 +719,42 @@ describe("the new-run page", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "fixture · audit" })).toBeTruthy();
     expect(address().get("run")).toBe("run-new");
     expect(calls.filter((call) => call.startsWith("POST"))).toEqual(["POST /preflight", "POST /preflight", "POST /configurations", "POST /runs"]);
+  });
+
+  it("shows files that appeared since the page read the project before it starts a run that would send them", async () => {
+    stubBrowser();
+    let answer: unknown = READY;
+    const calls = stubControlPlane({ ...BASE_ROUTES, "POST /preflight": () => answer, "POST /configurations": ({ body }: { body: { name: string; config: unknown } }) => ({ id: "cfg-1", name: body.name, config: body.config }),
+      "POST /runs": ({ body }: { body: { selection?: { files: string[] } } }) => { expect(body.selection?.files).toContain("server/scratch.go"); return resource({ runId: "run-new", state: "CREATED" }); },
+      "GET /runs/run-new": resource({ runId: "run-new" }), "GET /runs/run-new/overview": overview({ runId: "run-new" }), ...artifactRoutes("run-new") });
+    visit(FORM);
+    render(<App />);
+    await screen.findByRole("radio", { name: "Deep" });
+    project("/work/fixture");
+    await screen.findByText("Ready to start.", {}, AFTER_CHECK);
+    answer = { ...READY, estimate: { ...READY.estimate, read: { complete: true, files: [...FILES, { path: "server/scratch.go", lines: 5, test: false, leftOut: false }] } } };
+    fireEvent.click(screen.getByRole("button", { name: "Start audit" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("The files this run reads changed since the page last read the project: server/scratch.go is new. The page now shows them. Press Start audit again to go on.");
+    expect(calls).not.toContain("POST /runs");
+    fireEvent.click(screen.getByRole("button", { name: "Start audit" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "fixture · audit" })).toBeTruthy();
+  });
+
+  it("reads nothing of a project whose files Git cannot list until the person asks for the ignored files too", async () => {
+    stubBrowser();
+    const bodies: Body[] = [];
+    const refused = { ...READY, ready: false, estimate: null, estimateError: "REPOSITORY_GIT_LISTING_FAILED:.: Git could not say which files of this project it ignores, so nothing was read: Git was not found on this computer" };
+    stubControlPlane({ ...BASE_ROUTES, "POST /preflight": ({ body }: { body: Body }) => { bodies.push(body); return getIn(body.config, ["scope", "plainFolder"]) === true ? { ...READY, estimate: { ...READY.estimate, listing: "off" } } : refused; } });
+    visit(FORM);
+    render(<App />);
+    await screen.findByRole("radio", { name: "Deep" });
+    project("/work/fixture");
+    expect(await screen.findByText(/^Git could not say which files this project ignores, so nothing was read\. Install Git, then check again\./u, {}, AFTER_CHECK)).toBeTruthy();
+    expect(screen.queryByText("Ready to start.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Read ignored files too" }));
+    expect(await screen.findByText("Files that Git ignores are read too, because Git is not asked.", {}, AFTER_CHECK)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Leave ignored files out" }));
+    await waitFor(() => expect(getIn(bodies.at(-1)?.config ?? {}, ["scope", "plainFolder"])).toBeUndefined(), AFTER_CHECK);
   });
 
   it("updates this project's last start rather than saving another", async () => {

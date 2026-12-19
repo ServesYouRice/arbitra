@@ -5,7 +5,7 @@
  * the snapshot's own rule (`packages/runtime/src/leave-outs.ts`), so the count is what the run reads.
  */
 import { covers, leaveOutPath, leftOut } from "@arbitra/runtime/leave-outs.js";
-import type { ReadFile } from "../../api/runs.js";
+import type { FileSelection, ReadFile } from "../../api/runs.js";
 
 export { covers, leaveOutPath, leftOut };
 
@@ -14,6 +14,19 @@ export function reading(files: readonly ReadFile[], exclude: readonly string[]):
   const read = files.filter(({ path }) => !leftOut(exclude, path));
   const tests = read.filter(({ test }) => test);
   return { files: read.length, lines: sum(read), testFiles: tests.length, testLines: sum(tests) };
+}
+
+/** The selection a check's list gives with these leave-outs: the files read and the instruction files sent, by path. */
+export function selectionOf(files: readonly ReadFile[], instructions: readonly string[] | null, exclude: readonly string[]): FileSelection {
+  const kept = (paths: readonly string[]): readonly string[] => paths.filter((path) => !leftOut(exclude, path)).sort();
+  return { files: kept(files.map(({ path }) => path)), ...(instructions === null ? {} : { instructions: kept(instructions) }) };
+}
+
+/** What a later selection reads that the one shown did not, and the other way round, in words; none for the same files. */
+export function selectionChanges(shown: FileSelection, now: FileSelection): readonly string[] {
+  const all = ({ files, instructions }: FileSelection): ReadonlySet<string> => new Set([...files, ...(instructions ?? [])]);
+  const before = all(shown); const after = all(now);
+  return [...[...after].filter((path) => !before.has(path)).map((path) => `${path} is new`), ...[...before].filter((path) => !after.has(path)).map((path) => `${path} is gone`)];
 }
 
 /**

@@ -5,6 +5,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 
+import type { RunScope } from "@arbitra/schemas/config.js";
 import { fileKind, snapshotRepository, sourceFolderCounts, type RepositoryGit } from "../src/repository.js";
 
 // A directory with a name in this set cannot be read, as one without read permission cannot on a POSIX system.
@@ -271,6 +272,71 @@ describe("runtime repository snapshots", () => {
       unreadable.add("playwright-report");
       expect((await snapshotRepository(root)).files.map(({ path }) => path)).toEqual(["app.ts"]);
     } finally { unreadable.clear(); await rm(root, { recursive: true, force: true }); }
+  });
+
+  it("refuses a Git project whose files Git cannot list, in every mode that asks, instead of reading what Git ignores", async () => {
+    const root = await mkdtemp(join(tmpdir(), "arbitra-snapshot-unlisted-"));
+    const execute = promisify(execFile);
+    try {
+      await execute("git", ["-C", root, "init"], { windowsHide: true });
+      await mkdir(join(root, "inner"));
+      await Promise.all([writeFile(join(root, ".gitignore"), "scratch.ts\n"), writeFile(join(root, "app.ts"), "export {};\n"), writeFile(join(root, "scratch.ts"), "export {};\n"), writeFile(join(root, "AGENTS.md"), "Use pnpm.\n"), writeFile(join(root, "inner", "a.ts"), "export {};\n")]);
+      expect((await snapshotRepository(root)).files.map(({ path }) => path)).toEqual(["app.ts", "inner/a.ts"]);
+      const git: RepositoryGit = { async run(_root, args) { if (args[0] === "diff") return "app.ts\0"; throw Object.assign(new Error("Command failed: git"), { stderr: "fatal: detected dubious ownership in repository\nTo add an exception, call:\n" }); } };
+      const refused = /^REPOSITORY_GIT_LISTING_FAILED:.*dubious ownership/su;
+      await expect(snapshotRepository(root, 10, { git })).rejects.toThrow(refused);
+      await expect(snapshotRepository(root, 10, { git, scope: { kind: "module", modules: ["inner"] } })).rejects.toThrow(refused);
+      // The instruction files of a diff are looked for in the whole project, by the same listing.
+      await expect(snapshotRepository(root, 10, { git, scope: { kind: "diff", diffMode: "staged", agentInstructions: true } })).rejects.toThrow(refused);
+      await expect(sourceFolderCounts(root, { kind: "repository" }, 10, git)).rejects.toThrow(refused);
+      // A package of a larger work tree has its `.git` above it.
+      await expect(snapshotRepository(join(root, "inner"), 10, { git })).rejects.toThrow(refused);
+      // Asked to, the folder is read as it is, and Git is not asked.
+      const plain = await snapshotRepository(root, 10, { git, scope: { kind: "repository", plainFolder: true } });
+      expect(plain.files.map(({ path }) => path)).toEqual(["app.ts", "inner/a.ts", "scratch.ts"]);
+      expect(plain.listing).toBe("off");
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it("reads a folder that is no Git project whole, with or without Git, and refuses a project inside it Git cannot list", async () => {
+    const root = await mkdtemp(join(tmpdir(), "arbitra-snapshot-plain-"));
+    const execute = promisify(execFile);
+    try {
+      await mkdir(join(root, "inner"));
+      await Promise.all([writeFile(join(root, "a.ts"), "export {};\n"), writeFile(join(root, "inner", "b.ts"), "export {};\n")]);
+      const absent: RepositoryGit = { async run() { throw Object.assign(new Error("spawn git ENOENT"), { code: "ENOENT" }); } };
+      for (const options of [{}, { git: absent }]) {
+        const snapshot = await snapshotRepository(root, 10, options);
+        expect(snapshot.files.map(({ path }) => path)).toEqual(["a.ts", "inner/b.ts"]);
+        expect(snapshot.listing).toBe("none");
+      }
+      await execute("git", ["-C", join(root, "inner"), "init"], { windowsHide: true });
+      await expect(snapshotRepository(root, 10, { git: absent })).rejects.toThrow(/^REPOSITORY_GIT_LISTING_FAILED:inner: .*Git was not found/su);
+      expect((await snapshotRepository(root, 10, { git: absent, scope: { kind: "repository", exclude: ["inner"] } })).files.map(({ path }) => path)).toEqual(["a.ts"]);
+      expect((await snapshotRepository(root)).listing).toBe("listed");
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it("leaves the folders a whole-project read skips out of every kind of diff", async () => {
+    const root = await mkdtemp(join(tmpdir(), "arbitra-snapshot-diff-policy-"));
+    const execute = promisify(execFile);
+    const git = async (...args: string[]) => (await execute("git", ["-C", root, ...args], { encoding: "utf8", windowsHide: true })).stdout.trim();
+    const commit = async (message: string) => git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "commit.gpgsign=false", "commit", "-m", message);
+    const paths = ["app.ts", ".draft/demo.ts", "dist/demo.ts", "src/build/out.ts", ".claude/hooks/check.sh", ".claude/worktrees/one/a.ts", ".github/scripts/release.sh"];
+    try {
+      await git("init");
+      for (const path of paths) { await mkdir(join(root, path, ".."), { recursive: true }); await writeFile(join(root, path), "one\n"); }
+      const whole = (await snapshotRepository(root)).files.map(({ path }) => path);
+      expect(whole).toEqual([".github/scripts/release.sh", "app.ts"]);
+      const read = async (scope: RunScope) => (await snapshotRepository(root, 20, { scope })).files.map(({ path }) => path);
+      await writeFile(join(root, "first.txt"), "x\n"); await git("add", "first.txt"); await commit("first");
+      expect(await read({ kind: "diff", diffMode: "working_tree" })).toEqual(whole);
+      expect(await read({ kind: "diff", diffMode: "working_tree", alsoRead: ["configuration"] })).toEqual([".claude/hooks/check.sh", ...whole]);
+      await git("add", "-f", ".");
+      expect(await read({ kind: "diff", diffMode: "staged" })).toEqual(whole);
+      await commit("second");
+      expect(await read({ kind: "diff", base: "HEAD~1", head: "HEAD" })).toEqual(whole);
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 
   it("fails closed rather than silently truncating repository coverage", async () => {
