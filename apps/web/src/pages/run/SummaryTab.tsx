@@ -278,7 +278,7 @@ function FailureNote({ runId, reason, mode, reuse }: { readonly runId: string; r
     </>}
     <details className="disclosure"><summary>What the run recorded</summary><pre className="artifact__content">{reason ?? "no reason recorded"}</pre></details>
     <div className="summary-links">
-      <SendReport runId={runId} occasion="the run failed" />
+      <SendReport runId={runId} />
       <CopyButton className="link-button more-link" label="Copy a report to send" read={() => reportText(runId)} />
     </div>
   </Alert>;
@@ -401,7 +401,7 @@ export function RanFacts({ runId, mode, overview, progress, confirmed, critique,
       </>}
     </dl>
     {full ? null : <div className="summary-links">
-      <SendReport runId={runId} occasion="the run finished" />
+      <SendReport runId={runId} />
       <CopyButton className="link-button more-link" label="Copy a report to send" read={() => reportText(runId)} />
       <Link className="more-link" to={{ page: "run", runId, tab: "how-it-ran", item: null }}>How it ran, in full</Link>
     </div>}

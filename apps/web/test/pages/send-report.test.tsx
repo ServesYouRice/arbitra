@@ -2,92 +2,85 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../src/app/App.js";
-import { ISSUES_NEW, issueLink } from "../../src/pages/run/SendReport.js";
+import { ISSUES_NEW } from "../../src/pages/run/SendReport.js";
 import { stubBrowser, stubControlPlane, visit } from "../support.js";
 import { artifactRoutes, finishedProgress, metrics, overview, resource } from "./fixtures.js";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); visit(""); localStorage.clear(); });
 
-const REPORT = "arbitra run report · 2026-10-25T20:49:41.064Z\nbuild 0.3.1, single-file app\nmachine win32 x64 · node v22.23.2\n\nrun run-1\n  mode audit · state COMPLETED";
-const reportRoute = { "GET /diagnostics/runs/run-1": () => new Response(REPORT, { status: 200, headers: { "content-type": "text/plain" } }) };
+const REPORT = "arbitra problem report\nbuild 0.3.1, single-file app\nmachine win32 x64 · node v22.23.2\n\nrun: audit · deep depth · COMPLETED";
+const reportRoute = { "GET /diagnostics/runs/run-1/summary": () => new Response(REPORT, { status: 200, headers: { "content-type": "text/plain" } }) };
+const finished = { "GET /runs/run-1": resource(), "GET /runs/run-1/overview": overview(), "GET /runs/run-1/metrics": metrics(), ...artifactRoutes("run-1"), ...reportRoute };
 
-/** The new tab a click opens: `window.open` is not in jsdom. */
-function stubTabs(): { readonly open: ReturnType<typeof vi.fn>; readonly tab: { opener: unknown; location: { href: string }; close: ReturnType<typeof vi.fn> } } {
-  const tab = { opener: {} as unknown, location: { href: "" }, close: vi.fn() };
-  const open = vi.fn(() => tab);
+/** Every way a page can leave: a new tab, and a link. */
+function stubLeaving() {
+  const open = vi.fn(() => null);
   vi.stubGlobal("open", open);
-  return { open, tab };
+  return open;
 }
 
-const issueText = (url: string): { readonly title: string | null; readonly body: string | null } => {
-  const query = new URL(url).searchParams;
-  return { title: query.get("title"), body: query.get("body") };
-};
-
-describe("the report to send the developer", () => {
-  it("is a GitHub issue whose title names the occasion and build, cut at a line to fit a link when it is long", () => {
-    const short = issueLink(REPORT, "the run failed");
-    expect(short.cut).toBe(false);
-    expect(short.url.startsWith(`${ISSUES_NEW}?`)).toBe(true);
-    expect(issueText(short.url).title).toBe("Run report: the run failed (0.3.1, single-file app)");
-    expect(issueText(short.url).body).toContain(`\`\`\`text\n${REPORT}\n\`\`\``);
-    const long = `${REPORT}\n${Array.from({ length: 300 }, (_, index) => `  failed call ${index} · ProviderInvocationFailure: timed out after 900000ms`).join("\n")}`;
-    const cut = issueLink(long, "the run failed");
-    expect(cut.cut).toBe(true);
-    expect(cut.url.length).toBeLessThanOrEqual(7_500);
-    const body = issueText(cut.url).body ?? "";
-    expect(body).toContain(REPORT);
-    expect(body.endsWith("The whole report was copied: paste it below.")).toBe(true);
-  });
-
-  it("shows its text and where it goes the first time, then opens the filled-in issue, and at once after that", async () => {
+describe("reporting a problem", () => {
+  it("shows a short text to edit and copy beside a link to an empty issue, and puts none of it in an address", async () => {
     stubBrowser();
-    const { open, tab } = stubTabs();
-    stubControlPlane({ "GET /runs/run-1": resource(), "GET /runs/run-1/overview": overview(), "GET /runs/run-1/metrics": metrics(), "GET /handoff/runs/run-1": { saved: [] }, ...artifactRoutes("run-1"), ...reportRoute });
+    const open = stubLeaving();
+    const writeText = vi.fn(async () => undefined);
+    vi.stubGlobal("navigator", Object.assign(Object.create(window.navigator) as Navigator, { clipboard: { writeText } }));
+    stubControlPlane({ ...finished, "GET /handoff/runs/run-1": { saved: [] } });
     visit("?run=run-1");
     render(<App />);
     const ran = await screen.findByRole("region", { name: "How it ran" });
-    fireEvent.click(within(ran).getByRole("button", { name: "Send to the developer" }));
-    const preview = await within(ran).findByRole("group", { name: "the report to send" });
-    expect(within(preview).getByText(/Issues there are public/u)).toBeTruthy();
-    expect((within(preview).getByRole("textbox", { name: "report text" }) as HTMLTextAreaElement).value).toBe(REPORT);
+    const button = within(ran).getByRole("button", { name: "Report a problem" });
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(button);
+    const panel = await within(ran).findByRole("group", { name: "problem report" });
+    const text = await within(panel).findByRole("textbox", { name: "report text" }) as HTMLTextAreaElement;
+    expect(text.value).toBe(REPORT);
+    expect(within(panel).getByText(/^Nothing has left this computer\./u)).toBeTruthy();
+    expect(within(panel).getByText(/^GitHub gets the text when you paste it there, before you submit\./u)).toBeTruthy();
+    fireEvent.change(text, { target: { value: "only this" } });
+    fireEvent.click(within(panel).getByRole("button", { name: "Copy the text" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("only this"));
+    const link = within(panel).getByRole("link", { name: "Open an empty issue on GitHub" }) as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe(ISSUES_NEW);
+    expect(new URL(link.href).search).toBe("");
+    expect(link.rel).toContain("noopener");
+    // Closed again: nothing was opened or kept.
+    fireEvent.click(button);
+    expect(within(ran).queryByRole("group", { name: "problem report" })).toBeNull();
     expect(open).not.toHaveBeenCalled();
-    fireEvent.click(within(preview).getByRole("button", { name: "Open the issue on GitHub" }));
-    await waitFor(() => expect(tab.location.href.startsWith(ISSUES_NEW)).toBe(true));
-    expect(tab.opener).toBeNull();
-    expect(issueText(tab.location.href).title).toBe("Run report: the run finished (0.3.1, single-file app)");
-    expect(within(ran).queryByRole("group", { name: "the report to send" })).toBeNull();
-    // Agreed once, the button opens the issue straight away.
-    tab.location.href = "";
-    fireEvent.click(within(ran).getByRole("button", { name: "Send to the developer" }));
-    await waitFor(() => expect(tab.location.href.startsWith(ISSUES_NEW)).toBe(true));
-    expect(within(ran).queryByRole("group", { name: "the report to send" })).toBeNull();
-    expect(open).toHaveBeenCalledTimes(2);
+    expect(localStorage.getItem("arbitra.send-reports")).toBeNull();
   });
 
-  it("goes with the saved plan when the person ticked the box under Save and agreed to its text", async () => {
+  it("says so when the clipboard refuses, and keeps the text to copy by hand", async () => {
     stubBrowser();
-    const { open, tab } = stubTabs();
+    vi.stubGlobal("navigator", Object.assign(Object.create(window.navigator) as Navigator, { clipboard: { writeText: async () => { throw new Error("denied"); } } }));
+    stubControlPlane({ ...finished, "GET /handoff/runs/run-1": { saved: [] } });
+    visit("?run=run-1");
+    render(<App />);
+    const ran = await screen.findByRole("region", { name: "How it ran" });
+    fireEvent.click(within(ran).getByRole("button", { name: "Report a problem" }));
+    fireEvent.click(await within(ran).findByRole("button", { name: "Copy the text" }));
+    expect(await within(ran).findByRole("button", { name: "Could not copy" })).toBeTruthy();
+    expect((within(ran).getByRole("textbox", { name: "report text" }) as HTMLTextAreaElement).value).toBe(REPORT);
+  });
+
+  it("saves a plan without opening or reading anything to share, even where an earlier version's agreement is kept", async () => {
+    localStorage.setItem("arbitra.send-reports", "on");
+    stubBrowser();
+    const open = stubLeaving();
     const saved: { directory: string; relative: string; savedAt: string }[] = [];
-    stubControlPlane({ "GET /runs/run-1": resource(), "GET /runs/run-1/overview": overview(), "GET /runs/run-1/metrics": metrics(), ...artifactRoutes("run-1"), ...reportRoute,
+    const calls = stubControlPlane({ ...finished,
       "GET /handoff/runs/run-1": () => ({ saved }),
       "POST /handoff/runs/run-1": () => { saved.push({ directory: "/work/fixture/.arbitra/plans/2026-10-25-run1", relative: ".arbitra/plans/2026-10-25-run1", savedAt: "2026-10-25T09:30:00.000Z" }); return { directory: saved[0]?.directory, files: ["README.md"] }; } });
     visit("?run=run-1");
     render(<App />);
     const plan = await screen.findByRole("region", { name: "The plan is ready · 1 task for 1 issue" });
-    const box = within(plan).getByRole("checkbox", { name: "Also send the run's report to the developer when I save" }) as HTMLInputElement;
-    expect(box.checked).toBe(false);
-    fireEvent.click(box);
-    const preview = await within(plan).findByRole("group", { name: "the report to send" });
-    expect(box.checked).toBe(false);
-    fireEvent.click(within(preview).getByRole("button", { name: "Send it when I save" }));
-    expect(box.checked).toBe(true);
-    expect(open).not.toHaveBeenCalled();
-    fireEvent.click(within(plan).getByRole("button", { name: "Save the plan into the project" }));
-    // The tab opens at the click, so no pop-up blocker stops it, and gets the issue once the plan is saved.
-    expect(open).toHaveBeenCalledWith("", "_blank");
+    expect(within(plan).queryByRole("checkbox")).toBeNull();
+    fireEvent.click(await within(plan).findByRole("button", { name: "Save the plan into the project" }));
     expect(await within(plan).findByText("Saved in the project")).toBeTruthy();
-    await waitFor(() => expect(issueText(tab.location.href).title).toBe("Run report: the plan was saved (0.3.1, single-file app)"));
+    expect(open).not.toHaveBeenCalled();
+    expect(calls.filter((call) => call.includes("/diagnostics/"))).toEqual([]);
+    expect(localStorage.getItem("arbitra.send-reports")).toBeNull();
   });
 
   it("is offered on a failed run beside what failed", async () => {
@@ -96,7 +89,7 @@ describe("the report to send the developer", () => {
     visit("?run=run-1");
     render(<App />);
     const failed = await screen.findByRole("region", { name: "The run failed" });
-    expect(within(failed).getByRole("button", { name: "Send to the developer" })).toBeTruthy();
+    expect(within(failed).getByRole("button", { name: "Report a problem" })).toBeTruthy();
     expect(within(failed).getByRole("button", { name: "Copy a report to send" })).toBeTruthy();
   });
 });

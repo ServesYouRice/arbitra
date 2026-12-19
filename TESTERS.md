@@ -106,12 +106,12 @@ if you edit the project meanwhile, **Resume** says which files changed, and offe
 finished**: an audit of the project as it is now that reads again only the parts whose files changed or that the run
 had not finished, then merges duplicates, checks each issue and writes the plan afresh.
 
-On the run's Summary, click **Send to the developer**: it opens a GitHub issue filled in with the run's report, which
-you submit from your GitHub account (issues there are public). To send it with every plan you save, tick **Also send
-the run's report to the developer when I save** under the Save button. The first time, either shows you the exact
-text first. It holds no source code and no secrets: the app's version, your system, which tools it found, the run's
-settings (with the folders and files it read or left out) and any errors. **Copy a report to send** copies the same
-text, to send another way. If arbitra does not start at all, copy the lines in its window instead.
+On the run's Summary, click **Report a problem**: it shows a short text about the run to read and edit. Copy it, open
+the empty issue form beside it and paste it in. arbitra sends nothing itself; GitHub has the text once you paste it,
+and issues there are public. The text names the app's version, your system, which tools it found, the models and the
+codes of failed calls; it leaves out your project's name, its paths and what a tool wrote. **Copy a report to send**
+copies the full report instead, which also names the folders and files the run read or left out and quotes failed
+calls: read it before you share it. If arbitra does not start at all, copy the lines in its window instead.
 
 If arbitra opens a page that looks older than this guide, or its window says another arbitra is already running,
 close the other arbitra's window: the new one then starts by itself.
