@@ -141,8 +141,13 @@ provider request exists (exit `2`, reason `preflight_failed`; HTTP `400`). See t
 
 ### Server
 
-`apps/server/src/main.ts` builds the Fastify instance. Every request whose `Host` or `Origin`
-is not a loopback address is refused with 403 (`NON_LOCAL_CONTROL_PLANE_REQUEST`), and an error
+`apps/server/src/main.ts` builds the Fastify instance. A request whose `Host` is not a loopback
+address, whose `Origin` is not exactly the address it was sent to, or whose `Sec-Fetch-Site`
+says another site or port sent it (other than a navigation) is refused with 403
+(`NON_LOCAL_CONTROL_PLANE_REQUEST`): a page another program serves on another port of this
+computer is another origin. The Vite dev server forwards its own address as the host, so its
+pages pass. A program on this computer that sends neither header passes too. There is no
+per-launch session credential yet: such a program can read the state directory anyway. An error
 whose message contains a secret is answered with `HTTP_SECRET_EGRESS_BLOCKED` instead. The route
 families in `apps/server/src/routes/` take their canonical schemas from
 `packages/schemas/src/http-control-plane.ts`; a route with no schema entry throws

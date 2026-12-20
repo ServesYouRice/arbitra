@@ -1,4 +1,5 @@
 import Fastify, { type FastifyInstance, type RouteOptions } from "fastify";
+import type { IncomingHttpHeaders } from "node:http";
 import { HTTP_ROUTE_SCHEMAS } from "@arbitra/schemas/http-control-plane";
 import { redactSecrets } from "@arbitra/security/redaction";
 import { registerControlPlaneRoutes, type ControlPlaneCore, type HttpSchemas, type RouteServer } from "./routes/control-plane.js";
@@ -33,9 +34,7 @@ export function buildServer(core: ServerCore, schemas: HttpSchemas = HTTP_ROUTE_
   // Artifact IDs of model activities run to about 120 characters; Fastify refuses a path parameter over 100 by default.
   const app = Fastify({ logger: false, routerOptions: { maxParamLength: 512 }, ajv: { customOptions: { allowUnionTypes: true, coerceTypes: false, removeAdditional: false } } });
   app.addHook("onRequest", async (request, reply) => {
-    if (!localUrl(`http://${request.headers.host ?? ""}`) || request.headers.origin !== undefined && !localUrl(request.headers.origin)) {
-      await reply.code(403).send({ error: "NON_LOCAL_CONTROL_PLANE_REQUEST" });
-    }
+    if (!localRequest(request.method, request.headers)) await reply.code(403).send({ error: "NON_LOCAL_CONTROL_PLANE_REQUEST" });
   });
   app.setErrorHandler((error, _request, reply) => {
     if (reply.raw.headersSent) { reply.raw.end(); return; }
@@ -64,6 +63,28 @@ function registerAll(server: RouteServer, core: ServerCore, schemas: HttpSchemas
   if (core.workflows !== undefined) registerWorkflowRoutes(server, core.workflows, schemas);
   if (core.batches !== undefined) registerBatchRoutes(server, core.batches, schemas);
   if (core.progress !== undefined) registerProgressRoutes(server, core.progress, schemas);
+}
+
+/**
+ * Whether a request comes from this server's own pages or from a program on this computer. The address must be a
+ * loopback name, so a site that rebinds its name to this computer is refused. A browser's request must come from the
+ * address it was sent to, the same origin exactly: a page another program serves on another port of this computer is
+ * another origin. The Vite dev server forwards its own address as the host (`changeOrigin: false`), so its pages are
+ * their own origin too. A request a page sends without an origin (an image's address) still says where it comes from
+ * (`Sec-Fetch-Site`); only a navigation, such as a link opened from elsewhere, may come from another site. A tool on
+ * this computer that sends neither header is let through: it can read the state directory anyway.
+ */
+function localRequest(method: string, headers: IncomingHttpHeaders): boolean {
+  const own = `http://${headers.host ?? ""}`;
+  if (!localUrl(own)) return false;
+  if (headers.origin !== undefined && !sameOrigin(headers.origin, own)) return false;
+  const site = headers["sec-fetch-site"];
+  if (site === undefined || site === "same-origin" || site === "none") return true;
+  return method === "GET" && headers["sec-fetch-mode"] === "navigate";
+}
+
+function sameOrigin(origin: string, own: string): boolean {
+  try { return new URL(origin).origin === new URL(own).origin; } catch { return false; }
 }
 
 function localUrl(value: string): boolean {
