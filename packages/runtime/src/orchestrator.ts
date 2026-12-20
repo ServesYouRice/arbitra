@@ -645,13 +645,16 @@ export class Orchestrator {
     const previous = await this.status(runId);
     if (!previous.resumable) throw new Error(`RUN_NOT_RESUMABLE:${runId}`);
     const store = new RunStore(this.#runsDirectory, runId);
-    const raised = maximumTokens === undefined ? await store.loadContext() : await raisedTokenLimit(store, await store.loadContext(), maximumTokens);
-    const narrowed = skipBelowPlanScope === true ? await skippedBelowPlanScope(store, raised) : raised;
+    // The options change the context in memory only; it is saved once every check below has passed, so a refused resume
+    // leaves the run's limits and roles as they were (review, December 12, 2026).
+    const loaded = await store.loadContext();
+    const raised = maximumTokens === undefined ? loaded : raisedTokenLimit(loaded, maximumTokens);
+    const narrowed = skipBelowPlanScope === true ? skippedBelowPlanScope(raised) : raised;
     const finders = auditorIdsFor((await store.definitions().load(runId)).graph);
-    const kept = leaveOut === undefined ? narrowed : await finderLeftOut(store, narrowed, finders, leaveOut);
+    const kept = leaveOut === undefined ? narrowed : finderLeftOut(narrowed, finders, leaveOut);
     const reassigned = reassign === undefined ? kept : await reassignedRoles(store, kept, finders, reassign);
-    const routed = addFallbacks === undefined ? reassigned : await withAddedFallbacks(store, reassigned, addFallbacks);
-    const storedContext = maximumCostUsd === undefined ? routed : await raisedCostCaps(store, routed, maximumCostUsd);
+    const routed = addFallbacks === undefined ? reassigned : withAddedFallbacks(reassigned, addFallbacks);
+    const storedContext = maximumCostUsd === undefined ? routed : raisedCostCaps(routed, maximumCostUsd);
     const snapshot = await snapshotRepository(storedContext.repository, SNAPSHOT_FILE_LIMIT, { scope: storedContext.scope, ...testingSnapshotOptions(storedContext.modelConfiguration) });
     if (snapshotDigest(snapshot) !== storedContext.repositoryDigest) {
       // A model Audit's finished discovery is not lost with it: a new run of the project as it is now reuses it.
@@ -682,6 +685,7 @@ export class Orchestrator {
     const seed = modelReplay && sourceStore !== undefined ? new ReplaySeed(sourceStore, store, await resumableReplayContract(store, storedContext)) : undefined;
     // A discovery left unfinished under an earlier production-audit is refused here, before the run starts again.
     if (storedContext.modelConfiguration?.mode === "audit" && reused === undefined) await assertDiscoveryResumable(store, context.auditors.map(({ auditorId }) => auditorId));
+    if (storedContext !== loaded) await store.replaceContext(storedContext);
     const units = storedContext.modelConfiguration?.mode === "audit" && reused === undefined ? await this.#resumeUnits(store, snapshot, storedContext.repositoryDigest) : undefined;
     const { runner, close } = this.#runner(store, context, reused, storedContext.modelConfiguration, storedContext.checkpointPolicy, seed, units);
     const handle = runner.resume(runId);
@@ -1723,7 +1727,6 @@ async function reassignedRoles(store: RunStore, context: StoredRunContext, audit
   const moved = roleUses(execution.roles, auditorIds, configuration.models).filter(({ use, node, profile }) => started.has(node) && after.find((entry) => entry.use === use)?.profile !== profile);
   if (moved.length > 0) throw Object.assign(new Error(`REASSIGN_STAGE_STARTED: ${moved.map(({ use, node }) => `${use} (${node})`).join(", ")} has started and keeps its profile`), { statusCode: 409 });
   const reassigned: StoredRunContext = { ...context, modelConfiguration: next };
-  await store.replaceContext(reassigned);
   return reassigned;
 }
 
@@ -1734,7 +1737,7 @@ async function reassignedRoles(store: RunStore, context: StoredRunContext, audit
  * December 2, 2026): the planner's subscription ran out for the week between two parts of its plan, while API credit for
  * the same model had room, and the owner's other subscription had room for another.
  */
-async function withAddedFallbacks(store: RunStore, context: StoredRunContext, added: AddedFallbacks): Promise<StoredRunContext> {
+function withAddedFallbacks(context: StoredRunContext, added: AddedFallbacks): StoredRunContext {
   const configuration = context.modelConfiguration;
   if (configuration === undefined) throw Object.assign(new Error("RUN_HAS_NO_MODEL_EXECUTION"), { statusCode: 409 });
   const raw = configuration.workflow["modelExecution"] as Record<string, unknown>;
@@ -1753,7 +1756,6 @@ async function withAddedFallbacks(store: RunStore, context: StoredRunContext, ad
     throw Object.assign(new Error(`INVALID_FALLBACK: ${issues.map(({ path, message }) => `${path.join(".")}: ${message}`).join("; ")}`), { statusCode: 400 });
   }
   const routed: StoredRunContext = { ...context, modelConfiguration: next.data };
-  await store.replaceContext(routed);
   return routed;
 }
 
@@ -1763,12 +1765,11 @@ async function withAddedFallbacks(store: RunStore, context: StoredRunContext, ad
  * no other answer changes. Observed live (memoria, November 11, 2026): 684 issues went to an API-billed verifier at
  * about $0.25 each, low ones among them, and the credit left would not reach the plan.
  */
-async function skippedBelowPlanScope(store: RunStore, context: StoredRunContext): Promise<StoredRunContext> {
+function skippedBelowPlanScope(context: StoredRunContext): StoredRunContext {
   const configuration = context.modelConfiguration;
   const scope = (configuration?.workflow["modelExecution"] as { planScope?: { minimumSeverity?: unknown } } | undefined)?.planScope;
   if (configuration === undefined || typeof scope?.minimumSeverity !== "string") throw Object.assign(new Error("RUN_HAS_NO_PLAN_SCOPE: the run plans issues of every severity"), { statusCode: 409 });
   const skipped: StoredRunContext = { ...context, modelConfiguration: { ...configuration, verification: { ...configuration.verification, belowPlanScope: "skip" } } };
-  await store.replaceContext(skipped);
   return skipped;
 }
 
@@ -1776,7 +1777,7 @@ async function skippedBelowPlanScope(store: RunStore, context: StoredRunContext)
  * The context of a model audit resumed without the finders `leaveOut` names, added to any left out before. Two finders
  * at least stay, so findings are still reviewed by another.
  */
-async function finderLeftOut(store: RunStore, context: StoredRunContext, auditorIds: readonly string[], leaveOut: readonly string[]): Promise<StoredRunContext> {
+function finderLeftOut(context: StoredRunContext, auditorIds: readonly string[], leaveOut: readonly string[]): StoredRunContext {
   if (context.modelConfiguration?.mode !== "audit") throw Object.assign(new Error("LEAVE_OUT_NEEDS_MODEL_AUDIT"), { statusCode: 409 });
   const unknown = leaveOut.filter((id) => !auditorIds.includes(id));
   if (unknown.length > 0) throw Object.assign(new Error(`LEAVE_OUT_UNKNOWN_FINDER: ${unknown.join(", ")} is not a finder of this run (${auditorIds.join(", ")})`), { statusCode: 400 });
@@ -1786,7 +1787,6 @@ async function finderLeftOut(store: RunStore, context: StoredRunContext, auditor
   const roles = Object.entries((context.modelConfiguration.workflow["modelExecution"] as { roles?: Record<string, unknown> } | undefined)?.roles ?? {}).filter(([, id]) => typeof id === "string" && leftOut.includes(id));
   if (roles.length > 0) throw Object.assign(new Error(`LEAVE_OUT_HOLDS_ROLE: ${roles.map(([role, id]) => `${String(id)} is the run's ${role}`).join(", ")}`), { statusCode: 409 });
   const left: StoredRunContext = { ...context, leftOutFinders: leftOut };
-  await store.replaceContext(left);
   return left;
 }
 
@@ -1794,7 +1794,7 @@ async function finderLeftOut(store: RunStore, context: StoredRunContext, auditor
  * The context of a run whose API profiles a resume gives new dollar caps (`maximumCostUsd`), each set as given; the
  * others stay. A profile paused at its cap goes on once its spend is below the new one (see ModelRoutes).
  */
-async function raisedCostCaps(store: RunStore, context: StoredRunContext, caps: Readonly<Record<string, number>>): Promise<StoredRunContext> {
+function raisedCostCaps(context: StoredRunContext, caps: Readonly<Record<string, number>>): StoredRunContext {
   const configuration = context.modelConfiguration;
   const execution = configuration?.workflow["modelExecution"] as Record<string, unknown> | undefined;
   if (configuration === undefined || execution === undefined) throw Object.assign(new Error("RUN_HAS_NO_MODEL_EXECUTION"), { statusCode: 409 });
@@ -1802,16 +1802,14 @@ async function raisedCostCaps(store: RunStore, context: StoredRunContext, caps: 
   const parsed = providerExecutionSchema.safeParse(next);
   if (!parsed.success) throw Object.assign(new Error(`INVALID_COST_CAP: ${parsed.error.issues.map(({ path, message }) => `${path.join(".")}: ${message}`).join("; ")}`), { statusCode: 400 });
   const raised: StoredRunContext = { ...context, modelConfiguration: { ...configuration, workflow: { ...configuration.workflow, modelExecution: next } } };
-  await store.replaceContext(raised);
   return raised;
 }
 
-async function raisedTokenLimit(store: RunStore, context: StoredRunContext, maximumTokens: number): Promise<StoredRunContext> {
+function raisedTokenLimit(context: StoredRunContext, maximumTokens: number): StoredRunContext {
   const configuration = context.modelConfiguration;
   const execution = configuration?.workflow["modelExecution"] as { maximumTokens?: unknown } | undefined;
   if (configuration === undefined || execution === undefined || typeof execution.maximumTokens !== "number") throw Object.assign(new Error("RUN_HAS_NO_TOKEN_LIMIT"), { statusCode: 409 });
   if (!Number.isSafeInteger(maximumTokens) || maximumTokens <= execution.maximumTokens) throw Object.assign(new Error(`TOKEN_LIMIT_NOT_RAISED: the run's limit is ${execution.maximumTokens}`), { statusCode: 400 });
   const raised: StoredRunContext = { ...context, modelConfiguration: { ...configuration, workflow: { ...configuration.workflow, modelExecution: { ...execution, maximumTokens } } } };
-  await store.replaceContext(raised);
   return raised;
 }
