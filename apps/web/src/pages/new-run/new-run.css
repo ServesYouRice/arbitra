@@ -61,6 +61,9 @@
 /* WebKit lets a select's chosen option run on past its box into the page's width: on a phone the lineup's name widened
    the page by 17 to 33px. The others already clip it. */
 .new-run select { overflow: hidden; }
+/* That alone did not hold for the lineup's select in WebKit, which still widened a phone's page by 10px: its label clips
+   it, with room inside for the focus ring (a hairline drawn an --s1 away). */
+.lineup-choice .field { overflow: clip; padding: calc(var(--hairline) + var(--s1)); margin: calc(-1 * (var(--hairline) + var(--s1))); }
 .change-disclosure .change-models { padding-block: var(--s2); }
 .change-models { display: grid; gap: var(--s3); min-width: 0; }
 
