@@ -158,7 +158,7 @@ describe("the run page", () => {
       "GET /handoff/runs/run-1": () => looked });
     visit("?run=run-1");
     render(<App />);
-    const plan = await screen.findByRole("region", { name: "The plan is ready · 1 task for 1 issue" });
+    const plan = await screen.findByRole("region", { name: "Draft plan · 1 task for 1 issue" });
     expect((within(plan).getByRole("button", { name: "Save the plan into the project" }) as HTMLButtonElement).disabled).toBe(true);
     answer(new Response(JSON.stringify({ saved: [{ directory: "/work/fixture/.arbitra/plans/2026-10-24-run1", relative: ".arbitra/plans/2026-10-24-run1", savedAt: "2026-10-24T09:00:00.000Z", state: "incomplete", missing: ["README.md", "prompts"], changed: [] }] }), { status: 200, headers: { "content-type": "application/json" } }));
     await waitFor(() => expect((within(plan).getByRole("button", { name: "Save the plan into the project" }) as HTMLButtonElement).disabled).toBe(false));
@@ -172,7 +172,7 @@ describe("the run page", () => {
       "GET /handoff/runs/run-1": { saved: [{ directory: "/work/fixture/.arbitra/plans/2026-10-24-run1", relative: ".arbitra/plans/2026-10-24-run1", savedAt: "2026-10-24T09:00:00.000Z", state: "changed", missing: [], changed: ["README.md"] }] } });
     visit("?run=run-1");
     render(<App />);
-    const plan = await screen.findByRole("region", { name: "The plan is ready · 1 task for 1 issue" });
+    const plan = await screen.findByRole("region", { name: "Draft plan · 1 task for 1 issue" });
     expect(await within(plan).findByText("Changed since it was saved: README.md.")).toBeTruthy();
   });
 
