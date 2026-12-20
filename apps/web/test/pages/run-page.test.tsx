@@ -713,7 +713,7 @@ describe("the run page", () => {
   // said to resume it from the header.
   it("names the arbitra that owns a run it cannot resume, and says when Resume comes back", async () => {
     stubBrowser();
-    const owner = { pid: 4242, host: "studio", since: "2026-12-20T09:00:00.000Z", computer: "this" };
+    const owner = { pid: 4242, host: "studio", since: "2026-12-20T09:00:00.000Z", computer: "this" as const };
     stubControlPlane({ "GET /runs/run-1": resource({ state: "PEER_REVIEW_RUNNING", resumable: false, owner }), "GET /runs/run-1/overview": overview({ state: "PEER_REVIEW_RUNNING", gate: null, live: false }), ...artifactRoutes("run-1") });
     visit("?run=run-1");
     render(<App />);
