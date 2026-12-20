@@ -52,6 +52,8 @@ export interface StoredRunContext {
    * the units they had not answered are gaps made without a call, and they review nothing.
    */
   readonly leftOutFinders?: readonly string[];
+  /** The rules its files were chosen by (`SNAPSHOT_RULES` in repository.ts); absent for a run saved before they had a version. */
+  readonly snapshotRules?: number;
 }
 
 const ONCE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
@@ -474,6 +476,7 @@ function validateContext(value: unknown): asserts value is StoredRunContext {
   if (context["consensusPolicy"] !== "full" && context["consensusPolicy"] !== "risk_weighted" && context["consensusPolicy"] !== "minimal") throw new Error("INVALID_RUN_CONTEXT_POLICY");
   if (!Number.isSafeInteger(context["maximumRounds"]) || (context["maximumRounds"] as number) < 0 || (context["maximumRounds"] as number) > 3) throw new Error("INVALID_RUN_CONTEXT_ROUNDS");
   if (typeof context["criticEnabled"] !== "boolean") throw new Error("INVALID_RUN_CONTEXT_CRITIC");
+  if (context["snapshotRules"] !== undefined && !Number.isSafeInteger(context["snapshotRules"])) throw new Error("INVALID_RUN_CONTEXT_SNAPSHOT_RULES");
   if (context["leftOutFinders"] !== undefined && (!Array.isArray(context["leftOutFinders"]) || !context["leftOutFinders"].every((id) => typeof id === "string"))) throw new Error("INVALID_RUN_CONTEXT_LEFT_OUT");
 }
 

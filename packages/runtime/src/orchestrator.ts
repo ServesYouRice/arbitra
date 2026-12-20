@@ -15,7 +15,7 @@ import { assertNoPreflightErrors, configurationDiagnostics, ENVIRONMENT_VERSIONS
 import { DockerTestSandbox } from "./test-sandbox.js";
 import { canonicalise, converge, critique, discover, plan, preflight, readStage, verify, type AuditContext, type ConvergenceResult, type Plan } from "./pipeline.js";
 import { suggestLeaveOuts } from "./generated-files.js";
-import { agentInstructionPaths, defaultGit, SNAPSHOT_FILE_LIMIT, snapshotRepository, sourceFolderCounts, type RepositorySnapshot } from "./repository.js";
+import { agentInstructionPaths, defaultGit, SNAPSHOT_FILE_LIMIT, SNAPSHOT_RULES, snapshotRepository, sourceFolderCounts, type RepositorySnapshot } from "./repository.js";
 import { isTestPath, modulePartition } from "./discovery-scope.js";
 import { assertDiscoveryResumable } from "./model-discovery.js";
 import { listRunIds, RunStore, runsDirectoryOf, type ArtifactDescriptor, type StoredRunContext } from "./run-store.js";
@@ -371,7 +371,7 @@ export class Orchestrator {
     const checkpointPolicy = checkpointPolicyOf(validated);
     // A saved graph's identity is fixed in the run context, and its loop's explicit
     // maximum caps the consensus rounds the configuration allows.
-    const storedContext: StoredRunContext = Object.freeze({ repository: selectedRepository, repositoryDigest: snapshotDigest(snapshot), scope: validated.scope, consensusPolicy: validated.consensusPolicy,
+    const storedContext: StoredRunContext = Object.freeze({ repository: selectedRepository, repositoryDigest: snapshotDigest(snapshot), snapshotRules: SNAPSHOT_RULES, scope: validated.scope, consensusPolicy: validated.consensusPolicy,
       maximumRounds: authored === undefined ? validated.maxConsensusRounds : boundedRounds(graph, validated.maxConsensusRounds), criticEnabled: graph.nodes.some(({ id }) => id === "critic"),
       ...(modelConfiguration === undefined ? {} : { modelConfiguration }), ...(checkpointPolicy === undefined ? {} : { checkpointPolicy }), ...(authored === undefined ? {} : { workflowGraph: authored }) });
     // Every run records its files' hashes: an Audit's discovery units are decided against them, and a refused resume names the files that changed.
@@ -530,7 +530,7 @@ export class Orchestrator {
     const runId = this.#newRunId();
     if (runId === sourceRunId) throw new Error("REPLAY_MUST_CREATE_NEW_RUN");
     const store = new RunStore(this.#runsDirectory, runId);
-    await store.saveContext({ repository: original.repository, repositoryDigest, scope: config.scope, replaySourceRunId: sourceRunId, consensusPolicy: config.consensusPolicy,
+    await store.saveContext({ repository: original.repository, repositoryDigest, snapshotRules: SNAPSHOT_RULES, scope: config.scope, replaySourceRunId: sourceRunId, consensusPolicy: config.consensusPolicy,
       maximumRounds: config.maxConsensusRounds, criticEnabled: graph.nodes.some(({ id }) => id === "critic"), modelConfiguration: config, ...(checkpointPolicy === undefined ? {} : { checkpointPolicy }) });
     await store.publish(SNAPSHOT_IDENTITY_KIND, await captureSnapshotIdentity(snapshot, repositoryDigest, defaultGit));
     await this.#recordVersions(store, cliVersions);
@@ -553,7 +553,7 @@ export class Orchestrator {
 
   async #startAuditReplay(sourceRunId: string, source: RunStore, sourceContext: StoredRunContext, requested: AuditReplayOverrides, changes: { readonly configuration?: RunConfig; readonly repository?: string } = {}): Promise<ReplayResource> {
     const repository = changes.repository === undefined ? sourceContext.repository : resolve(changes.repository);
-    const snapshot = await snapshotRepository(repository, SNAPSHOT_FILE_LIMIT, { scope: sourceContext.scope });
+    const snapshot = await snapshotRepository(repository, SNAPSHOT_FILE_LIMIT, { scope: sourceContext.scope, rules: sourceContext.snapshotRules ?? 1 });
     if (snapshotDigest(snapshot) !== sourceContext.repositoryDigest) throw await repositoryChanged(source, snapshot, "A replay reads the files its source read: put them back as they were, or pass a checkout that holds them as the repository.");
     const definition = await source.definitions().load(sourceRunId);
     const original: StoredRunContext = { ...sourceContext, repository, ...(changes.configuration === undefined ? {} : { modelConfiguration: await this.#replayConfiguration(sourceContext, definition.graph, changes.configuration) }) };
@@ -657,7 +657,7 @@ export class Orchestrator {
     const reassigned = reassign === undefined ? kept : await reassignedRoles(store, kept, finders, reassign);
     const routed = addFallbacks === undefined ? reassigned : withAddedFallbacks(reassigned, addFallbacks);
     const storedContext = maximumCostUsd === undefined ? routed : raisedCostCaps(routed, maximumCostUsd);
-    const snapshot = await snapshotRepository(storedContext.repository, SNAPSHOT_FILE_LIMIT, { scope: storedContext.scope, ...testingSnapshotOptions(storedContext.modelConfiguration) });
+    const snapshot = await snapshotRepository(storedContext.repository, SNAPSHOT_FILE_LIMIT, { scope: storedContext.scope, rules: storedContext.snapshotRules ?? 1, ...testingSnapshotOptions(storedContext.modelConfiguration) });
     if (snapshotDigest(snapshot) !== storedContext.repositoryDigest) {
       // A model Audit's finished discovery is not lost with it: a new run of the project as it is now reuses it.
       throw await repositoryChanged(store, snapshot, storedContext.modelConfiguration?.mode === "audit" && storedContext.replaySourceRunId === undefined
@@ -729,7 +729,7 @@ export class Orchestrator {
   async repositoryMatches(runId: string): Promise<boolean> {
     await this.#requireRun(runId);
     const context = await new RunStore(this.#runsDirectory, runId).loadContext();
-    try { return snapshotDigest(await snapshotRepository(context.repository, SNAPSHOT_FILE_LIMIT, { scope: context.scope, ...testingSnapshotOptions(context.modelConfiguration) })) === context.repositoryDigest; }
+    try { return snapshotDigest(await snapshotRepository(context.repository, SNAPSHOT_FILE_LIMIT, { scope: context.scope, rules: context.snapshotRules ?? 1, ...testingSnapshotOptions(context.modelConfiguration) })) === context.repositoryDigest; }
     catch { return false; }
   }
 
@@ -743,7 +743,7 @@ export class Orchestrator {
   async modules(runId: string): Promise<readonly { readonly id: string; readonly files: readonly string[] }[]> {
     await this.#requireRun(runId);
     const context = await new RunStore(this.#runsDirectory, runId).loadContext();
-    try { return modulePartition(await snapshotRepository(context.repository, SNAPSHOT_FILE_LIMIT, { scope: context.scope, ...testingSnapshotOptions(context.modelConfiguration) })); }
+    try { return modulePartition(await snapshotRepository(context.repository, SNAPSHOT_FILE_LIMIT, { scope: context.scope, rules: context.snapshotRules ?? 1, ...testingSnapshotOptions(context.modelConfiguration) })); }
     catch { return []; }
   }
 
@@ -1011,7 +1011,7 @@ export class Orchestrator {
     const store = new RunStore(this.#runsDirectory, runId);
     const context = await store.loadContext();
     if (context.modelConfiguration?.mode !== "feature") throw new Error("FEATURE_RUN_REQUIRED");
-    const snapshot = await snapshotRepository(context.repository, SNAPSHOT_FILE_LIMIT, { scope: context.scope });
+    const snapshot = await snapshotRepository(context.repository, SNAPSHOT_FILE_LIMIT, { scope: context.scope, rules: context.snapshotRules ?? 1 });
     if (snapshotDigest(snapshot) !== context.repositoryDigest) throw await repositoryChanged(store, snapshot, "Put them back as they were to go on with its requirements, or start a new feature run of the project as it is now.");
     return new FeaturePipeline(store, context.modelConfiguration, snapshot, this.#providerOptions);
   }

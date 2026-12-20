@@ -339,6 +339,22 @@ describe("runtime repository snapshots", () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  // Second reading, December 20, 2026: a diff run saved by the build before these rules no longer resumed, because its
+  // files were read again by the new ones; it named files as removed that nobody had touched.
+  it("reads a diff by the rules a run was saved with: the first left out only arbitra's own folder", async () => {
+    const root = await mkdtemp(join(tmpdir(), "arbitra-snapshot-diff-rules-"));
+    const git = async (...args: string[]) => (await promisify(execFile)("git", ["-C", root, ...args], { encoding: "utf8", windowsHide: true })).stdout.trim();
+    try {
+      await git("init");
+      await writeFile(join(root, "first.txt"), "x\n"); await git("add", "first.txt");
+      await git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "commit.gpgsign=false", "commit", "-m", "first");
+      for (const path of ["app.ts", ".storybook/preview.ts", "tools/build/pack.ts", ".arbitra/plan.ts"]) { await mkdir(join(root, path, ".."), { recursive: true }); await writeFile(join(root, path), "one\n"); }
+      const read = async (rules?: number) => (await snapshotRepository(root, 20, { scope: { kind: "diff", diffMode: "working_tree" }, ...(rules === undefined ? {} : { rules }) })).files.map(({ path }) => path);
+      expect(await read()).toEqual(["app.ts"]);
+      expect(await read(1)).toEqual([".storybook/preview.ts", "app.ts", "tools/build/pack.ts"]);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it("fails closed rather than silently truncating repository coverage", async () => {
     const root = await mkdtemp(join(tmpdir(), "arbitra-snapshot-limit-"));
     try {

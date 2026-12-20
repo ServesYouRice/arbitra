@@ -30,6 +30,13 @@ export interface RepositorySnapshot {
 }
 export type GitListingUse = "listed" | "none" | "off";
 
+/**
+ * The version of the rules that choose a snapshot's files, recorded with each run so a resume reads its files again by
+ * the rules it was read by. 1 (a run that records none): a diff leaves out only arbitra's own `.arbitra/`. 2: a diff
+ * leaves out every folder the whole-project walk skips (hidden folders, `build`, `dist` and the like).
+ */
+export const SNAPSHOT_RULES = 2;
+
 const SKIPPED_DIRECTORIES = new Set([".git", "node_modules", "dist", "build", "coverage", ".pnpm-store", ".runs", ".vite"]);
 // Source a model can audit, not content or data: Markdown, MDX, JSON and YAML stay out unless the scope's `alsoRead`
 // names configuration or documentation (`fileKind` below). A test run on an Astro blog
@@ -133,7 +140,7 @@ export const defaultGit: RepositoryGit = { async run(root, args) {
  * Audit and Feature modes are read-only (spec §2.1), so this only ever reads. Line start
  * offsets are carried because finding validation checks every cited line against them.
  */
-export async function snapshotRepository(root: string, maximumFiles = SNAPSHOT_FILE_LIMIT, options: { readonly scope?: RunScope; readonly git?: RepositoryGit; readonly includeTestMetadata?: boolean; readonly additionalPaths?: readonly string[] } = {}): Promise<RepositorySnapshot> {
+export async function snapshotRepository(root: string, maximumFiles = SNAPSHOT_FILE_LIMIT, options: { readonly scope?: RunScope; readonly git?: RepositoryGit; readonly includeTestMetadata?: boolean; readonly additionalPaths?: readonly string[]; readonly rules?: number } = {}): Promise<RepositorySnapshot> {
   if (!Number.isSafeInteger(maximumFiles) || maximumFiles < 1) throw new RangeError("INVALID_MAXIMUM_FILES");
   const guard = await RepositoryPathGuard.create(root);
   const scope = options.scope ?? { kind: "repository" };
@@ -149,7 +156,7 @@ export async function snapshotRepository(root: string, maximumFiles = SNAPSHOT_F
   const eligible = (path: string): boolean => !excluded(path) && (reads(path) || options.includeTestMetadata === true && (TEST_METADATA.has(path.split("/").at(-1) ?? "") || additional.has(path)));
   const instructions = scope.agentInstructions === true ? await agentInstructionFiles(guard, scope, options.git ?? defaultGit) : null;
   const withInstructions = (snapshot: RepositorySnapshot): RepositorySnapshot => instructions === null ? snapshot : Object.freeze({ ...snapshot, instructions });
-  if (scope.kind === "diff") return withInstructions(await snapshotDiff(guard, scope, maximumFiles, options.git ?? defaultGit, eligible));
+  if (scope.kind === "diff") return withInstructions(await snapshotDiff(guard, scope, maximumFiles, options.git ?? defaultGit, eligible, options.rules ?? SNAPSHOT_RULES));
   const { paths, listing } = await sourcePaths(root, guard, scope, maximumFiles + 1, options.git ?? defaultGit, eligible, excluded);
   if (paths.length > maximumFiles) throw new Error(`REPOSITORY_FILE_LIMIT_EXCEEDED:${maximumFiles}`);
   if (scope.kind === "module" && paths.length === 0) throw new Error("MODULE_SCOPE_EMPTY");
@@ -324,7 +331,7 @@ export function splitSourceText(text: string): Pick<SourceFile, "lines" | "lineS
   return { lines: Object.freeze(lines), lineStartBytes: Object.freeze(lineStartBytes), ...(crlf ? { lineEnding: "\r\n" as const } : {}) };
 }
 
-async function snapshotDiff(guard: RepositoryPathGuard, scope: RunScope, maximumFiles: number, git: RepositoryGit, eligible: (path: string) => boolean): Promise<RepositorySnapshot> {
+async function snapshotDiff(guard: RepositoryPathGuard, scope: RunScope, maximumFiles: number, git: RepositoryGit, eligible: (path: string) => boolean, rules: number): Promise<RepositorySnapshot> {
   const mode = scope.diffMode ?? "range";
   let target: string[];
   let revision: string | null;
@@ -351,7 +358,8 @@ async function snapshotDiff(guard: RepositoryPathGuard, scope: RunScope, maximum
   const untracked = mode === "working_tree" ? await git.run(guard.root, ["ls-files", "--others", "--exclude-standard", "-z"]) : "";
   // A folder the repository walk skips is skipped here too, whether a person committed it or left it untracked: build
   // output, dependencies and hidden folders, arbitra's own saved plans (`.arbitra/`) among them.
-  const readable = inReadFolders(scope);
+  // A run read by the first rules (`SNAPSHOT_RULES`) is read by them again, so its resume finds the files it read.
+  const readable = rules >= 2 ? inReadFolders(scope) : (path: string) => !path.startsWith(".arbitra/");
   const listed = [...new Set(`${names}\0${untracked}`.split("\0").filter((path) => path !== "" && readable(path) && eligible(path)))].sort();
   // The working tree is read from disk, where a listed path can be a symbolic link or lie inside one: Git for Windows
   // lists the files inside a junction. Such a path is left out, as the repository walk leaves out every link, rather

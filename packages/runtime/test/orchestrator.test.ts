@@ -1,4 +1,5 @@
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -10,6 +11,7 @@ import { Orchestrator } from "../src/orchestrator.js";
 import { DEFAULT_AUDITORS } from "../src/auditors.js";
 import { leftOut } from "../src/leave-outs.js";
 import { RunStore } from "../src/run-store.js";
+import { snapshotRepository } from "../src/repository.js";
 
 /**
  * The composition root's own gate.
@@ -387,6 +389,32 @@ describe("the control-plane port", () => {
       await expect(start({})).rejects.toThrow("REPOSITORY_GIT_LISTING_FAILED");
       expect(await core.runs.list()).toHaveLength(listed);
       expect(await core.runs.preflight({ config: { ...scoped, scope: { ...scoped.scope, plainFolder: true } }, repository: project })).toMatchObject({ ready: true, estimate: { listing: "off" } });
+    } finally { rmSync(project, { recursive: true, force: true }); }
+  });
+
+  it("reads a stopped run's files again by the rules it was saved with, so a diff run of the build before still matches", async () => {
+    const project = mkdtempSync(join(tmpdir(), "arbitra-diff-rules-"));
+    try {
+      const { mkdir, readFile, writeFile } = await import("node:fs/promises");
+      const { execFileSync } = await import("node:child_process");
+      const git = (...args: string[]) => execFileSync("git", ["-C", project, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "commit.gpgsign=false", ...args]);
+      git("init", "-q"); await writeFile(join(project, "first.txt"), "x\n", "utf8"); git("add", "first.txt"); git("commit", "-q", "-m", "first");
+      for (const path of ["main.ts", ".storybook/preview.ts", "tools/build/pack.ts"]) { await mkdir(join(project, path, ".."), { recursive: true }); await writeFile(join(project, path), "export {};\n", "utf8"); }
+      const scope = { kind: "diff", diffMode: "working_tree" } as const;
+      const runner = orchestrator();
+      const core = controlPlaneCore(runner);
+      const saved = await core.configurations.save({ name: "diff", config: { ...config, scope } }) as { id: string };
+      const { runId } = await core.runs.start({ configurationId: saved.id, repository: project }) as { runId: string };
+      await runner.wait(runId);
+      expect(await runner.repositoryMatches(runId)).toBe(true);
+      // As the build before saved it: no rules recorded, and the digest of the files its rules read.
+      const path = join(runner.stateDirectory, "runs", runId, "context.json");
+      const { snapshotRules, ...context } = JSON.parse(await readFile(path, "utf8")) as { snapshotRules?: number; repositoryDigest: string };
+      expect(snapshotRules).toBe(2);
+      const before = await snapshotRepository(project, 100, { scope, rules: 1 });
+      expect(before.files.map(({ path: file }) => file)).toEqual([".storybook/preview.ts", "main.ts", "tools/build/pack.ts"]);
+      await writeFile(path, JSON.stringify({ ...context, repositoryDigest: createHash("sha256").update(JSON.stringify(before.files)).digest("hex") }), "utf8");
+      expect(await runner.repositoryMatches(runId)).toBe(true);
     } finally { rmSync(project, { recursive: true, force: true }); }
   });
 
