@@ -66,13 +66,13 @@ describe("the short problem report", () => {
   it("holds only named fields: no paths, scope, key names, times, endpoint model names or provider messages", async () => {
     const trace = (nodeId: string, code: string, message: string) => ({ activityId: `${nodeId}/1`, nodeId, outcome: "error", durationMs: 1, modelId: "m", error: { code, message }, refusal: null, tokenUsage: null });
     const run = { ...orchestrator([]),
-      overview: async () => ({ mode: "audit", workflowId: "audit-deep", state: "FAILED", reason: "Error: RUN_REPOSITORY_CHANGED: /Users/someone/clinic-app/src/patients.ts changed", live: false, gate: null,
-        createdAt: "2026-12-01T08:00:00.000Z", updatedAt: null, scope: { include: ["clinic-app/private"] }, repository: "/Users/someone/clinic-app",
+      overview: async () => ({ mode: "audit", workflowId: "audit-deep", state: "FAILED", reason: "Error: RUN_REPOSITORY_CHANGED: /Users/me/clinic-app/src/patients.ts changed", live: false, gate: null,
+        createdAt: "2026-12-01T08:00:00.000Z", updatedAt: null, scope: { include: ["clinic-app/private"] }, repository: "/Users/me/clinic-app",
         configuration: { auditDepth: "deep", models: { "auditor-a": { modelId: "claude-opus-5-5", transport: "claude-code-cli" }, "our-clinic-model": { modelId: "clinic-llama", transport: "openai-chat" } } } }),
       modelTraces: async () => [trace("verification", "ProviderInvocationFailure", "Provider openai failed: patient Jane Roe, /srv/clinic"), trace("verification", "ProviderInvocationFailure", "Provider openai failed: another"), trace("clinic-custom-step", "Error", "CLI_MODEL_UNAVAILABLE: x")],
     } as unknown as Orchestrator;
     const environment = { checkedAt: "2026-12-01T08:00:00.000Z", platform: "win32 x64", node: "v22.13.0", apiKeys: { ANTHROPIC_API_KEY: true },
-      clis: [{ transport: "codex-cli", name: "Codex CLI", path: "C:\\Users\\someone\\codex.exe", version: "0.50.0", state: "not_signed_in", note: "not signed in as someone@example.com", fix: null }] } as unknown as DetectedEnvironment;
+      clis: [{ transport: "codex-cli", name: "Codex CLI", path: "C:\\Users\\me\\codex.exe", version: "0.50.0", state: "not_signed_in", note: "not signed in as someone@example.com", fix: null }] } as unknown as DetectedEnvironment;
     expect((await runSummaryReport(run, "run-1", environment, "0.3.1")).split("\n")).toEqual([
       "arbitra problem report", "build 0.3.1", "machine win32 x64 · node v22.13.0", "  Codex CLI: not signed in 0.50.0", "",
       "run: audit · deep depth · FAILED · RUN_REPOSITORY_CHANGED", "  auditor-a: claude-opus-5-5 via claude-code-cli", "  model: a model on another endpoint",
