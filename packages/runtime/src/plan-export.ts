@@ -13,7 +13,7 @@ import { ENVIRONMENT_VERSIONS_KIND } from "./preflight.js";
 import { resultsKit, resultsScript } from "./results-check.js";
 import type { PlanIR, UnresolvedQuestion } from "@arbitra/schemas/plan.js";
 import { answerCheckKind } from "./answer-check.js";
-import { planEvidence } from "./plan-evidence.js";
+import { evidenceLines, evidenceSentence, planEvidence, SCRIPTED_NOTICE, type PlanEvidence } from "./plan-evidence.js";
 import { publishPlanFolder, readPlanFolder, runFolderName, runPlanFolders, sha256, type PlanFolderState } from "./plan-folder.js";
 import { COMMANDS_FILE, commandRule, commandsFile, commandsSection, planCommands, promptCommands, type PlanCommandList } from "./plan-commands.js";
 import { planQuestionsVersion, questionsMarkdown, type AnswerCheck, type AnsweredQuestion } from "./plan-questions.js";
@@ -217,7 +217,7 @@ export async function exportPlan(orchestrator: Orchestrator, runId: string): Pro
   files.set(PREMISE_DATA, `${JSON.stringify(data)}\n`);
   const composition = await read<{ sectionTitles?: unknown }>("planner-composition");
   const sectionTitles = Array.isArray(composition?.sectionTitles) && composition.sectionTitles.length > 0 && composition.sectionTitles.every((title) => typeof title === "string") ? composition.sectionTitles as readonly string[] : undefined;
-  files.set("README.md", readme(plan, ordered, runId, overview.workflowId ?? "unknown", { unsettled, unverified, alsoFound: alsoFound.length, kept, notes, premises: premiseCounts, sectionTitles, results: resultsCheck, commands: commandList }));
+  files.set("README.md", readme(plan, ordered, runId, overview.workflowId ?? "unknown", { unsettled, unverified, alsoFound: alsoFound.length, kept, notes, premises: premiseCounts, sectionTitles, results: resultsCheck, commands: commandList, evidence }));
   // The questions answered while the plan was written, with how; the open ones with their suggested answers, and what
   // another model answered to the blocking ones.
   type Rounds = { readonly rounds?: readonly { readonly answers?: readonly AnsweredQuestion[] }[] };
@@ -230,7 +230,7 @@ export async function exportPlan(orchestrator: Orchestrator, runId: string): Pro
     ...alsoFound.map((issue) => `## ${issue.claim.title}\n\n${issue.severity} · ${issue.candidateId}\n\n${issue.claim.description}\n`)].join("\n"));
   // A coding agent opened on the project, or on this folder alone, finds its instructions here; CLAUDE.md points
   // Claude Code at the same file.
-  files.set("AGENTS.md", agents(ordered, unsettled.length, projectCommands, canonical !== null, premiseCounts.script, resultsCheck, commandList));
+  files.set("AGENTS.md", agents(ordered, unsettled.length, projectCommands, canonical !== null, premiseCounts.script, resultsCheck, commandList, evidence));
   if (commandList !== null) files.set(COMMANDS_FILE, commandsFile(runId, commandList));
   files.set("CLAUDE.md", "Read AGENTS.md in this folder and follow it.\n");
   files.set("PROGRESS.md", ["# Progress", "", `Tick a task when it is done and verified and its issues' results are in ${RESULTS_FILE} (\`${resultsCheck} --task <task id>\` checks both); note anything left open under it.`, "",
@@ -245,6 +245,8 @@ export async function exportPlan(orchestrator: Orchestrator, runId: string): Pro
   const template = resultsTemplate(runId, unsettled, ordered, issues, resultsCheck);
   files.set(RESULTS_FILE, `${JSON.stringify(template, null, 2)}\n`);
   files.set(RESULTS_SCRIPT, resultsScript({ run: runId, tasks: [...ordered.map(({ id }) => id), ...unsettled.map((_, index) => checkName(index))], entries: template.issues.map(({ issue, task }) => ({ issue, task })) }));
+  // A scripted run's plan says so on every file an agent may be handed alone.
+  if (evidence.auditor === "scripted") for (const [path, text] of files) if (path.startsWith("prompts")) files.set(path, text.replace(/\n/u, `\n\n${SCRIPTED_NOTICE}.\n`));
   // Written whole into a folder beside this one and renamed into place, with a manifest of what was saved
   // (`plan-folder.ts`), so an interrupted save leaves no folder that reads as a saved plan. The folder's name is in its
   // files, so a save that finds it taken meanwhile writes nothing and says so.
@@ -364,9 +366,9 @@ export async function savedPlans(orchestrator: Pick<Orchestrator, "overview">, r
 }
 
 /** Instructions for a coding agent working through the folder, after Anthropic's guidance for agentic work: one task at a time, verify before moving on, keep state in a file. */
-function agents(ordered: readonly ExportTask[], checks: number, commands: readonly ProjectCommand[], scoped: boolean, script: string, results: string, list: PlanCommandList | null): string {
-  return ["# Working through this plan", "",
-    "This folder is a plan to fix defects found in the project it sits in. It was written by arbitra, which audited the project with several models and checked each finding against the code.", "",
+function agents(ordered: readonly ExportTask[], checks: number, commands: readonly ProjectCommand[], scoped: boolean, script: string, results: string, list: PlanCommandList | null, evidence: PlanEvidence): string {
+  return ["# Working through this plan", "", ...(evidence.auditor === "scripted" ? [`${SCRIPTED_NOTICE}.`, ""] : []),
+    `This folder is a plan to fix defects found in the project it sits in. ${evidenceSentence(evidence)}`, "",
     "How to work:", "",
     "1. Read README.md for the order of work and any questions to answer first. If a question is marked as blocking, ask the person you are working with before starting the tasks it affects.",
     "2. Take the first unticked task in PROGRESS.md and open its prompt under `prompts/`. Follow that prompt; it says what to read, what not to change, and how to check the result.",
@@ -391,7 +393,7 @@ function agents(ordered: readonly ExportTask[], checks: number, commands: readon
 interface SeverityKept { readonly candidateId: string; readonly foundAs: string; readonly loweredTo: string; readonly by: string; readonly reason: string }
 
 interface PremiseCounts { readonly script: string; readonly found: number; readonly notFound: number; readonly elsewhere: number; readonly byPrompt: ReadonlyMap<string, number> }
-function readme(plan: ExportPlan, ordered: readonly ExportTask[], runId: string, workflow: string, { unsettled, unverified, alsoFound, kept, notes, premises, sectionTitles, results, commands }: { readonly unsettled: readonly ExportIssue[]; readonly unverified: number; readonly alsoFound: number; readonly kept: readonly (SeverityKept & { readonly title: string })[]; readonly notes: readonly string[]; readonly premises: PremiseCounts; readonly sectionTitles: readonly string[] | undefined; readonly results: string; readonly commands: PlanCommandList | null }): string {
+function readme(plan: ExportPlan, ordered: readonly ExportTask[], runId: string, workflow: string, { unsettled, unverified, alsoFound, kept, notes, premises, sectionTitles, results, commands, evidence }: { readonly unsettled: readonly ExportIssue[]; readonly unverified: number; readonly alsoFound: number; readonly kept: readonly (SeverityKept & { readonly title: string })[]; readonly notes: readonly string[]; readonly premises: PremiseCounts; readonly sectionTitles: readonly string[] | undefined; readonly results: string; readonly commands: PlanCommandList | null; readonly evidence: PlanEvidence }): string {
   const marked = [...premises.byPrompt.values()].filter((count) => count > 0).length;
   const notFound = (id: string) => { const count = premises.byPrompt.get(id) ?? 0; return count === 0 ? "" : ` · ${count} not found`; };
   const blocking = plan.unresolvedQuestions.filter(({ blocking: isBlocking }) => isBlocking);
@@ -400,6 +402,8 @@ function readme(plan: ExportPlan, ordered: readonly ExportTask[], runId: string,
   const fixes = new Set(ordered.flatMap((task) => task.addresses.issues)).size;
   const summary = sectionTitles ?? plan.title.split(/;\s+/u);
   return [`# Plan · ${ordered.length} ${ordered.length === 1 ? "task" : "tasks"} for ${fixes} ${fixes === 1 ? "issue" : "issues"}`, "", summary.map((part) => `- ${part}`).join("\n"), "", `From arbitra run \`${runId}\` (${workflow}).`, "",
+    ...(evidence.auditor === "scripted" ? [`**${SCRIPTED_NOTICE}.**`, ""] : []),
+    "## What this plan rests on", "", ...evidenceLines(evidence).map((line) => `- ${line}`), "",
     "Work through the prompts in the order below. Each one is self-contained: paste it into your coding agent (Claude Code, Codex or another), or follow it yourself. The folder says which kind of model each task suits.", "",
     "This folder lists every open issue the audit found. A public repository that commits it publishes them all, so keep it out of one until they are fixed.", "",
     `Each defect is proven before it is fixed: a test that fails on the current code, then passes with the fix. Record each issue's result in \`${RESULTS_FILE}\`; arbitra reads it back and reports how many defects a failing test proved and how many were fixed.`, "",

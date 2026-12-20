@@ -77,7 +77,7 @@ function IssueRecord({ runId, view, reasoned, overview, artifacts, refreshKey }:
     <dl className="facts">
       <div><dt>found by</dt><dd>{listWords(foundBy) || "not recorded"}</dd></div>
       <div><dt>places</dt><dd>{places.length === 0 ? "none recorded" : <ul className="plain-list">{places.map((place) => <li key={`${place.id}:${place.path}`}><code>{placeRange(place)}</code></li>)}</ul>}</dd></div>
-      <div><dt>fixed by</dt><dd>{tasks.length > 0 ? <ul className="plain-list">{tasks.map(({ id, title }) => <li key={id}><Link to={{ page: "run", runId, tab: "plan", item: `trace:task:${id}` }}>{id} {title}</Link></li>)}</ul>
+      <div><dt>included in task</dt><dd>{tasks.length > 0 ? <ul className="plain-list">{tasks.map(({ id, title }) => <li key={id}><Link to={{ page: "run", runId, tab: "plan", item: `trace:task:${id}` }}>{id} {title}</Link></li>)}</ul>
         : verdict === "unsettled" ? "a check after the plan's tasks, when it is in the plan's scope" : "no task in the plan"}</dd></div>
       {issue.variantOf === undefined ? null : <div><dt>variant of</dt><dd><Link to={{ page: "run", runId, tab: "issues", item: `issue:${issue.variantOf}` }}>{issue.variantOf}</Link></dd></div>}
     </dl>

@@ -266,8 +266,9 @@ it("writes the plan into the repository as prompts by model tier, in dependency 
       { issue: "C-1", result: "fixed", failedBefore: true, test: "test/a.test.ts", proof: "expected 1, got 2", checkedEndToEnd: true },
       { issue: "C-9", result: "solved", failedBefore: "yes", checkedEndToEnd: "yes" }, "not an entry"],
     foundWhileFixing: [{ title: "The port search runs past 65535", failedBefore: true }, { title: "", failedBefore: true }, { title: "Untested", failedBefore: false }, 7] }));
+    // The port search's entry names no test and no place, so it breaks the rules: listed, and not counted as proven.
     expect(await planResults(repository, "run-12345678-abcd")).toEqual({ directory: first.directory, issues: 3, reported: 2,
-      results: { fixed: 1, not_reproducible: 0, no_change_needed: 1, blocked: 0 }, provenByFailingTest: 1, notProvenByTest: 1, checkedEndToEnd: 1, foundWhileFixing: { reported: 2, provenByFailingTest: 1 }, invalid: 6 });
+      results: { fixed: 1, not_reproducible: 0, no_change_needed: 1, blocked: 0 }, provenByFailingTest: 1, notProvenByTest: 1, checkedEndToEnd: 1, foundWhileFixing: { reported: 2, provenByFailingTest: 0 }, invalid: 6 });
     // Each entry as the executor wrote it, for the run page: a result arbitra does not know is kept as written, and a
     // field of the wrong type reads as not recorded.
     const record = await planResultRecord(repository, "run-12345678-abcd");
@@ -710,3 +711,53 @@ it("leaves no folder behind when a save fails part way", async () => {
   } finally { await rm(repository, { recursive: true, force: true }); }
 });
 
+it("says what a saved plan rests on from the run's records, and never that models checked a scripted run", async () => {
+  // Review of December 12, 2026 (finding 9): a scripted run's saved instructions said several models had audited the
+  // project and checked every finding.
+  const repository = await mkdtemp(join(tmpdir(), "arbitra-plan-evidence-"));
+  try {
+    const content = {
+      "plan-ir": { title: "Plan", tasks: [task("TASK-1", "frontier")], unresolvedQuestions: [{ id: "Q-1", question: "Which way?", blocking: true }] },
+      "canonical-issues": { issues: [{ candidateId: "C-1", severity: "high", disposition: "accepted", verificationOutcome: null, claim: { title: "A defect", description: "It breaks." } },
+        { candidateId: "C-2", severity: "low", disposition: "accepted", verificationOutcome: null, claim: { title: "Another", description: "It leaks." } }], coverage: { complete: false, unexaminedSurfaces: [{ path: "src/b.ts" }] } },
+    };
+    const scripted = await exportPlan(fixtureRun(repository, content, { executor: "scripted", configuration: null }), "run-12345678-abcd");
+    const agents = await readFile(join(scripted.directory, "AGENTS.md"), "utf8");
+    const readme = await readFile(join(scripted.directory, "README.md"), "utf8");
+    const prompt = await readFile(join(scripted.directory, "prompts", "1-strong-model", "01-TASK-1.md"), "utf8");
+    expect(agents).not.toMatch(/several models|checked each finding/u);
+    expect(agents).toContain("Scripted example · no model verification.");
+    expect(agents).toContain("It was written by arbitra from a scripted example: rule-based detectors, not models, scanned the project, and no model checked any of the 2 issues. Treat every issue as unproven.");
+    expect(readme).toContain("**Scripted example · no model verification.**");
+    expect(readme).toContain("## What this plan rests on\n\n- Found by: rule-based detectors. No model read the project.\n- Checked: no model checked any of the 2 issues.");
+    expect(readme).toContain("- Coverage: not complete, 1 part not read in full.\n- Still open: 1 blocking question only a person can answer.");
+    expect(prompt).toMatch(/^# TASK-1 · Fix TASK-1\n\nScripted example · no model verification\.\n/u);
+    // A model-backed run names its finders and what was confirmed.
+    const confirmed = { ...content, "canonical-issues": { issues: [{ ...content["canonical-issues"].issues[0], verificationOutcome: "CONFIRMED" }, { ...content["canonical-issues"].issues[1], disposition: "rejected", verificationOutcome: "REJECTED" }], coverage: { complete: true, unexaminedSurfaces: [] } } };
+    const models = await exportPlan(fixtureRun(repository, confirmed, { executor: "models", configuration: { models: { "auditor-a": { modelId: "claude-opus-5-5" }, "auditor-b": { modelId: "gpt-6.2-sol" }, planner: { modelId: "claude-opus-5-5" } } } }), "run-12345678-abcd");
+    const modelAgents = await readFile(join(models.directory, "AGENTS.md"), "utf8");
+    expect(modelAgents).toContain("It was written by arbitra. Two models audited the project, and a model confirmed 1 of the 2 reported issues by reading the code;");
+    expect(await readFile(join(models.directory, "README.md"), "utf8")).toContain("- Found by: claude-opus-5-5, gpt-6.2-sol.\n- Checked: of 2 issues reported, a model confirmed 1 by reading the code, rejected 1 and could not settle 0.");
+    expect(modelAgents).not.toContain("Scripted example");
+  } finally { await rm(repository, { recursive: true, force: true }); }
+});
+
+it("leaves an invalid, unplanned or repeated result out of the counts and lists it with what is wrong", async () => {
+  // Review of December 12, 2026 (finding 9): a result marked fixed, with failedBefore true and no test or proof, gave
+  // 1 invalid, 1 fixed and 1 proven at once.
+  const repository = await mkdtemp(join(tmpdir(), "arbitra-plan-results-"));
+  try {
+    const content = {
+      "plan-ir": { title: "Plan", tasks: [task("TASK-1", "frontier")], unresolvedQuestions: [] },
+      "canonical-issues": { issues: [{ candidateId: "C-1", severity: "high", disposition: "accepted", verificationOutcome: "CONFIRMED", claim: { title: "A defect", description: "It breaks." } }] },
+    };
+    const { directory } = await exportPlan(fixtureRun(repository, content), "run-12345678-abcd");
+    await writeFile(join(directory, "results.json"), JSON.stringify({ issues: [{ issue: "C-1", result: "fixed", failedBefore: true }] }));
+    expect(await planResults(repository, "run-12345678-abcd")).toMatchObject({ issues: 1, reported: 0, results: { fixed: 0 }, provenByFailingTest: 0, invalid: 1 });
+    const proven = { issue: "C-1", result: "fixed", failedBefore: true, test: "test/a.test.ts > refuses it", proof: "expected 400, got 200", checkedEndToEnd: false };
+    await writeFile(join(directory, "results.json"), JSON.stringify({ issues: [proven, { ...proven, result: "blocked" }, { ...proven, issue: "C-9" }] }));
+    const record = await planResultRecord(repository, "run-12345678-abcd");
+    expect(record?.summary).toMatchObject({ issues: 1, reported: 1, results: { fixed: 1, blocked: 0 }, provenByFailingTest: 1, invalid: 2 });
+    expect(record?.invalid).toEqual([{ entry: "issues[1] C-1", problems: ["repeats C-1: only its first entry is counted."] }, { entry: "issues[2] C-9", problems: ["names \"C-9\", which is not an issue of this plan."] }]);
+  } finally { await rm(repository, { recursive: true, force: true }); }
+});

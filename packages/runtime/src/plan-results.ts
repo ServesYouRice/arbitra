@@ -1,7 +1,8 @@
-import { readdir, readFile, stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { redactSecrets } from "@arbitra/security/redaction";
 import { RESULT_VALUES, RESULTS_FILE } from "./plan-export.js";
+import { readPlanFolder, runPlanFolders } from "./plan-folder.js";
 import { resultsKit, type ResultsList } from "./results-check.js";
 
 // The rules check-results.mjs holds the file to, so arbitra reads it as the executing agent's check did.
@@ -13,7 +14,10 @@ export interface PlanResults {
   readonly issues: number;
   readonly reported: number;
   readonly results: Readonly<Record<(typeof RESULT_VALUES)[number], number>>;
-  /** Issues whose test failed on the unchanged code for the issue's reason: proven by execution. */
+  /**
+   * Issues whose test, the agent reports, failed on the unchanged code for the issue's reason. arbitra does not run the
+   * test again, so this is the agent's report, not a failure arbitra saw.
+   */
   readonly provenByFailingTest: number;
   /** Issues no test could be made to fail for. */
   readonly notProvenByTest: number;
@@ -21,7 +25,10 @@ export interface PlanResults {
   readonly checkedEndToEnd: number;
   /** Defects no issue named that the executor found while fixing, and how many of them a failing test proved. */
   readonly foundWhileFixing: { readonly reported: number; readonly provenByFailingTest: number };
-  /** Entries, of either list, that break the rules `check-results.mjs` applies (`InvalidResultEntry`). */
+  /**
+   * Entries, of either list, that break the rules `check-results.mjs` applies, name an issue the plan does not hold, or
+   * repeat one (`InvalidResultEntry`). None of them is in the counts above, but for `foundWhileFixing.reported`.
+   */
   readonly invalid: number;
 }
 
@@ -59,7 +66,13 @@ export interface PlanResultRecord {
 }
 
 type Entry = Record<string, unknown>;
-interface ReadResults { readonly directory: string; readonly modified: number; readonly entries: readonly Entry[]; readonly found: readonly Entry[]; readonly invalid: readonly InvalidResultEntry[] }
+interface ReadResults {
+  readonly directory: string; readonly modified: number; readonly entries: readonly Entry[]; readonly found: readonly Entry[]; readonly invalid: readonly InvalidResultEntry[];
+  /** The entries of either list that are counted: within the rules, of an issue the plan holds, and the first for it. */
+  readonly counted: ReadonlySet<Entry>;
+  /** How many issues the plan asked a result for, by its manifest; null for a folder saved before plans had one. */
+  readonly planned: number | null;
+}
 
 /** Each entry of a list that breaks the script's rules, with its errors; its warnings (a field nothing reads) are left out. */
 function invalidEntries(list: unknown, name: ResultsList): InvalidResultEntry[] {
@@ -76,13 +89,10 @@ function invalidEntries(list: unknown, name: ResultsList): InvalidResultEntry[] 
  * listed with what is wrong.
  */
 async function readResults(repository: string, runId: string): Promise<ReadResults | null> {
-  const plans = join(repository, ".arbitra", "plans");
-  const id = runId.replace(/^run-/u, "").slice(0, 8);
-  const folders = await readdir(plans).catch(() => [] as string[]);
-  const candidates = await Promise.all(folders.filter((name) => new RegExp(`^\\d{4}-\\d{2}-\\d{2}-${id}(?:-\\d+)?$`, "u").test(name)).map(async (name) => {
-    const path = join(plans, name, RESULTS_FILE);
+  const candidates = await Promise.all((await runPlanFolders(repository, runId)).map(async (directory) => {
+    const path = join(directory, RESULTS_FILE);
     const modified = await stat(path).then(({ mtimeMs }) => mtimeMs, () => null);
-    return { directory: join(plans, name), path, modified };
+    return { directory, path, modified };
   }));
   for (const candidate of candidates.filter(({ modified }) => modified !== null).sort((a, b) => (b.modified ?? 0) - (a.modified ?? 0))) {
     const read = await readFile(candidate.path, "utf8").then((text) => rules.parse(text), () => null);
@@ -92,19 +102,35 @@ async function readResults(repository: string, runId: string): Promise<ReadResul
     const listed = (parsed as { foundWhileFixing?: unknown }).foundWhileFixing;
     const objects = (list: unknown) => Array.isArray(list) ? list.filter((entry): entry is Entry => typeof entry === "object" && entry !== null) : [];
     const found = objects(listed).filter((entry) => typeof entry["title"] === "string" && entry["title"].trim() !== "");
-    return { directory: candidate.directory, modified: candidate.modified ?? 0, entries: objects(entries), found,
-      invalid: [...invalidEntries(entries, "issues"), ...invalidEntries(listed, "foundWhileFixing")] };
+    const invalid = [...invalidEntries(entries, "issues"), ...invalidEntries(listed, "foundWhileFixing")];
+    // The issues the plan asked a result for, by its manifest: an entry for another issue, or a second entry for one,
+    // is listed with what is wrong and not counted.
+    const manifest = (await readPlanFolder(candidate.directory)).manifest;
+    const planned = manifest === null || manifest.results.entries.length === 0 ? null : new Set(manifest.results.entries.map(({ issue }) => issue));
+    const broken = (name: ResultsList, list: unknown) => new Set((Array.isArray(list) ? list as readonly unknown[] : []).flatMap((entry, index) => rules.entryFindings(entry, name, index).some(({ level }) => level === "error") ? [entry] : []));
+    const counted = new Set<Entry>(); const seen = new Set<string>(); const brokenIssues = broken("issues", entries);
+    entries.forEach((entry, index) => {
+      if (typeof entry !== "object" || entry === null || brokenIssues.has(entry)) return;
+      const issue = (entry as Entry)["issue"];
+      const problem = planned !== null && (typeof issue !== "string" || !planned.has(issue)) ? `names ${JSON.stringify(issue)}, which is not an issue of this plan.` : typeof issue === "string" && seen.has(issue) ? `repeats ${issue}: only its first entry is counted.` : null;
+      if (typeof issue === "string") seen.add(issue);
+      if (problem === null) counted.add(entry as Entry); else invalid.push({ entry: rules.label("issues", index, entry), problems: [problem] });
+    });
+    const brokenFound = broken("foundWhileFixing", listed);
+    for (const entry of found) if (!brokenFound.has(entry)) counted.add(entry);
+    return { directory: candidate.directory, modified: candidate.modified ?? 0, entries: objects(entries), found, invalid, counted, planned: planned?.size ?? null };
   }
   return null;
 }
 
-function summarise(directory: string, valid: readonly Entry[], found: readonly Entry[], invalid: readonly InvalidResultEntry[]): PlanResults {
+function summarise({ directory, entries, found, invalid, counted, planned }: ReadResults): PlanResults {
+  const valid = entries.filter((entry) => counted.has(entry));
   const result = (entry: Entry) => RESULT_VALUES.find((value) => value === entry["result"]);
   const results = Object.fromEntries(RESULT_VALUES.map((value) => [value, valid.filter((entry) => result(entry) === value).length])) as PlanResults["results"];
-  return Object.freeze({ directory, issues: valid.length, reported: valid.filter((entry) => result(entry) !== undefined).length, results: Object.freeze(results),
+  return Object.freeze({ directory, issues: planned ?? entries.length, reported: valid.filter((entry) => result(entry) !== undefined).length, results: Object.freeze(results),
     provenByFailingTest: valid.filter((entry) => entry["failedBefore"] === true).length, notProvenByTest: valid.filter((entry) => entry["failedBefore"] === false).length,
     checkedEndToEnd: valid.filter((entry) => entry["checkedEndToEnd"] === true).length,
-    foundWhileFixing: Object.freeze({ reported: found.length, provenByFailingTest: found.filter((entry) => entry["failedBefore"] === true).length }),
+    foundWhileFixing: Object.freeze({ reported: found.length, provenByFailingTest: found.filter((entry) => counted.has(entry) && entry["failedBefore"] === true).length }),
     invalid: invalid.length });
 }
 
@@ -114,7 +140,7 @@ function summarise(directory: string, valid: readonly Entry[], found: readonly E
  */
 export async function planResults(repository: string, runId: string): Promise<PlanResults | null> {
   const read = await readResults(repository, runId);
-  return read === null ? null : summarise(read.directory, read.entries, read.found, read.invalid);
+  return read === null ? null : summarise(read);
 }
 
 /**
@@ -129,7 +155,7 @@ export async function planResultRecord(repository: string, runId: string): Promi
   const flag = (value: unknown): boolean | null => typeof value === "boolean" ? value : null;
   return Object.freeze({
     directory: read.directory, relative: relative(repository, read.directory).replaceAll("\\", "/"), modifiedAt: new Date(read.modified).toISOString(),
-    summary: summarise(read.directory, read.entries, read.found, read.invalid),
+    summary: summarise(read),
     issues: Object.freeze(read.entries.filter((entry) => typeof entry["issue"] === "string").map((entry): PlanResultEntry => Object.freeze({
       issue: String(entry["issue"]), title: text(entry["title"]), severity: text(entry["severity"]), task: text(entry["task"]), result: text(entry["result"]),
       failedBefore: flag(entry["failedBefore"]), test: text(entry["test"]), proof: text(entry["proof"]), checkedEndToEnd: flag(entry["checkedEndToEnd"]) }))),

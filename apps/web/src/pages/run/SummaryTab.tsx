@@ -310,7 +310,7 @@ function AuditDone(props: SummaryProps): ReactElement {
   return <>
     <ShortSummary runId={runId} overview={overview} artifacts={artifacts} events={props.events} refreshKey={refreshKey} onSelectIssue={props.onSelectIssue} onChanged={props.onChanged} />
     {plan.value === null ? <p className="state" data-state="unexamined">{plan.state === "loading" ? "reading the plan" : plan.state === "error" ? `The plan could not be read (${plan.error ?? "error"}).` : "This run wrote no plan: it found no issue that needs one."}</p>
-      : <PlanCard runId={runId} plan={plan.value} questions={questions} />}
+      : <PlanCard runId={runId} plan={plan.value} questions={questions} scripted={overview?.executor === "scripted"} />}
     <NeedsYou runId={runId} questions={questions} confirmed={confirmed} reasons={overview?.gate?.reasons ?? []} />
     <IssueCounts runId={runId} />
     <RanFacts runId={runId} mode="audit" overview={overview} progress={progress.value} confirmed={confirmed} critique={data?.critique ?? null} criticResult={data?.criticResult ?? null} workflow={props.run?.workflow ?? null} />

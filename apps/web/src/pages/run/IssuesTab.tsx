@@ -21,7 +21,7 @@ const GROUP_NOTES: Readonly<Record<Verdict, string>> = Object.freeze({
   confirmed: "Checked against the code and upheld.",
   unsettled: "The check could not settle these from the code alone. The plan checks each one after its tasks and records what it found: on the plans carried out so far, between a third and two thirds of such issues held.",
   rejected: "The check found these are not problems, each with its reason.",
-  "not checked": "Below the plan's bar, or left open: kept here, and not planned.",
+  "not checked": "No model checked these: below the plan's bar, or left open. One in a task is checked as that task is carried out.",
 });
 
 /**
@@ -100,7 +100,7 @@ function IssueGroup({ runId, verdict, views, listed, filter, onFilter, finders, 
   const planned = views.filter(({ tasks }) => tasks.length > 0).length;
   // A run before the check gave reasons has none at all: said once here, not on every row.
   const reasoned = views.some(({ issue }) => issue.verificationReason !== undefined);
-  const plan = verdict !== "confirmed" || planned === 0 ? null : planned === views.length ? "all in the plan" : `${planned.toLocaleString("en")} in the plan`;
+  const plan = planned === 0 ? null : planned === views.length ? "all in the plan" : `${planned.toLocaleString("en")} in the plan`;
   const toggle = (severity: string): void => onFilter({ ...filter, severities: filter.severities.includes(severity) ? filter.severities.filter((chosen) => chosen !== severity) : [...filter.severities, severity] });
   const finder = filter.finder === null ? "" : filter.finder === "alone" ? "alone" : `model:${filter.finder.model}`;
   const chooseFinder = (value: string): void => onFilter({ ...filter, finder: value === "" ? null : value === "alone" ? "alone" : { model: value.slice("model:".length) } });

@@ -13,7 +13,7 @@ import type { PersistedPlan } from "../../views/plan/traceability.js";
  * once saved (also after a reload, read from the project), the folder, the next step, what the premise check did not
  * find in the code, and the request to copy. Saved, the save button is gone, so a second click cannot write a second folder.
  */
-export function PlanCard({ runId, plan, questions, onPlanTab = false }: { readonly runId: string; readonly plan: PersistedPlan; readonly questions: number; readonly onPlanTab?: boolean }): ReactElement {
+export function PlanCard({ runId, plan, questions, onPlanTab = false, scripted = false }: { readonly runId: string; readonly plan: PersistedPlan; readonly questions: number; readonly onPlanTab?: boolean; readonly scripted?: boolean }): ReactElement {
   const { runs } = useApis();
   const [version, setVersion] = useState(0);
   const saved = useLoaded(`saved-plans:${runId}`, () => runs.savedPlans(runId), version);
@@ -36,6 +36,8 @@ export function PlanCard({ runId, plan, questions, onPlanTab = false }: { readon
   const read = onPlanTab ? null : <Link className="more-link" to={{ page: "run", runId, tab: "plan", item: null }}>{latest === null ? "Read it first" : "Read the plan"}</Link>;
   return <section aria-labelledby="plan-card-title" className="plan-card" data-saved={latest !== null}>
     <h2 className="plan-card__title" id="plan-card-title">The plan is ready · {counted(plan.tasks.length, "task")} for {counted(plan.acceptedIssueIds.length, "issue")}</h2>
+    {/* Its tasks rest on detectors' matches: the saved files say the same. */}
+    {scripted ? <p className="state" data-state="degraded">Scripted example · no model verification</p> : null}
     {latest === null ? <>
       <p className="prose">Save it into the project: a folder with one prompt per task, sorted by the model each needs, and a README your coding agent follows.</p>
       <div className="actions">

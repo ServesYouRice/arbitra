@@ -49,9 +49,9 @@ export async function runReport(orchestrator: Orchestrator, runId: string, envir
   // A plan saved and not yet carried out has a results.json with no result in it (observed October 27, 2026: "0 of 111
   // issues reported · fixed 0 · ..." read like results).
   if (carried !== null && carried.reported === 0 && carried.foundWhileFixing.reported === 0) add("", "plan carried out (results.json)", `  not yet: none of the plan's ${carried.issues} issues has a result`);
-  else if (carried !== null) add("", "plan carried out (results.json)", `  ${carried.reported} of ${carried.issues} issues reported · ${carried.provenByFailingTest} proven by a failing test · ${carried.notProvenByTest} no test could show · ${carried.checkedEndToEnd} checked end to end`,
+  else if (carried !== null) add("", "plan carried out (results.json)", `  ${carried.reported} of ${carried.issues} issues reported · ${carried.provenByFailingTest} failed first, as the agent reports · ${carried.notProvenByTest} no test could show · ${carried.checkedEndToEnd} checked end to end`,
     `  ${Object.entries(carried.results).map(([result, count]) => `${result.replaceAll("_", " ")} ${count}`).join(" · ")}`,
-    ...(carried.foundWhileFixing.reported === 0 ? [] : [`  found while fixing, no issue named them: ${carried.foundWhileFixing.reported} · ${carried.foundWhileFixing.provenByFailingTest} proven by a failing test`]),
+    ...(carried.foundWhileFixing.reported === 0 ? [] : [`  found while fixing, no issue named them: ${carried.foundWhileFixing.reported} · ${carried.foundWhileFixing.provenByFailingTest} failed first, as the agent reports`]),
     // Entries the plan's check-results.mjs would reject: a field of the wrong type was counted as not recorded.
     ...(carried.invalid > 0 ? [`  ${carried.invalid} ${carried.invalid === 1 ? "entry breaks" : "entries break"} the rules of the plan's check-results.mjs; a field of the wrong type counts as not recorded`] : []));
   const stages = new Map<string, { calls: number; failed: number; ms: number; tokens: number }>();
