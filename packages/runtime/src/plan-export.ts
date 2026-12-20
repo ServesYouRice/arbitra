@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync, type Dirent } from "node:fs";
-import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import { basename, join, relative } from "node:path";
 import { deriveEnvelope, intersectScope, isTestFile, type Envelope } from "@arbitra/security/envelope";
 import { isPlannable } from "@arbitra/workflow/nodes/canonical-issues.js";
@@ -13,6 +13,8 @@ import { ENVIRONMENT_VERSIONS_KIND } from "./preflight.js";
 import { resultsKit, resultsScript } from "./results-check.js";
 import type { PlanIR, UnresolvedQuestion } from "@arbitra/schemas/plan.js";
 import { answerCheckKind } from "./answer-check.js";
+import { planEvidence } from "./plan-evidence.js";
+import { publishPlanFolder, readPlanFolder, runFolderName, runPlanFolders, sha256, type PlanFolderState } from "./plan-folder.js";
 import { COMMANDS_FILE, commandRule, commandsFile, commandsSection, planCommands, promptCommands, type PlanCommandList } from "./plan-commands.js";
 import { planQuestionsVersion, questionsMarkdown, type AnswerCheck, type AnsweredQuestion } from "./plan-questions.js";
 
@@ -130,7 +132,7 @@ export async function exportPlan(orchestrator: Orchestrator, runId: string): Pro
   const read = reader(orchestrator, runId, artifacts);
   const plan = exportable(await read<ExportPlan>("plan-ir"));
   if (plan === null) throw Object.assign(new Error("RUN_HAS_NO_PLAN"), { statusCode: 409 });
-  const canonical = await read<{ issues: readonly ExportIssue[]; coverage?: { suppressionCandidates?: readonly { path: string; lines?: readonly { startLine: number; endLine: number }[]; scannerHits?: readonly string[] }[] } }>("canonical-issues");
+  const canonical = await read<{ issues: readonly ExportIssue[]; coverage?: { complete?: boolean; unexaminedSurfaces?: readonly unknown[]; suppressionCandidates?: readonly { path: string; lines?: readonly { startLine: number; endLine: number }[]; scannerHits?: readonly string[] }[] } }>("canonical-issues");
   const issues = new Map((canonical?.issues ?? []).map((issue) => [issue.candidateId, issue]));
   // What changed since the audit read the project, and text in it that reads like instructions to a model: the
   // executing agent reads the same files.
@@ -149,10 +151,12 @@ export async function exportPlan(orchestrator: Orchestrator, runId: string): Pro
   // Every command the plan names waits for a person's approval, given once for the whole list (`plan-commands.ts`).
   const projectCommands = (await read<{ readonly commands: readonly ProjectCommand[] }>(PROJECT_COMMANDS_KIND))?.commands ?? [];
   const commandList = planCommands(projectCommands, ordered);
+  // What the plan rests on, from the run's own records: the folder travels without the run page.
+  const evidence = planEvidence(overview, canonical, plan.unresolvedQuestions.filter(({ blocking }) => blocking).length);
   const kept = ((await read<{ issues: readonly SeverityKept[] }>("severity-restored"))?.issues ?? []).map((entry) => ({ ...entry, title: issues.get(entry.candidateId)?.claim.title ?? entry.candidateId }));
   const stamp = new Date().toISOString().slice(0, 10);
   // Saving again keeps the earlier copy (and any progress ticked in it) and writes a new folder beside it.
-  const base = join(overview.repository, ".arbitra", "plans", `${stamp}-${runId.replace(/^run-/u, "").slice(0, 8)}`);
+  const base = join(overview.repository, ".arbitra", "plans", `${stamp}-${runFolderName(runId)}`);
   let directory = base;
   for (let copy = 2; existsSync(directory); copy += 1) directory = `${base}-${copy}`;
   const files = new Map<string, string>();
@@ -241,12 +245,20 @@ export async function exportPlan(orchestrator: Orchestrator, runId: string): Pro
   const template = resultsTemplate(runId, unsettled, ordered, issues, resultsCheck);
   files.set(RESULTS_FILE, `${JSON.stringify(template, null, 2)}\n`);
   files.set(RESULTS_SCRIPT, resultsScript({ run: runId, tasks: [...ordered.map(({ id }) => id), ...unsettled.map((_, index) => checkName(index))], entries: template.issues.map(({ issue, task }) => ({ issue, task })) }));
-  await mkdir(directory, { recursive: true });
-  for (const [path, content] of files) {
-    await mkdir(join(directory, path, ".."), { recursive: true });
-    await writeFile(join(directory, path), content, { encoding: "utf8", flag: "wx" });
-  }
+  // Written whole into a folder beside this one and renamed into place, with a manifest of what was saved
+  // (`plan-folder.ts`), so an interrupted save leaves no folder that reads as a saved plan. The folder's name is in its
+  // files, so a save that finds it taken meanwhile writes nothing and says so.
+  const digest = await Promise.resolve().then(() => orchestrator.repositoryDigest(runId)).catch(() => null);
+  const published = await publishPlanFolder(directory, files, { run: runId, savedAt: data.savedAt, plan: sha256(JSON.stringify(plan)), source: { digest, gitHead: gitHead(repository), matched }, evidence,
+    commands: commandList?.id ?? null, results: { tasks: [...ordered.map(({ id }) => id), ...unsettled.map((_, index) => checkName(index))], entries: template.issues.map(({ issue, task }) => ({ issue, task })) } });
+  if (!published) throw Object.assign(new Error(`PLAN_FOLDER_TAKEN: another save wrote ${relative(repository, directory)} meanwhile; nothing was written. Save again for a copy beside it.`), { statusCode: 409 });
   return { directory, files: [...files.keys()].map((path) => relative(overview.repository ?? "", join(directory, path))), premises: premiseSummary(data.prompts) };
+}
+
+/** The commit checked out in the project, or null outside Git. */
+function gitHead(repository: string): string | null {
+  try { return execFileSync("git", ["rev-parse", "HEAD"], { cwd: repository, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 }).trim() || null; }
+  catch { return null; }
 }
 
 /** A run's artifact of one kind, its latest copy, parsed; null when the run recorded none. */
@@ -321,31 +333,32 @@ export function premiseSummary(prompts: Readonly<Record<string, { readonly premi
 }
 
 /**
- * One folder a run's plan was saved to: where, as a path in the project, when it was last written, and what its premise
- * check found then (null for a folder saved before plans carried one).
+ * One folder a run's plan was saved to: where, as a path in the project, when it was saved, what its premise check
+ * found then (null for a folder saved before plans carried one), and whether it is whole (`plan-folder.ts`): a folder
+ * with files missing is no plan to carry out, and one whose saved files were changed says which.
  */
-export interface SavedPlan { readonly directory: string; readonly relative: string; readonly savedAt: string; readonly premises: PremiseSummary | null }
+export interface SavedPlan {
+  readonly directory: string; readonly relative: string; readonly savedAt: string; readonly premises: PremiseSummary | null;
+  readonly state: PlanFolderState; readonly missing: readonly string[]; readonly changed: readonly string[];
+}
 
 /**
  * The folders this run's plan was saved to in its project, newest first, read from the project itself: saving again
- * writes a new folder beside the earlier one (`-2`, `-3`), and a folder someone deleted is no longer listed. The run
- * page reads this so a saved plan reads as saved after a reload. Nothing is written.
+ * writes a new folder beside the earlier one (`-2`, `-3`), and a folder someone deleted is no longer listed. A folder
+ * that records another run is not listed. The run page reads this so a saved plan reads as saved after a reload, and an
+ * incomplete one as incomplete. Nothing is written.
  */
 export async function savedPlans(orchestrator: Pick<Orchestrator, "overview">, runId: string): Promise<{ readonly saved: readonly SavedPlan[] }> {
   const { repository } = await orchestrator.overview(runId);
   if (repository === null) return { saved: [] };
-  const plans = join(repository, ".arbitra", "plans");
-  const name = new RegExp(`^\\d{4}-\\d{2}-\\d{2}-${runId.replace(/^run-/u, "").slice(0, 8).replace(/[^A-Za-z0-9]/gu, "")}(?:-\\d+)?$`, "u");
-  let entries: readonly Dirent[];
-  try { entries = await readdir(plans, { withFileTypes: true }); }
-  catch { return { saved: [] }; }
-  const saved = await Promise.all(entries.filter((entry) => entry.isDirectory() && name.test(entry.name)).map(async (entry): Promise<SavedPlan> => {
-    const directory = join(plans, entry.name);
+  const saved = await Promise.all((await runPlanFolders(repository, runId)).map(async (directory): Promise<SavedPlan> => {
+    const reading = await readPlanFolder(directory);
     const premises = await readFile(join(directory, PREMISE_DATA), "utf8").then((text) => {
       const prompts = (JSON.parse(text) as Partial<PremiseData>).prompts;
       return typeof prompts === "object" && prompts !== null && Object.values(prompts).every(({ premises: each }) => Array.isArray(each)) ? premiseSummary(prompts) : null;
     }).catch(() => null);
-    return { directory, relative: relative(repository, directory).replaceAll("\\", "/"), savedAt: (await stat(directory)).mtime.toISOString(), premises };
+    const savedAt = typeof reading.manifest?.savedAt === "string" ? reading.manifest.savedAt : (await stat(directory)).mtime.toISOString();
+    return { directory, relative: relative(repository, directory).replaceAll("\\", "/"), savedAt, premises, state: reading.state, missing: reading.missing, changed: reading.changed };
   }));
   return { saved: saved.sort((a, b) => b.savedAt.localeCompare(a.savedAt) || b.directory.localeCompare(a.directory)) };
 }

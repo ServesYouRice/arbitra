@@ -1,11 +1,12 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { SHARED_WRITE_ORDER_NOTE } from "@arbitra/workflow/nodes/planner/traceability.js";
 import { expect, it } from "vitest";
 import type { Orchestrator } from "../src/orchestrator.js";
 import { exportPlan, planOutline, savedPlans } from "../src/plan-export.js";
+import { MANIFEST_FILE, publishPlanFolder, readPlanFolder } from "../src/plan-folder.js";
 import { planResultRecord, planResults } from "../src/plan-results.js";
 
 const task = (id: string, capability: "frontier" | "balanced" | "fast", dependsOn: string[] = []) => ({
@@ -651,3 +652,61 @@ it("carries every command's approval policy, source and folder into the JSON, th
     expect(again.list).not.toBe(json.list);
   } finally { await rm(repository, { recursive: true, force: true }); }
 });
+
+it("writes a saved plan whole or not at all, with a manifest, and reads a folder that is incomplete, changed or older as such", async () => {
+  // Review of December 12, 2026 (finding 8): the export wrote its files one by one into the final folder, and a folder
+  // with one unrelated file and no README or prompts was listed as a saved plan, which hid the Save button.
+  const repository = await mkdtemp(join(tmpdir(), "arbitra-plan-folder-"));
+  try {
+    const content = {
+      "plan-ir": { title: "Plan", tasks: [task("TASK-1", "frontier")], unresolvedQuestions: [] },
+      "canonical-issues": { issues: [{ candidateId: "C-1", severity: "high", disposition: "accepted", verificationOutcome: "CONFIRMED", claim: { title: "A defect", description: "It breaks." } }] },
+    };
+    const run = fixtureRun(repository, content);
+    const plans = join(repository, ".arbitra", "plans");
+    // An interrupted save, as it looked: a folder of this run's name holding one unrelated file.
+    await mkdir(join(plans, "2026-12-01-12345678"), { recursive: true });
+    await writeFile(join(plans, "2026-12-01-12345678", "notes.txt"), "not a plan\n");
+    expect((await savedPlans(run, "run-12345678-abcd")).saved).toEqual([expect.objectContaining({ relative: ".arbitra/plans/2026-12-01-12345678", state: "incomplete", missing: ["README.md", "prompts"] })]);
+    const { directory } = await exportPlan(run, "run-12345678-abcd");
+    const manifest = JSON.parse(await readFile(join(directory, MANIFEST_FILE), "utf8")) as { run: string; plan: string; files: Record<string, string>; mutable: string[]; results: { tasks: string[]; entries: unknown[] } };
+    expect(manifest).toMatchObject({ version: 1, run: "run-12345678-abcd", folder: basename(directory), mutable: ["PROGRESS.md", "results.json"], results: { tasks: ["TASK-1"], entries: [{ issue: "C-1", task: "TASK-1" }] } });
+    expect(manifest.plan).toMatch(/^[0-9a-f]{64}$/u);
+    expect(Object.keys(manifest.files)).toEqual(expect.arrayContaining(["README.md", "AGENTS.md", "prompts/1-strong-model/01-TASK-1.md", "commands.json"]));
+    expect(Object.keys(manifest.files)).not.toContain("PROGRESS.md");
+    expect((await savedPlans(run, "run-12345678-abcd")).saved.map(({ state }) => state)).toEqual(["complete", "incomplete"]);
+    // Progress the agent ticks is the folder's own; a changed prompt is told apart.
+    await writeFile(join(directory, "PROGRESS.md"), "- [x] 01 `TASK-1`\n");
+    expect((await readPlanFolder(directory)).state).toBe("complete");
+    await writeFile(join(directory, "prompts", "1-strong-model", "01-TASK-1.md"), "edited\n");
+    expect(await readPlanFolder(directory)).toMatchObject({ state: "changed", changed: ["prompts/1-strong-model/01-TASK-1.md"], missing: [] });
+    // A plan saved before plans had a manifest still opens, as long as its files are there.
+    const older = await exportPlan(run, "run-12345678-abcd");
+    await rm(join(older.directory, MANIFEST_FILE));
+    expect(await readPlanFolder(older.directory)).toMatchObject({ state: "legacy", missing: [] });
+    await rm(join(older.directory, "check-results.mjs"));
+    expect((await readPlanFolder(older.directory)).state).toBe("incomplete");
+    // A folder whose manifest records another run that shares the first eight characters is not this run's.
+    const other = await exportPlan(fixtureRun(repository, content), "run-12345678-ffff");
+    expect((await savedPlans(run, "run-12345678-abcd")).saved.map(({ directory: folder }) => folder)).not.toContain(other.directory);
+    // Two saves at once: each that succeeds is whole, and nothing is left half written.
+    const raced = await Promise.allSettled([exportPlan(run, "run-12345678-abcd"), exportPlan(run, "run-12345678-abcd")]);
+    expect(raced.some(({ status }) => status === "fulfilled")).toBe(true);
+    for (const outcome of raced) if (outcome.status === "rejected") expect(String(outcome.reason)).toMatch(/^Error: PLAN_FOLDER_TAKEN: /u);
+    for (const outcome of raced) if (outcome.status === "fulfilled") expect((await readPlanFolder(outcome.value.directory)).state).toBe("complete");
+    expect((await readdir(plans)).filter((name) => name.startsWith("."))).toEqual([]);
+  } finally { await rm(repository, { recursive: true, force: true }); }
+});
+
+it("leaves no folder behind when a save fails part way", async () => {
+  const repository = await mkdtemp(join(tmpdir(), "arbitra-plan-folder-"));
+  try {
+    const directory = join(repository, ".arbitra", "plans", "2026-12-20-12345678");
+    // The second file cannot be written: its folder is the first file.
+    const files = new Map([["README.md", "# Plan\n"], ["prompts", "a file"], ["prompts/1-strong-model/01-TASK-1.md", "# TASK-1\n"]]);
+    const manifest = { run: "run-12345678-abcd", savedAt: "2026-12-20T00:00:00.000Z", plan: "0".repeat(64), source: { digest: null, gitHead: null, matched: true }, evidence: null, commands: null, results: { tasks: [], entries: [] } };
+    await expect(publishPlanFolder(directory, files, manifest)).rejects.toThrow();
+    expect(await readdir(join(repository, ".arbitra", "plans"))).toEqual([]);
+  } finally { await rm(repository, { recursive: true, force: true }); }
+});
+

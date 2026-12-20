@@ -4,6 +4,7 @@ import { useApis } from "../../app/apis.js";
 import { formatTime } from "../../app/format.js";
 import { Link } from "../../app/router.js";
 import { counted } from "../../app/words.js";
+import { listWords } from "./models.js";
 import { CopyButton } from "../../controls/CopyButton.js";
 import type { PersistedPlan } from "../../views/plan/traceability.js";
 
@@ -17,7 +18,12 @@ export function PlanCard({ runId, plan, questions, onPlanTab = false }: { readon
   const [version, setVersion] = useState(0);
   const saved = useLoaded(`saved-plans:${runId}`, () => runs.savedPlans(runId), version);
   const [saving, setSaving] = useState<{ readonly busy: boolean; readonly failure: string | null }>({ busy: false, failure: null });
-  const latest = saved.value?.saved[0] ?? null;
+  // A folder a save left with files missing is no plan to carry out: Save stays offered beside it.
+  const whole = saved.value?.saved.filter(({ state }) => state !== "incomplete") ?? [];
+  const latest = whole[0] ?? null;
+  const broken = saved.value?.saved.find(({ state }) => state === "incomplete") ?? null;
+  // Until the project has been looked at, a second folder could be written for a plan already saved.
+  const looking = saved.loading && saved.value === null;
   const failed = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
   const save = (): void => {
     setSaving({ busy: true, failure: null });
@@ -33,21 +39,23 @@ export function PlanCard({ runId, plan, questions, onPlanTab = false }: { readon
     {latest === null ? <>
       <p className="prose">Save it into the project: a folder with one prompt per task, sorted by the model each needs, and a README your coding agent follows.</p>
       <div className="actions">
-        <button className="button button--primary" disabled={saving.busy} type="button" onClick={save}>{saving.busy ? "Saving the plan" : "Save the plan into the project"}</button>
+        <button className="button button--primary" disabled={saving.busy || looking} type="button" onClick={save}>{saving.busy ? "Saving the plan" : "Save the plan into the project"}</button>
         {read}
       </div>
-      {saving.failure === null ? <p className="note">{saved.loading && saved.value === null ? "Checking whether it was saved before." : "Not saved yet. Nothing in the project changes until you save."}</p>
+      {saving.failure === null ? <p className="note">{looking ? "Checking whether it was saved before." : "Not saved yet. Nothing in the project changes until you save."}</p>
         : <p className="state" data-state="degraded" role="alert">The plan was not saved: {saving.failure}. Nothing in the project changed.</p>}
+      {broken === null ? null : <p className="state" data-state="degraded">An earlier save is incomplete: {broken.relative} lacks {listWords([...broken.missing ?? []].slice(0, 4))}. It is not a plan to carry out; save again for a whole one.</p>}
       <p className="note">{PUBLIC_REPOSITORY}</p>
     </> : <>
       <p className="plan-card__saved"><span>Saved in the project</span> <code>{latest.directory}</code></p>
       <p className="prose">Next: open the project in Claude Code or Codex and ask it to work through <code>{latest.relative}/README.md</code>.{questions > 0 ? ` Answer the ${counted(questions, "question")} it asks first: they are decisions only you can make.` : ""}</p>
       {latest.premises == null ? null : <p className="prose">{premiseWords(latest.premises)}</p>}
+      {(latest.changed?.length ?? 0) === 0 ? null : <p className="state" data-state="degraded">Changed since it was saved: {listWords([...latest.changed ?? []].slice(0, 4))}{(latest.changed?.length ?? 0) > 4 ? " and more" : ""}.</p>}
       <div className="actions">
         <CopyButton label="Copy that request" text={request} />
         {read}
       </div>
-      <p className="note">Saved {formatTime(latest.savedAt)}.{(saved.value?.saved.length ?? 0) > 1 ? ` ${saved.value?.saved.length ?? 0} copies are in .arbitra/plans; this is the newest.` : ""}</p>
+      <p className="note">Saved {formatTime(latest.savedAt)}.{whole.length > 1 ? ` ${whole.length} copies are in .arbitra/plans; this is the newest.` : ""}</p>
       <p className="note">{PUBLIC_REPOSITORY}</p>
     </>}
   </section>;
