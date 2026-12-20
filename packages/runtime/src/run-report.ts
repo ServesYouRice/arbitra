@@ -49,9 +49,9 @@ export async function runReport(orchestrator: Orchestrator, runId: string, envir
   // A plan saved and not yet carried out has a results.json with no result in it (observed October 27, 2026: "0 of 111
   // issues reported · fixed 0 · ..." read like results).
   if (carried !== null && carried.reported === 0 && carried.foundWhileFixing.reported === 0) add("", "plan carried out (results.json)", `  not yet: none of the plan's ${carried.issues} issues has a result`);
-  else if (carried !== null) add("", "plan carried out (results.json)", `  ${carried.reported} of ${carried.issues} issues reported · ${carried.provenByFailingTest} proven by a failing test · ${carried.notProvenByTest} no test could show · ${carried.checkedEndToEnd} checked end to end`,
+  else if (carried !== null) add("", "plan carried out (results.json)", `  ${carried.reported} of ${carried.issues} issues reported · ${carried.provenByFailingTest} failed first, as the agent reports · ${carried.notProvenByTest} no test could show · ${carried.checkedEndToEnd} checked end to end`,
     `  ${Object.entries(carried.results).map(([result, count]) => `${result.replaceAll("_", " ")} ${count}`).join(" · ")}`,
-    ...(carried.foundWhileFixing.reported === 0 ? [] : [`  found while fixing, no issue named them: ${carried.foundWhileFixing.reported} · ${carried.foundWhileFixing.provenByFailingTest} proven by a failing test`]),
+    ...(carried.foundWhileFixing.reported === 0 ? [] : [`  found while fixing, no issue named them: ${carried.foundWhileFixing.reported} · ${carried.foundWhileFixing.provenByFailingTest} failed first, as the agent reports`]),
     // Entries the plan's check-results.mjs would reject: a field of the wrong type was counted as not recorded.
     ...(carried.invalid > 0 ? [`  ${carried.invalid} ${carried.invalid === 1 ? "entry breaks" : "entries break"} the rules of the plan's check-results.mjs; a field of the wrong type counts as not recorded`] : []));
   const stages = new Map<string, { calls: number; failed: number; ms: number; tokens: number }>();
@@ -72,6 +72,44 @@ export async function runReport(orchestrator: Orchestrator, runId: string, envir
     for (const trace of failed.slice(-40)) add(`  ${trace.activityId} · ${trace.modelId} · ${trace.outcome} · ${trace.error?.code ?? trace.refusal ?? ""} ${trace.error?.message.replace(/\s+/gu, " ").slice(0, 600) ?? ""}`);
     if (failed.length > 40) add(`  (${failed.length - 40} earlier failures left out)`);
   }
+  return lines.map((line) => redactSecrets(line).text).join("\n");
+}
+
+/** Transports that reach a vendor's own service, whose model names are the vendor's; any other names a private endpoint's. */
+const VENDOR_TRANSPORTS = new Set(["claude-code-cli", "codex-cli", "antigravity-cli", "gemini-cli", "anthropic-messages", "openai-responses", "gemini-native"]);
+/** The upper-case code a recorded reason leads with (`Error: MODEL_ACTIVITY_REFUSED: ...`), never a word of its free text. */
+const reasonCode = (reason: string | null): string | null => /^(?:[A-Za-z]+: )?([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)(?::|$)/u.exec(reason ?? "")?.[1] ?? null;
+/** The stages arbitra names itself; an authored graph's own node names stay out of the short report. */
+const OWN_STAGES = /^(?:auditor-[a-z0-9]+|discovery|clustering|peer-review|verification|second-opinion|variant-search|planner|critic|critique-check|revision|requirements|testing)$/u;
+
+/**
+ * The short text a person can edit and share when they report a problem: only fields named here, and no free text. It
+ * leaves out the project and its paths, the run's scope, where the CLIs are installed, which API keys are set, times,
+ * and every message a provider or CLI wrote, whose contents a pattern cannot prove safe; `runReport` has those.
+ */
+export async function runSummaryReport(orchestrator: Orchestrator, runId: string, environment: DetectedEnvironment | null, build: string): Promise<string> {
+  const overview = await orchestrator.overview(runId);
+  const traces = await orchestrator.modelTraces(runId);
+  const configuration = overview.configuration as { models?: Record<string, { modelId?: string; transport?: string }>; auditDepth?: string } | null;
+  const lines = ["arbitra problem report", `build ${build}`];
+  if (environment !== null) {
+    lines.push(`machine ${environment.platform} · node ${environment.node}`);
+    for (const { name, state, version } of environment.clis) lines.push(`  ${name}: ${state.replaceAll("_", " ")}${version === null ? "" : ` ${version}`}`);
+  }
+  const code = reasonCode(overview.reason);
+  lines.push("", `run: ${overview.mode ?? "unknown mode"} · ${configuration?.auditDepth ?? "default"} depth · ${overview.state ?? "state unreadable"}${code === null ? "" : ` · ${code}`}${overview.gate === null ? "" : ` · gate ${overview.gate.status}`}`);
+  for (const [profile, { modelId, transport }] of Object.entries(configuration?.models ?? {})) {
+    const vendor = transport !== undefined && VENDOR_TRANSPORTS.has(transport);
+    lines.push(`  ${/^(?:auditor|fallback)-[a-z0-9-]+$/u.test(profile) ? profile : "model"}: ${vendor ? `${modelId ?? "unknown"} via ${transport}` : "a model on another endpoint"}`);
+  }
+  const failed = traces.filter(({ outcome }) => outcome !== "success");
+  lines.push(`model calls: ${traces.length} · ${failed.length} failed`);
+  const codes = new Map<string, number>();
+  for (const { nodeId, outcome, error } of failed) {
+    const what = `${OWN_STAGES.test(nodeId) ? nodeId : "another stage"} ${outcome}${/^[A-Za-z][A-Za-z0-9_]*$/u.test(error?.code ?? "") ? ` ${error?.code ?? ""}` : ""}${reasonCode(error?.message ?? null) === null ? "" : ` ${reasonCode(error?.message ?? null) ?? ""}`}`;
+    codes.set(what, (codes.get(what) ?? 0) + 1);
+  }
+  for (const [what, count] of [...codes].sort(([, a], [, b]) => b - a).slice(0, 12)) lines.push(`  ${what} × ${count}`);
   return lines.map((line) => redactSecrets(line).text).join("\n");
 }
 

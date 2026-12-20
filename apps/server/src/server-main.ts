@@ -6,7 +6,7 @@ import { pickFolder } from "./folder-picker.js";
 import { registerHandoffRoutes } from "./handoff.js";
 import { registerSettingsRoutes } from "./settings.js";
 import { registerShortSummaryRoutes } from "./short-summary.js";
-import { runReport } from "@arbitra/runtime/run-report.js";
+import { runReport, runSummaryReport } from "@arbitra/runtime/run-report.js";
 import { readUsageWindows, type UsageWindows } from "@arbitra/runtime/usage-windows.js";
 import { processHost } from "@arbitra/runtime/run-host.js";
 import { RunHelper } from "@arbitra/runtime/run-helper.js";
@@ -88,6 +88,12 @@ export async function serve(): Promise<Serving> {
   app.post("/repositories/pick", async () => ({ path: await pickFolder("Choose the project folder for arbitra to read") }));
   app.get<{ Params: { runId: string } }>("/diagnostics/runs/:runId", async (request, reply) => {
     const text = await runReport(orchestrator, request.params.runId, await environment.catch(() => null), build);
+    return reply.type("text/plain; charset=utf-8").send(text);
+  });
+
+  // The short, allowlisted text the run page offers to copy into a problem report.
+  app.get<{ Params: { runId: string } }>("/diagnostics/runs/:runId/summary", async (request, reply) => {
+    const text = await runSummaryReport(orchestrator, request.params.runId, await environment.catch(() => null), build);
     return reply.type("text/plain; charset=utf-8").send(text);
   });
 

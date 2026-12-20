@@ -1,8 +1,8 @@
 import "./issues.css";
-import { Fragment, useEffect, useMemo, useState, type KeyboardEvent, type ReactElement } from "react";
+import { Fragment, useEffect, useMemo, type KeyboardEvent, type ReactElement } from "react";
 import type { ArtifactDescriptor } from "../../api/artifacts.js";
 import type { RunOverview } from "../../api/runs.js";
-import { Link, useNavigation } from "../../app/router.js";
+import { Link, useNavigation, useScrollMemory, useViewState } from "../../app/router.js";
 import { counted, SEVERITIES, severityWord, VERDICTS, type Verdict } from "../../app/words.js";
 import { describeSuppressionCandidate, describeUnexaminedSurface, type PersistedIssueSet, type PersistedVote } from "../../views/issue-board/model.js";
 import { stepModels } from "./facts.js";
@@ -21,7 +21,7 @@ const GROUP_NOTES: Readonly<Record<Verdict, string>> = Object.freeze({
   confirmed: "Checked against the code and upheld.",
   unsettled: "The check could not settle these from the code alone. The plan checks each one after its tasks and records what it found: on the plans carried out so far, between a third and two thirds of such issues held.",
   rejected: "The check found these are not problems, each with its reason.",
-  "not checked": "Below the plan's bar, or left open: kept here, and not planned.",
+  "not checked": "No model checked these: below the plan's bar, or left open. One in a task is checked as that task is carried out.",
 });
 
 /**
@@ -40,7 +40,8 @@ export function IssuesTab({ runId, overview, artifacts, refreshKey, selectedId, 
   const { issueSet, views, pending } = useIssues(runId, overview, artifacts, refreshKey);
   const { route, navigate } = useNavigation();
   const groups = useMemo(() => VERDICTS.map((verdict) => ({ verdict, views: bySeverity(views.filter((view) => view.verdict === verdict)) })), [views]);
-  const [filter, setFilter] = useState<IssueFilter>(NO_FILTER);
+  const [filter, setFilter] = useViewState<IssueFilter>(`run:${runId}:issues:filter`, NO_FILTER);
+  useScrollMemory(`run:${runId}:issues`, issueSet.value !== null);
   // Find reads each issue once per reading of the records, not once per keystroke.
   const texts = useMemo(() => new Map(views.map((view) => [view, findText(view)])), [views]);
   // Who found the issues: the same choice under every verdict.
@@ -90,7 +91,7 @@ function IssueGroup({ runId, verdict, views, listed, filter, onFilter, finders, 
   readonly runId: string; readonly verdict: Verdict; readonly views: readonly IssueView[]; readonly listed: readonly IssueView[]; readonly filter: IssueFilter; readonly onFilter: (filter: IssueFilter) => void;
   readonly finders: readonly string[]; readonly selectedId: string | null; readonly onSelect: (candidateId: string) => void; readonly models: ReadonlyMap<string, string>;
 }): ReactElement {
-  const [limit, setLimit] = useState(ISSUE_PAGE);
+  const [limit, setLimit] = useViewState<number>(`run:${runId}:issues:limit:${verdict}`, ISSUE_PAGE);
   // A selected issue stays in view even when it sorts past the issues shown.
   const selectedIndex = listed.findIndex(({ issue }) => issue.candidateId === selectedId);
   const shown = listed.slice(0, Math.max(limit, selectedIndex + 1));
@@ -100,7 +101,7 @@ function IssueGroup({ runId, verdict, views, listed, filter, onFilter, finders, 
   const planned = views.filter(({ tasks }) => tasks.length > 0).length;
   // A run before the check gave reasons has none at all: said once here, not on every row.
   const reasoned = views.some(({ issue }) => issue.verificationReason !== undefined);
-  const plan = verdict !== "confirmed" || planned === 0 ? null : planned === views.length ? "all in the plan" : `${planned.toLocaleString("en")} in the plan`;
+  const plan = planned === 0 ? null : planned === views.length ? "all in the plan" : `${planned.toLocaleString("en")} in the plan`;
   const toggle = (severity: string): void => onFilter({ ...filter, severities: filter.severities.includes(severity) ? filter.severities.filter((chosen) => chosen !== severity) : [...filter.severities, severity] });
   const finder = filter.finder === null ? "" : filter.finder === "alone" ? "alone" : `model:${filter.finder.model}`;
   const chooseFinder = (value: string): void => onFilter({ ...filter, finder: value === "" ? null : value === "alone" ? "alone" : { model: value.slice("model:".length) } });
@@ -142,8 +143,13 @@ export function dissentText({ authorId, disposition, reason }: PersistedVote, mo
 }
 
 function IssueRow({ runId, view, reasoned, selected, onSelect, models }: { readonly runId: string; readonly view: IssueView; readonly reasoned: boolean; readonly selected: boolean; readonly onSelect: (candidateId: string) => void; readonly models: ReadonlyMap<string, string> }): ReactElement {
-  const { issue, verdict, places, foundBy, checkedBy } = view;
+  const { issue, verdict, places, groupedPlaces, foundBy, checkedBy } = view;
   const first = places[0];
+  const firstReports = groupedPlaces[0]?.reports.length ?? 1;
+  const placeSummary = first === undefined ? "no place recorded"
+    : places.length > 1 ? `${placeText(first)} · and ${counted(places.length - 1, "more place")}`
+    : firstReports > 1 ? `${placeText(first)} · 1 location · ${counted(firstReports, "report")}`
+    : placeText(first);
   const reason = verdict !== "rejected" && verdict !== "unsettled" ? null : issue.verificationReason ?? (reasoned && verdict === "rejected" ? "The check recorded no reason for it." : null);
   return <li className="issue-row" data-candidate-id={issue.candidateId} data-selected={selected} data-severity={issue.severity}>
     <div className="issue-row__head">
@@ -151,9 +157,10 @@ function IssueRow({ runId, view, reasoned, selected, onSelect, models }: { reado
       <span className="issue-row__severity">{severityWord(issue.severity)}</span>
     </div>
     <p className="issue-row__facts">
-      <span className="issue-row__place">{first === undefined ? "no place recorded" : `${placeText(first)}${places.length > 1 ? ` · and ${counted(places.length - 1, "more place")}` : ""}`}</span>
+      <span className="issue-row__place">{placeSummary}</span>
       {foundBy.length === 0 ? null : <span>found by {listWords(foundBy)}</span>}
       {checkedBy === null ? null : <span>checked by {checkedBy}</span>}
+      <button aria-label={`Review evidence: ${issue.claim.title}`} aria-pressed={selected} className="link-button issue-row__action" type="button" onClick={() => onSelect(issue.candidateId)}>Review evidence</button>
     </p>
     {issue.dissent.length === 0 ? null : <p className="issue-row__dissent state" data-state="dissent">disputed · {issue.dissent.map((vote) => dissentText(vote, models)).join(" · ")}</p>}
     {reason === null ? null : <p className="issue-row__reason">{reason}</p>}

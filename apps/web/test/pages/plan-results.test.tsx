@@ -260,6 +260,6 @@ describe("the Results tab at a real plan's scale", () => {
     fireEvent.change(find, { target: { value: "no such words" } });
     expect(within(results).getByText("No entry matches.")).toBeTruthy();
     // The counts at the top are the file's, whatever is found.
-    expect([...document.querySelectorAll(".verdict")].map((cell) => cell.textContent)).toEqual(["3fixed, of 5", "2proven by a test that failed first", "1no change needed", "2more defects found while fixing"]);
+    expect([...document.querySelectorAll(".verdict")].map((cell) => cell.textContent)).toEqual(["3fixed, of 5", "2failed first, as the agent reports", "1no change needed", "2more defects found while fixing"]);
   });
 });

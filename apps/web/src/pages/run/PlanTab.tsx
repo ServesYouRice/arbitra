@@ -1,9 +1,9 @@
 import "./plan-tab.css";
-import { useEffect, useMemo, useState, type MouseEvent, type ReactElement, type ReactNode } from "react";
+import { useEffect, useMemo, type MouseEvent, type ReactElement, type ReactNode } from "react";
 import type { ArtifactDescriptor } from "../../api/artifacts.js";
-import { useLoaded, type PlanOutline, type RunOverview } from "../../api/runs.js";
+import { useLoaded, type PlanOutline, type PlanResultRecord, type RunOverview } from "../../api/runs.js";
 import { useApis } from "../../app/apis.js";
-import { Link } from "../../app/router.js";
+import { Link, useScrollMemory, useViewState } from "../../app/router.js";
 import { counted, severityWord, tierWord } from "../../app/words.js";
 import { RUN_ARTIFACT_KINDS, useRunArtifact } from "../../views/issue-board/run-artifacts.js";
 import { PlanView } from "../../views/plan/PlanView.js";
@@ -11,7 +11,8 @@ import type { PersistedPlan, TraceLevel } from "../../views/plan/traceability.js
 import { criticWords, type CritiqueRecord } from "./facts.js";
 import { holdsWords } from "./find.js";
 import { modelsOfTier } from "./models.js";
-import { PlanCard } from "./PlanCard.js";
+import { firstIncompleteTaskId, taskExecutionState } from "./plan-progress.js";
+import { isDraftPlan, PlanCard } from "./PlanCard.js";
 import { TaskLinks, type PlanTask } from "./TaskPanel.js";
 
 /** How many tasks the list shows first, and how many more each "Show 50 more" adds: a plan can hold 480. */
@@ -42,17 +43,20 @@ export function PlanTab({ runId, overview, artifacts, refreshKey, selectedTask, 
   const { runs, artifacts: api } = useApis();
   const plan = useRunArtifact<PersistedPlan>(api, runId, RUN_ARTIFACT_KINDS.plan, refreshKey);
   const outline = useLoaded(`plan-outline:${runId}`, () => runs.planOutline(runId), refreshKey);
+  const results = useLoaded(`plan-results:${runId}`, () => runs.planResults(runId), refreshKey);
   const critique = useRunArtifact<PlanReview>(api, artifacts.some(({ kind }) => kind === RUN_ARTIFACT_KINDS.criticFeedback) ? runId : null, RUN_ARTIFACT_KINDS.criticFeedback, refreshKey).value;
   // The decision banner asks the plan's questions only while the run is blocked on them; the run's own record says
   // which checkpoint blocks it, read again each time the overview is (a recorded answer reads it again).
   const blocked = useLoaded(overview?.state === "BLOCKED" ? `blocked-on:${runId}` : null, () => runs.status(runId), overview);
   const asking = blocked.value?.checkpoints.some((checkpoint) => checkpoint.kind === "plan-questions" && checkpoint.status === "pending") === true;
+  useScrollMemory(`run:${runId}:plan`, plan.value !== null && outline.value !== null);
   if (plan.value === null) return <p className="state" data-state={plan.state === "error" ? "degraded" : "unexamined"} role={plan.state === "loading" ? "status" : undefined}>{plan.state === "loading" ? "reading the plan" : `The plan could not be read${plan.error === null ? "" : ` (${plan.error})`}.`}</p>;
   const questions = plan.value.unresolvedQuestions.filter(({ blocking }) => blocking).length;
+  const draft = isDraftPlan({ state: overview?.state ?? null, questions, reasons: overview?.gate?.reasons ?? [] });
   return <div className="summary plan-tab">
-    <PlanCard runId={runId} plan={plan.value} questions={questions} onPlanTab />
+    <PlanCard runId={runId} plan={plan.value} questions={questions} draft={draft} onPlanTab scripted={overview?.executor === "scripted"} />
     {outline.value === null ? <p className="state" data-state={outline.error === null ? "unexamined" : "degraded"} role={outline.error === null ? "status" : undefined}>{outline.error === null ? "reading the order of work" : `The order of work could not be read (${outline.error}).`}</p>
-      : <Work runId={runId} outline={outline.value} tasks={plan.value.tasks} configuration={overview?.configuration ?? null} asking={asking} selectedTask={selectedTask} onSelectTask={onSelectTask} onOrder={onOrder} />}
+      : <Work runId={runId} outline={outline.value} tasks={plan.value.tasks} results={results.value?.results ?? null} configuration={overview?.configuration ?? null} asking={asking} selectedTask={selectedTask} onSelectTask={onSelectTask} onOrder={onOrder} />}
     {critique === null || critique.items.length === 0 ? null : <details className="disclosure plan-review">
       <summary>Review of the plan · {criticWords(critique)}</summary>
       <ul className="plain-list">{critique.items.map((item) => <li className="state" data-state={item.blocking && critique.revision?.notRevisedCritiqueItemIds?.includes(item.id) === true ? "refuted" : "dissent"} key={item.id}>{item.summary}</li>)}</ul>
@@ -74,25 +78,44 @@ export function RecordedPlan({ runId, refreshKey, selected, onSelect }: { readon
  * "Answer first" while the decision banner asks the questions: it moves there, and focus with it, as a link within the
  * page does, without the step in the address a fragment would add (the run page keeps its state in the query).
  */
-function toDecision(event: MouseEvent<HTMLAnchorElement>): void {
-  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-  const title = document.getElementById("decision-title");
-  if (title === null) return;
-  event.preventDefault();
-  if (!title.hasAttribute("tabindex")) title.setAttribute("tabindex", "-1");
-  title.focus();
+function toHeading(id: string): (event: MouseEvent<HTMLAnchorElement>) => void {
+  return (event: MouseEvent<HTMLAnchorElement>): void => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const title = document.getElementById(id);
+    if (title === null) return;
+    event.preventDefault();
+    if (!title.hasAttribute("tabindex")) title.setAttribute("tabindex", "-1");
+    title.scrollIntoView?.({ block: "nearest" });
+    title.focus();
+  };
 }
+const toDecision = toHeading("decision-title");
+const toQuestions = toHeading("plan-questions-title");
 
-function Work({ runId, outline, tasks, configuration, asking, selectedTask, onSelectTask, onOrder }: {
-  readonly runId: string; readonly outline: PlanOutline; readonly tasks: readonly PlanTask[]; readonly configuration: Readonly<Record<string, unknown>> | null; readonly asking: boolean;
+function Work({ runId, outline, tasks, results, configuration, asking, selectedTask, onSelectTask, onOrder }: {
+  readonly runId: string; readonly outline: PlanOutline; readonly tasks: readonly PlanTask[]; readonly results: PlanResultRecord | null; readonly configuration: Readonly<Record<string, unknown>> | null; readonly asking: boolean;
   readonly selectedTask: string | null; readonly onSelectTask: (taskId: string) => void; readonly onOrder: ((taskIds: readonly string[]) => void) | undefined;
 }): ReactElement {
-  const [limit, setLimit] = useState(TASK_PAGE);
-  const [tiers, setTiers] = useState<readonly Tier[]>([]);
-  const [query, setQuery] = useState("");
+  const [limit, setLimit] = useViewState<number>(`run:${runId}:plan:limit`, TASK_PAGE);
+  const [tiers, setTiers] = useViewState<readonly Tier[]>(`run:${runId}:plan:tiers`, []);
+  const [query, setQuery] = useViewState<string>(`run:${runId}:plan:query`, "");
   const blocking = outline.questions.filter(({ blocking: isBlocking }) => isBlocking);
   const open = outline.questions.length - blocking.length;
   const known = useMemo(() => new Set(outline.tasks.map(({ id }) => id)), [outline]);
+  const invalidCount = results?.invalid?.length ?? 0;
+  const firstIncomplete = useMemo(() => firstIncompleteTaskId(outline, results), [outline, results]);
+  const continueAt = (taskId: string): void => {
+    // Clear active filters if the next incomplete task is hidden by them so it comes straight into view.
+    setTiers([]);
+    setQuery("");
+    const index = outline.tasks.findIndex(({ id }) => id === taskId);
+    if (index >= 0) setLimit((current) => Math.max(current, index + 1));
+    onSelectTask(taskId);
+    setTimeout(() => {
+      const target = [...document.querySelectorAll<HTMLElement>(".plan-task")].find((element) => element.dataset["taskId"] === taskId);
+      target?.scrollIntoView?.({ block: "nearest" });
+    }, 0);
+  };
   // The tasks the list holds, in the order of work, each with its number in that order: those of the models pressed
   // (none pressed is all of them) whose ID, title or likely files hold what Find has. The pages below cut it short.
   const found = useMemo(() => {
@@ -110,7 +133,14 @@ function Work({ runId, outline, tasks, configuration, asking, selectedTask, onSe
   const rest = found.length - shown.length;
   let step = 0;
   const heading = (words: ReactNode): ReactNode => <>{step += 1} · {words}</>;
+  const hasStateAction = invalidCount > 0 || asking || (blocking.length > 0 && results === null) || firstIncomplete !== null;
   return <>
+    {!hasStateAction ? null : <div aria-label="next step" className="actions plan-next" role="region">
+      {invalidCount > 0 ? <Link className="button" to={{ page: "run", runId, tab: "results", item: null }}>Review invalid result</Link> : null}
+      {asking ? <a className="button" href="#decision-title" onClick={toDecision}>Answer question</a>
+        : blocking.length > 0 && results === null ? <a className="button" href="#plan-questions-title" onClick={toQuestions}>Answer question</a> : null}
+      {firstIncomplete === null ? null : <button className="button" type="button" onClick={() => continueAt(firstIncomplete)}>Continue at first incomplete task</button>}
+    </div>}
     {outline.questions.length === 0 ? null : <section aria-labelledby="plan-questions-title" className="summary-section">
       <h2 className="panel-title" id="plan-questions-title">{heading(<>{asking ? <a href="#decision-title" onClick={toDecision}>Answer first</a> : "Answer first"} · {counted(blocking.length, "question")}</>)}</h2>
       {blocking.length === 0 ? <p className="note">No question blocks the tasks.</p>
@@ -138,12 +168,15 @@ function Work({ runId, outline, tasks, configuration, asking, selectedTask, onSe
         {filtering ? <p className="data" role="status">{found.length.toLocaleString("en")} of {outline.tasks.length.toLocaleString("en")} match</p> : null}
       </div>
       {found.length === 0 ? <p className="state" data-state="unexamined">{filtering ? "No task matches." : "The plan has no task."}</p>
-        : <ol className="plan-tasks-list">{shown.map(({ task, number }) => <li className="plan-task" data-selected={task.id === selectedTask} key={task.id}>
-          <span className="plan-task__n">{number}</span>
-          <span className="plan-task__id">{task.id}</span>
-          <button aria-pressed={task.id === selectedTask} className="plan-task__title" type="button" onClick={() => onSelectTask(task.id)}>{task.title}</button>
-          <span className="plan-task__facts">{tierWord(task.tier)}{task.after.length === 0 ? null : <> · after <TaskLinks runId={runId} ids={task.after} known={known} /></>}{task.sameFilesAs.length === 0 ? null : <> · same files as <TaskLinks runId={runId} ids={task.sameFilesAs} known={known} /></>}</span>
-        </li>)}</ol>}
+        : <ol className="plan-tasks-list">{shown.map(({ task, number }) => {
+          const execution = results === null ? null : taskExecutionState(task, results);
+          return <li className="plan-task" data-execution={execution ?? undefined} data-selected={task.id === selectedTask} data-task-id={task.id} key={task.id}>
+            <span className="plan-task__n">{number}</span>
+            <span className="plan-task__id">{task.id}</span>
+            <button aria-pressed={task.id === selectedTask} className="plan-task__title" type="button" onClick={() => onSelectTask(task.id)}>{task.title}</button>
+            <span className="plan-task__facts">{tierWord(task.tier)}{execution === null ? null : ` · ${execution}`}{task.after.length === 0 ? null : <> · after <TaskLinks runId={runId} ids={task.after} known={known} /></>}{task.sameFilesAs.length === 0 ? null : <> · same files as <TaskLinks runId={runId} ids={task.sameFilesAs} known={known} /></>}</span>
+          </li>;
+        })}</ol>}
       {rest === 0 ? null : <div className="actions">
         <button className="link-button more-link" type="button" onClick={() => setLimit(shown.length + TASK_STEP)}>Show {Math.min(rest, TASK_STEP).toLocaleString("en")} more</button>
         {rest > TASK_STEP ? <button className="link-button more-link" type="button" onClick={() => setLimit(Number.POSITIVE_INFINITY)}>Show all {counted(found.length, "task")}</button> : null}

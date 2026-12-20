@@ -42,6 +42,11 @@ export interface FallbackChoice {
   readonly cappable: boolean;
   /** The dollar cap, for a model through an API key. */
   readonly capUsd: number | null;
+  /**
+   * When its fallback goes through an API key, which is paid: whether arbitra prices it, so it can take a dollar limit,
+   * and the limit set. Null when it has no fallback, or one that is not paid.
+   */
+  readonly paidFallback: { readonly cappable: boolean; readonly capUsd: number | null } | null;
 }
 
 const fallbacksOf = (draft: Draft): Readonly<Record<string, unknown>> => record(getIn(draft, [...EXECUTION, "fallbacks"]));
@@ -86,8 +91,12 @@ export function fallbackChoices(draft: Draft, offered: OfferedModels = {}): read
     const fallback = typeof fallbacks[alias] === "string" ? fallbacks[alias] as string : null;
     const kind: FallbackKind | null = fallback === null ? null : profileOf(draft, fallback)["transport"] === transport ? "model" : "route";
     const cap = caps[alias]; const cappable = route === "api" && vendor.provider === "anthropic";
+    // A subscription's fallback through the API key is paid: its limit is set beside the choice that adds it.
+    const paid = fallback !== null && kind === "route" && route === "cli";
+    const fallbackCap = fallback === null ? undefined : caps[fallback];
+    const paidFallback = !paid ? null : { cappable: vendor.provider === "anthropic", capUsd: vendor.provider === "anthropic" && typeof fallbackCap === "number" ? fallbackCap : null };
     return [{ alias, model: modelName(modelId), route, transport, other, sameRoute: target === undefined ? null : { modelId: target, model: modelName(target) }, fallback, kind,
-      optional: optionalFinder(draft, alias), cappable, capUsd: cappable && typeof cap === "number" ? cap : null }];
+      optional: optionalFinder(draft, alias), cappable, capUsd: cappable && typeof cap === "number" ? cap : null, paidFallback }];
   });
 }
 
@@ -107,6 +116,8 @@ export function withFallback(draft: Draft, alias: string, how: FallbackKind | bo
   if (Object.keys(fallbacksOf(next)).length === 0) next = setIn(next, [...EXECUTION, "fallbacks"], undefined);
   if (kind === "route") next = withFallbackProfile(next, alias);
   if (kind === "model" && target !== undefined) next = withSameRouteProfile(next, alias, target);
+  // A fallback made again keeps its dollar limit; one taken away takes its limit with it.
+  if (typeof existing === "string" && record(next["models"])[existing] === undefined) next = withCostCap(next, existing, null);
   return withoutUnboundEndpoints(next);
 }
 
@@ -123,7 +134,7 @@ export function withUsageLimitFallbacks(draft: Draft, offered: OfferedModels, al
   return next;
 }
 
-/** A dollar cap for a model through an API key; null removes it. */
+/** A dollar limit for a model through an API key, or for a fallback through one (by its alias); null removes it. */
 export function withCostCap(draft: Draft, alias: string, usd: number | null): Draft {
   const next = setIn(draft, [...EXECUTION, "maximumCostUsd", alias], usd === null || !Number.isFinite(usd) || usd <= 0 ? undefined : usd);
   return Object.keys(capsOf(next)).length === 0 ? setIn(next, [...EXECUTION, "maximumCostUsd"], undefined) : next;

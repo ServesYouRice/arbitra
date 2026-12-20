@@ -48,7 +48,7 @@ describe("web evaluation surface over the localhost routes", () => {
       planResults: { issues: 23, reported: 20, provenByFailingTest: 15, notProvenByTest: 5, results: { fixed: 17, not_reproducible: 2, no_change_needed: 1, blocked: 0 }, checkedEndToEnd: 4, foundWhileFixing: { reported: 2, provenByFailingTest: 2 } } });
     render(<EvaluationView api={new EvaluationApi()} runId="run-1" />);
     expect(await screen.findByText("23 of 212 candidates confirmed · high 3, medium 20 · 678.3K tokens per confirmed issue")).toBeTruthy();
-    expect(screen.getByText("plan carried out · 20 of 23 issues reported · 15 proven by a failing test · 4 checked end to end · fixed 17 · not reproducible 2 · no change needed 1 · blocked 0 · 2 more found while fixing")).toBeTruthy();
+    expect(screen.getByText("plan carried out · 20 of 23 issues reported · 15 failed first, as the agent reports · 4 checked end to end · fixed 17 · not reproducible 2 · no change needed 1 · blocked 0 · 2 more found while fixing")).toBeTruthy();
     expect(screen.getByText(/46 rejected · 14 the source could not settle · 48 accepted without a check · 81 not checked\. Confirmed means the verifier found the defect in the source; no answer key checked it\./)).toBeTruthy();
     const table = screen.getByLabelText("confirmed by auditor");
     const opus = within(table).getByText("Opus 5.5").closest("tr") as HTMLElement;

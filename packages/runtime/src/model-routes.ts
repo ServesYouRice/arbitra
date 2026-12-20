@@ -29,11 +29,26 @@ export interface ModelRouteState {
   readonly spentUsd: Readonly<Record<string, number>>;
   /** Calls of a priced profile whose usage did not say what they read, so their cost is not in `spentUsd`. */
   readonly unpricedCalls: Readonly<Record<string, number>>;
+  /**
+   * Dollars held for calls sent and not answered yet: the most each could cost, by its request's size and its output
+   * ceiling. Absent from runs recorded before holds; a hold left when a run stopped is read as `uncertainUsd`.
+   */
+  readonly reservedUsd?: Readonly<Record<string, number>>;
+  /**
+   * Dollars that may have been charged and are not known: calls that gave no usage, failed after they were sent, or
+   * were in flight when the run stopped, each at the most it could cost. A dollar limit counts them as spent.
+   */
+  readonly uncertainUsd?: Readonly<Record<string, number>>;
   readonly out: Readonly<Record<string, Out>>;
   readonly switches: readonly RouteSwitch[];
 }
 
-const EMPTY: ModelRouteState = Object.freeze({ schemaVersion: 1, pricesAsOf: PRICES_AS_OF, spentUsd: {}, unpricedCalls: {}, out: {}, switches: [] });
+const EMPTY: ModelRouteState = Object.freeze({ schemaVersion: 1, pricesAsOf: PRICES_AS_OF, spentUsd: {}, unpricedCalls: {}, reservedUsd: {}, uncertainUsd: {}, out: {}, switches: [] });
+
+/** A call's size before it is sent: its input as estimated from its bytes, and its output ceiling. */
+export interface CallEstimate { readonly inputTokens: number; readonly outputTokens: number }
+/** Where a call goes, and the dollars held for it there (0 when that profile has no dollar limit). */
+export interface Admission { readonly route: string; readonly heldUsd: number }
 
 /**
  * Which profile a call of a model profile goes to, from what the run has recorded: a profile whose account ran out
@@ -45,6 +60,12 @@ const EMPTY: ModelRouteState = Object.freeze({ schemaVersion: 1, pricesAsOf: PRI
  *
  * Observed live (memoria, November 10–11, 2026): Opus through the owner's API key spent nearly its $200 of credit
  * before the plan, and the plan could only run on Opus through Claude Code by a resume made by hand.
+ *
+ * A dollar limit is kept before a call is sent: a profile with one takes a call only while what it has spent, what may
+ * have been charged and what its calls in flight hold, with the most this call could cost, stay within it. The most a
+ * call could cost is arbitra's estimate from its request's size and its output ceiling, by the price table's date, not
+ * the provider's bill. Observed in review (December 12, 2026): checked only after each reply, eight calls side by side
+ * recorded $4.80 against $1.50.
  */
 export class ModelRoutes {
   #state: ModelRouteState | undefined;
@@ -58,6 +79,36 @@ export class ModelRoutes {
 
   /** The profile a call of `requested` goes to now. Throws, so the run pauses, when every profile it could go to is out. */
   route(requested: string, effort?: string): Promise<string> { return this.#serial(() => this.#route(requested, effort)); }
+
+  /**
+   * The profile a call of `requested` goes to now, with what is held for it there: a profile with a dollar limit takes
+   * it only if the most it could cost fits beside what the profile has spent, may have been charged and holds, and else
+   * hands it to its fallback. Settle the hold with `charge`, `release` or `unknown`.
+   */
+  admit(requested: string, effort: string | undefined, estimate: CallEstimate): Promise<Admission> {
+    return this.#serial(async () => {
+      const route = await this.#reachable(requested, new Set(), effort, estimate);
+      if (route === null) throw this.#paused(requested);
+      const heldUsd = this.execution.maximumCostUsd?.[route] === undefined ? 0 : this.#bound(route, estimate);
+      if (heldUsd > 0) { const state = await this.#load(); await this.#save({ ...state, reservedUsd: add(state.reservedUsd, route, heldUsd) }); }
+      return { route, heldUsd };
+    });
+  }
+
+  /** Lets go of what was held for a call that provably used nothing (refused before it was answered). */
+  release(profile: string, heldUsd: number): Promise<void> {
+    if (heldUsd <= 0) return Promise.resolve();
+    return this.#serial(async () => { const state = await this.#load(); await this.#save({ ...state, reservedUsd: add(state.reservedUsd, profile, -heldUsd) }); });
+  }
+
+  /** A call that failed after it was sent: what it held may have been charged, so it stays counted. */
+  unknown(profile: string, heldUsd: number): Promise<void> {
+    if (heldUsd <= 0) return Promise.resolve();
+    return this.#serial(async () => {
+      const state = await this.#load();
+      await this.#save({ ...state, reservedUsd: add(state.reservedUsd, profile, -heldUsd), uncertainUsd: add(state.uncertainUsd, profile, heldUsd) });
+    });
+  }
 
   /**
    * A call on `profile` was refused because its account ran out. Returns what the call does next: it is sent to another
@@ -98,8 +149,11 @@ export class ModelRoutes {
     return false;
   }
 
-  /** Counts what a call answered on `profile` cost, when it is a priced API profile; returns the dollars, or null. */
-  charge(profile: string, usage: TransportUsage | null, effort?: string): Promise<number | null> {
+  /**
+   * Counts what a call answered on `profile` cost, when it is a priced API profile, and lets go of what was held for it;
+   * returns the dollars, or null. A reply that gave no usage counts what was held for it as possibly charged.
+   */
+  charge(profile: string, usage: TransportUsage | null, effort?: string, heldUsd = 0): Promise<number | null> {
     const prices = this.#price(profile);
     if (prices === null) return Promise.resolve(null);
     return this.#serial(async () => {
@@ -107,7 +161,9 @@ export class ModelRoutes {
       const cost = callCostUsd(usage, prices);
       const spentUsd = { ...state.spentUsd, [profile]: (state.spentUsd[profile] ?? 0) + (cost ?? 0) };
       const unpricedCalls = cost === null ? { ...state.unpricedCalls, [profile]: (state.unpricedCalls[profile] ?? 0) + 1 } : state.unpricedCalls;
-      await this.#save({ ...state, spentUsd, unpricedCalls });
+      const reservedUsd = heldUsd > 0 ? add(state.reservedUsd, profile, -heldUsd) : state.reservedUsd ?? {};
+      const uncertainUsd = cost === null && heldUsd > 0 ? add(state.uncertainUsd, profile, heldUsd) : state.uncertainUsd ?? {};
+      await this.#save({ ...state, spentUsd, unpricedCalls, reservedUsd, uncertainUsd });
       // The cap is met by this call: the next ones go to the fallback, or the run pauses at the next call.
       if (state.out[profile] === undefined && this.#capReached(profile)) await this.#capOut(profile, effort);
       return cost;
@@ -127,16 +183,17 @@ export class ModelRoutes {
    * The first profile from `id` along its fallbacks that is not out, or null. A profile back in reach (its limit has
    * reset, or a resume raised its cap) is taken again, and that is recorded. A profile met at its cap is put out here.
    */
-  async #reachable(id: string, seen: Set<string>, effort?: string): Promise<string | null> {
+  async #reachable(id: string, seen: Set<string>, effort?: string, estimate?: CallEstimate): Promise<string | null> {
     let current = id;
     for (;;) {
       if (seen.has(current)) return null;
       seen.add(current);
+      const call = estimate === undefined ? 0 : this.#bound(current, estimate);
       const out = (await this.#load()).out[current];
-      if (out === undefined && this.#capReached(current)) await this.#capOut(current, effort);
+      if (out === undefined && this.#capReached(current, call)) await this.#capOut(current, effort, estimate);
       const now = (await this.#load()).out[current];
       if (now === undefined) return current;
-      const back = now.reason === "usage_limit" && now.until !== null && this.now() >= Date.parse(now.until) || now.reason === "cost_cap" && !this.#capReached(current);
+      const back = now.reason === "usage_limit" && now.until !== null && this.now() >= Date.parse(now.until) || now.reason === "cost_cap" && !this.#capReached(current, call);
       if (back) {
         await this.#back(current, now.reason === "cost_cap" ? "its dollar cap was raised" : "its usage limit has reset", effort);
         return current;
@@ -148,9 +205,9 @@ export class ModelRoutes {
   }
 
   /** The profile has met its cap: its work goes to its fallback, or nowhere and the run pauses at its next call. */
-  async #capOut(profile: string, effort?: string): Promise<void> {
+  async #capOut(profile: string, effort?: string, estimate?: CallEstimate): Promise<void> {
     const next = this.execution.fallbacks?.[profile];
-    const target = next === undefined ? null : await this.#reachable(next, new Set([profile]));
+    const target = next === undefined ? null : await this.#reachable(next, new Set([profile]), effort, estimate);
     await this.#switch(profile, target, { reason: "cost_cap", until: null }, effort, `$${(this.execution.maximumCostUsd?.[profile] ?? 0).toFixed(2)} cap`);
   }
 
@@ -186,9 +243,27 @@ export class ModelRoutes {
       until === undefined ? null : Math.max(0, Date.parse(until) - this.now()));
   }
 
-  #capReached(profile: string): boolean {
+  /**
+   * Whether `profile` is at its dollar limit: what it has spent, may have been charged and holds is at it, or, for a
+   * call that could cost `call` more, would pass it.
+   */
+  #capReached(profile: string, call = 0): boolean {
     const cap = this.execution.maximumCostUsd?.[profile];
-    return cap !== undefined && ((this.#state ?? EMPTY).spentUsd[profile] ?? 0) >= cap;
+    if (cap === undefined) return false;
+    const state = this.#state ?? EMPTY;
+    const committed = (state.spentUsd[profile] ?? 0) + (state.uncertainUsd?.[profile] ?? 0) + (state.reservedUsd?.[profile] ?? 0);
+    return call > 0 ? committed + call > cap + 1e-9 : committed >= cap;
+  }
+
+  /**
+   * The most a call of this size could cost on `profile`, in dollars: its input at the dearest input price (a cache
+   * write), the long-prompt price where its input passes that tier, and its whole output ceiling. 0 for an unpriced profile.
+   */
+  #bound(profile: string, { inputTokens, outputTokens }: CallEstimate): number {
+    const prices = this.#price(profile);
+    if (prices === null) return 0;
+    const tier = prices.longPrompt !== undefined && inputTokens > prices.longPrompt.aboveInputTokens ? prices.longPrompt : prices;
+    return (inputTokens * Math.max(tier.inputUsdPerMillion, tier.cacheWriteUsdPerMillion) + outputTokens * tier.outputUsdPerMillion) / 1_000_000;
   }
 
   #spent(state: ModelRouteState, profile: string): number | null { return this.#price(profile) === null ? null : Math.round((state.spentUsd[profile] ?? 0) * 100) / 100; }
@@ -207,7 +282,10 @@ export class ModelRoutes {
     if (this.#state !== undefined) return this.#state;
     const artifact = (await this.store.listArtifacts()).find(({ kind }) => kind === MODEL_ROUTES_KIND);
     const stored = artifact === undefined ? null : JSON.parse((await this.store.readArtifact(artifact.artifactId)).content) as Partial<ModelRouteState>;
-    this.#state = stored === null ? EMPTY : { ...EMPTY, ...stored, schemaVersion: 1 };
+    // What calls in flight held when the run last stopped may have been charged: it stays counted, as uncertain.
+    let uncertainUsd = stored?.uncertainUsd ?? {};
+    for (const [profile, usd] of Object.entries(stored?.reservedUsd ?? {})) if (usd > 0) uncertainUsd = add(uncertainUsd, profile, usd);
+    this.#state = stored === null ? EMPTY : { ...EMPTY, ...stored, reservedUsd: {}, uncertainUsd, schemaVersion: 1 };
     return this.#state;
   }
 
@@ -221,4 +299,11 @@ export class ModelRoutes {
     this.#queue = result.catch(() => undefined);
     return result;
   }
+}
+
+/** `record` with `usd` added to `profile`'s dollars; a sum within rounding of 0 is dropped. */
+function add(record: Readonly<Record<string, number>> | undefined, profile: string, usd: number): Readonly<Record<string, number>> {
+  const sum = (record?.[profile] ?? 0) + usd;
+  const rest = Object.fromEntries(Object.entries(record ?? {}).filter(([id]) => id !== profile));
+  return Math.abs(sum) < 1e-9 ? rest : { ...rest, [profile]: sum };
 }

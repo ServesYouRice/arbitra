@@ -317,11 +317,14 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
   const estimate = checkError === null && result?.estimateError === null ? result.estimate?.estimate : undefined;
   const summary = project === "" || estimate === undefined ? null
     : [counted(read?.files ?? estimate.files, alsoReadOf(draft).length === 0 ? "source file" : "file"), `${(read?.lines ?? estimate.lines).toLocaleString("en")} lines`, chosenTokens(draft, lines)].filter((words) => words !== null).join(" · ");
+  const missing = missingClis(environment, transports);
+  const visiblyBlocked = project !== "" && !checking && (checkError !== null || (fresh && result !== null && !startable(result, draft)));
+  const recheck = (): void => { loadEnvironment(true); loadWindows(true); void runCheck(); };
 
-  return <div className="new-run">
+  return <div className={justGo ? "new-run new-run--quick" : "new-run"}>
     <div className="page-head"><div className="page-head__text">
       <h1 className="page-title">{HEADING[mode]}</h1>
-      <p className="lead">{justGo ? "Pick a project. arbitra chooses how thorough, the lineup and what to read, and shows each choice and why before Start. It reads the project and never changes it."
+      <p className="lead">{justGo ? "Pick a project. arbitra reads it, never changes it, and shows scope, route and blockers before Start."
         : mode === "audit" ? "Pick a project and how thorough. arbitra reads the project and never changes it." : "Pick a project and say what to plan. arbitra reads the project and never changes it."}</p>
     </div></div>
     {loadError === null ? null : <p className="state" data-state="degraded" role="alert">The lineup could not be loaded · {loadError}</p>}
@@ -340,7 +343,6 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
     </Section>
 
     {justGo ? <Section title="Just go" id="chosen">
-      <p className="note">Chosen in code from the project and this computer, with no model call. Change any of them, or set up a feature or testing run, in the full form, which opens with these filled in.</p>
       {project === "" ? <p className="note">Choose the project first: the choices are made once it is read.</p>
         : <JustGo draft={draft} depth={chosenDepth} lineup={lineupChoice} windows={windows} files={files} exclude={exclude} suggested={result?.estimate?.suggestedLeaveOut ?? []}
           instructions={result?.estimate?.agentInstructions?.paths ?? null} onChange={changeChoices} />}
@@ -391,8 +393,12 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
 
     <Section title="This computer" id="computer" aside={<>
       {environment?.checkedAt === undefined ? null : <span className="note">checked {new Date(environment.checkedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}</span>}
-      <button className="button button--small" type="button" onClick={() => { loadEnvironment(true); loadWindows(true); void runCheck(); }}>Check again</button></>}>
-      <ThisComputer environment={environment} failure={environmentFailure} transports={transports} keyVariables={keyVariables} keyChecks={fresh ? result?.apiKeys ?? null : null} subscription={depthLineup} windows={windows} />
+      {visiblyBlocked ? null : <button className="button button--small" type="button" onClick={recheck}>Check again</button>}</>}>
+      {justGo ? <details className="fold" open={environmentFailure !== null || missing.length > 0}>
+        <summary>{environmentFailure !== null ? "CLI check failed · details" : environment === null ? "Checking CLIs on this computer…" : missing.length === 0 ? "CLIs signed in · details" : `${missingWords(missing)} · details`}</summary>
+        <ThisComputer environment={environment} failure={environmentFailure} transports={transports} keyVariables={keyVariables} keyChecks={fresh ? result?.apiKeys ?? null : null} subscription={depthLineup} windows={windows} />
+      </details>
+        : <ThisComputer environment={environment} failure={environmentFailure} transports={transports} keyVariables={keyVariables} keyChecks={fresh ? result?.apiKeys ?? null : null} subscription={depthLineup} windows={windows} />}
     </Section>
 
     {justGo ? null : <details className="more" id="more">
@@ -402,10 +408,11 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
     </details>}
 
     <section aria-label="start" className="start-bar" id="start" tabIndex={-1}>
-      <Readiness project={project} checking={checking || !fresh} error={checkError} result={fresh ? result : null} open={open} fillIn={mode === "audit" ? "thorough" : "what"} lines={read?.lines ?? null} missing={missingClis(environment, transports)} />
+      <Readiness project={project} checking={checking || !fresh} error={checkError} result={fresh ? result : null} open={open} fillIn={mode === "audit" ? "thorough" : "what"} lines={read?.lines ?? null} missing={missing} />
       <div className="actions">
-        {/* Just go starts only once it has chosen how thorough: a run never starts at a depth the page has not shown. */}
-        <button className="button button--primary" disabled={busy !== null || project === "" || justGo && (chosenDepth === null || draft["auditDepth"] !== chosenDepth.depth)} type="button" onClick={() => { void start(); }}>{busy === "starting" ? "starting" : busy === "saving" && naming === null ? "saving" : START[mode]}</button>
+        {/* While visibly blocked, the primary action re-checks instead of pretending Start can run; Start still validates server-side. */}
+        {visiblyBlocked ? <button className="button button--primary" disabled={busy !== null} type="button" onClick={recheck}>Check again</button>
+          : <button className="button button--primary" disabled={busy !== null || project === "" || justGo && (chosenDepth === null || draft["auditDepth"] !== chosenDepth.depth)} type="button" onClick={() => { void start(); }}>{busy === "starting" ? "starting" : busy === "saving" && naming === null ? "saving" : START[mode]}</button>}
         {justGo ? <button className="button" disabled={busy !== null} type="button" onClick={() => setQuick(false)}>Change these choices</button>
         : naming === null ? <button className="button" disabled={busy !== null} type="button" onClick={() => setNaming(loaded?.savedId != null ? loaded.name : `${project === "" ? "" : `${projectName(project)} · `}${String(draft["auditDepth"] ?? mode)}`)}>{loaded?.savedId != null ? `Save changes to “${loaded.name}”` : "Save as a lineup"}</button>
           : <span className="save-as">
@@ -575,15 +582,21 @@ function Readiness({ project, checking, error, result, open, fillIn, lines, miss
 function LineupChoice({ startKey, graph, loaded, configurations, onChoose }: { readonly startKey: string; readonly graph: string | null; readonly loaded: Loaded | null; readonly configurations: readonly { readonly id: string; readonly name: string }[]; readonly onChoose: (key: string) => void }): ReactElement {
   const cards = CARD_LINEUPS.has(startKey);
   const template = TEMPLATES.find(({ id }) => startKey === `template:${id}`);
+  const selectedLabel = startKey === "graph" ? `the saved graph ${graph ?? ""}`
+    : startKey.startsWith("run:") ? `the settings of run ${startKey.slice(4)}`
+    : cards ? "Claude Code and Codex, at the depth chosen above"
+    : configurations.find(({ id }) => `config:${id}` === startKey)?.name ?? template?.label ?? startKey;
   return <div className="lineup-choice">
     <label className="field">lineup
-      <select aria-label="lineup" value={cards ? "template:subscription-audit" : startKey} onChange={(event) => onChoose(event.target.value)}>
-        {startKey === "graph" ? <option value="graph">the saved graph {graph}</option> : null}
-        {startKey.startsWith("run:") ? <option value={startKey}>the settings of run {startKey.slice(4)}</option> : null}
-        <option value="template:subscription-audit">Claude Code and Codex, at the depth chosen above</option>
-        {configurations.length === 0 ? null : <optgroup label="saved lineups">{configurations.map(({ id, name }) => <option key={id} value={`config:${id}`}>{name}</option>)}</optgroup>}
-        <optgroup label="other lineups">{TEMPLATES.filter(({ id }) => !CARD_LINEUPS.has(`template:${id}`)).map(({ id, label }) => <option key={id} value={`template:${id}`}>{label}</option>)}</optgroup>
-      </select>
+      <span className="lineup-choice__control">
+        <select aria-label="lineup" title={selectedLabel} value={cards ? "template:subscription-audit" : startKey} onChange={(event) => onChoose(event.target.value)}>
+          {startKey === "graph" ? <option value="graph">the saved graph {graph}</option> : null}
+          {startKey.startsWith("run:") ? <option value={startKey}>the settings of run {startKey.slice(4)}</option> : null}
+          <option value="template:subscription-audit">Claude Code and Codex, at the depth chosen above</option>
+          {configurations.length === 0 ? null : <optgroup label="saved lineups">{configurations.map(({ id, name }) => <option key={id} value={`config:${id}`}>{name}</option>)}</optgroup>}
+          <optgroup label="other lineups">{TEMPLATES.filter(({ id }) => !CARD_LINEUPS.has(`template:${id}`)).map(({ id, label }) => <option key={id} value={`template:${id}`}>{label}</option>)}</optgroup>
+        </select>
+      </span>
     </label>
     {cards ? null : <p className="field__hint">{template?.description ?? (loaded === null ? "Loading the lineup." : startKey.startsWith("config:") ? `The saved lineup “${loaded.name}”.` : `Starting from ${loaded.source}.`)}</p>}
   </div>;

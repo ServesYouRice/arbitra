@@ -76,8 +76,8 @@ describe("a live run's progress, on its stages", () => {
     // The other finder goes on, and the later stages GPT-6.1 Sol plays a part in are not running yet.
     expect(within(stages).getByRole("button", { name: "Find issues · running · 1:05 · Opus 5.5 · xhigh · 22 parts read" })).toBeTruthy();
     expect(stages.querySelectorAll("[data-wait]")).toHaveLength(1);
-    const lines = screen.getByRole("list", { name: "model switches" });
-    expect(within(lines).getByText(`Codex's limit for GPT-6.1 Sol resets at ${formatTime(resetsAt)} (in 14 min); GPT-6.1 Sol waits and goes on at ${formatTime(until)}, while the rest of the run goes on.`)).toBeTruthy();
+    const waiting = screen.getByRole("group", { name: "provider wait" });
+    expect(within(waiting).getByText(`Codex's limit for GPT-6.1 Sol resets at ${formatTime(resetsAt)} (in 14 min); GPT-6.1 Sol waits and goes on at ${formatTime(until)}, while the rest of the run goes on.`)).toBeTruthy();
     stream.emit({ t: "model_wait_ended", runId: "run-1", profile: "auditor-b", outcome: "went_on", at: until });
     await waitFor(() => expect(stages.querySelectorAll("[data-wait]")).toHaveLength(0));
   });

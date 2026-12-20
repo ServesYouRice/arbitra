@@ -52,15 +52,29 @@ test.describe("New run's section strip", () => {
       await page.evaluate(() => window.scrollTo(0, 0));
       expect(await coveredControls(page), `new run at ${width}px`).toEqual([]);
     }
-    await page.setViewportSize({ width: 390, height: 844 });
-    expect(await strip.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      expect(await strip.evaluate((element) => element.scrollWidth - element.clientWidth), `strip at ${width}px`).toBe(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), `subscription audit at ${width}px`).toBe(0);
+      const lineup = page.getByLabel("lineup", { exact: true });
+      await lineup.focus();
+      const focusState = await lineup.evaluate((element) => ({
+        outlineStyle: getComputedStyle(element).outlineStyle,
+        right: element.getBoundingClientRect().right,
+        title: element.getAttribute("title"),
+      }));
+      expect(focusState.right, `lineup select fits at ${width}px`).toBeLessThanOrEqual(width);
+      expect(focusState.title).toBeTruthy();
+      expect(focusState.outlineStyle).toBe("solid");
+    }
     // A Feature lineup's longer name in its select once widened a phone's page in WebKit by 33px. A page of its own:
     // this one's lineup is edited (the arrow key chose a depth), so it asks before it is left.
     const feature = await page.context().newPage();
-    await feature.setViewportSize({ width: 390, height: 844 });
     await feature.goto("/?page=new-run&from=template:subscription-feature-interactive");
     await expect(feature.getByRole("navigation", { name: "sections" }).getByRole("link")).toHaveText(["1 Project", "2 What to plan", "3 What to read", "This computer", "Start"]);
-    expect(await feature.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    for (const width of [390, 320]) {
+      await feature.setViewportSize({ width, height: 844 });
+      expect(await feature.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), `feature lineup at ${width}px`).toBe(0);
+    }
   });
 });

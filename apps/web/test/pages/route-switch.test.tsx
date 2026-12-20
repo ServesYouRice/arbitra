@@ -40,6 +40,16 @@ describe("a run whose model switched route", () => {
     expect(within(switches).getByText(`Switched Opus 5.5 · xhigh from API key to Claude Code at ${formatTime("2026-11-11T08:14:00.000Z")}, credit out ($182 spent).`)).toBeTruthy();
   });
 
+  it("counts dollars that may have been charged apart from those spent", async () => {
+    // Review of December 12, 2026 (finding 6): replies with no usage counted nothing.
+    stubBrowser();
+    stubControlPlane({ "GET /runs/run-1": resource(), "GET /runs/run-1/overview": modelOverview({ configuration: CONFIGURATION }), "GET /runs/run-1/progress": finishedProgress(),
+      ...artifactRoutes("run-1", { "model-routes": { ...ROUTES, spentUsd: {}, unpricedCalls: { "auditor-a": 2 }, uncertainUsd: { "auditor-a": 1.2 } } }) });
+    visit("?run=run-1");
+    render(<App />);
+    await waitFor(() => { expect(screen.getByText(/^\$0\.00 · 2 calls reported no usage · up to \$1\.20 more may have been charged · priced as of 2026-11-11$/u)).toBeTruthy(); });
+  });
+
   it("says each optional step that did not wait for a model out of its allowance, beside the switches", async () => {
     // Observed live (November 11, 2026): one second opinion waited 3 h 04 on Codex's five-hour window.
     stubBrowser(); const stream = eventStream();
@@ -68,9 +78,10 @@ describe("a run whose model switched route", () => {
     await screen.findByRole("region", { name: "now" });
     const since = "2026-11-21T11:20:00.000Z"; const resetsAt = "2026-11-21T11:27:00.000Z"; const until = "2026-11-21T11:28:00.000Z";
     stream.emit({ t: "model_waiting", runId: "run-1", profile: "auditor-b", resetsAt, until, detail: "CLI_USAGE_LIMIT_REACHED", at: since });
-    const lines = await screen.findByRole("list", { name: "model switches" });
-    expect(within(lines).getByText(`Codex's limit for GPT-6.1 Sol resets at ${formatTime(resetsAt)}; GPT-6.1 Sol waits and goes on at ${formatTime(until)}, while the rest of the run goes on.`)).toBeTruthy();
+    const waiting = await screen.findByRole("group", { name: "provider wait" });
+    expect(within(waiting).getByText(`Codex's limit for GPT-6.1 Sol resets at ${formatTime(resetsAt)}; GPT-6.1 Sol waits and goes on at ${formatTime(until)}, while the rest of the run goes on.`)).toBeTruthy();
     stream.emit({ t: "model_wait_ended", runId: "run-1", profile: "auditor-b", outcome: "went_on", at: until });
+    const lines = await screen.findByRole("list", { name: "model switches" });
     expect(await within(lines).findByText(`GPT-6.1 Sol waited for Codex's limit to reset from ${formatTime(since)} to ${formatTime(until)}, then went on.`)).toBeTruthy();
     // A wait the run stopped during, as when arbitra itself was stopped: what a resume does.
     stream.emit({ t: "model_waiting", runId: "run-1", profile: "auditor-b", resetsAt: "2026-11-21T16:27:00.000Z", until: "2026-11-21T16:28:00.000Z", at: "2026-11-21T16:20:00.000Z" });
