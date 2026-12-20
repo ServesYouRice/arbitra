@@ -178,14 +178,16 @@ export function RouteNotes({ events, overview }: { readonly events: readonly Run
 }
 
 /** What the run's priced API profiles have spent (the `model-routes` artifact), or null before any has. */
-interface RouteRecord { readonly spentUsd?: Readonly<Record<string, number>>; readonly pricesAsOf?: string; readonly unpricedCalls?: Readonly<Record<string, number>> }
-function useApiSpend(runId: string, artifacts: readonly ArtifactDescriptor[] | null, refreshKey: unknown): { readonly total: number; readonly byProfile: readonly (readonly [string, number])[]; readonly pricesAsOf: string | null; readonly unpriced: number } | null {
+interface RouteRecord { readonly spentUsd?: Readonly<Record<string, number>>; readonly pricesAsOf?: string; readonly unpricedCalls?: Readonly<Record<string, number>>; readonly uncertainUsd?: Readonly<Record<string, number>> }
+/** `uncertain`: dollars that may have been charged and are not known (model-routes.ts), each call at the most it could cost. */
+function useApiSpend(runId: string, artifacts: readonly ArtifactDescriptor[] | null, refreshKey: unknown): { readonly total: number; readonly byProfile: readonly (readonly [string, number])[]; readonly pricesAsOf: string | null; readonly unpriced: number; readonly uncertain: number } | null {
   const { artifacts: api } = useApis();
   const present = artifacts === null || artifacts.some(({ kind }) => kind === "model-routes");
   const routes = useRunArtifact<RouteRecord>(api, present ? runId : null, "model-routes", refreshKey).value;
   const byProfile = Object.entries(routes?.spentUsd ?? {}).filter(([, usd]) => typeof usd === "number" && usd > 0);
-  if (byProfile.length === 0) return null;
-  return { total: byProfile.reduce((sum, [, usd]) => sum + usd, 0), byProfile, pricesAsOf: routes?.pricesAsOf ?? null, unpriced: Object.values(routes?.unpricedCalls ?? {}).reduce((sum, count) => sum + count, 0) };
+  const uncertain = Object.values(routes?.uncertainUsd ?? {}).reduce((sum, usd) => sum + (typeof usd === "number" ? usd : 0), 0);
+  if (byProfile.length === 0 && uncertain <= 0) return null;
+  return { total: byProfile.reduce((sum, [, usd]) => sum + usd, 0), byProfile, pricesAsOf: routes?.pricesAsOf ?? null, unpriced: Object.values(routes?.unpricedCalls ?? {}).reduce((sum, count) => sum + count, 0), uncertain };
 }
 
 function Restarted({ restarted }: { readonly restarted: RunProgress["restarted"] }): ReactElement {
@@ -391,7 +393,7 @@ export function RanFacts({ runId, mode, overview, progress, confirmed, critique,
     {full ? <h2 className="panel-title" id="ran-facts-title">Time, tokens and models</h2> : <h2 className="panel-title" id="ran-title">How it ran</h2>}
     <dl className="facts ran-facts">
       <div><dt>time</dt><dd>{time === null ? "not recorded" : `${duration(time.ms)}${perStage === null ? time.recorded ? "" : " from its start to its last record" : ` · ${perStage}`}`}</dd></div>
-      {spend === null ? null : <div><dt>API spend</dt><dd>{dollars(spend.total)}{` · ${spend.byProfile.map(([id, usd]) => `${dollars(usd)} ${modelName(String(record(record(overview?.configuration?.["models"])[id])["modelId"] ?? id))} (${id})`).join(", ")}`}{spend.unpriced > 0 ? ` · ${counted(spend.unpriced, "call")} reported no usage and ${spend.unpriced === 1 ? "is" : "are"} not counted` : ""}{spend.pricesAsOf === null ? "" : ` · priced as of ${spend.pricesAsOf}`}</dd></div>}
+      {spend === null ? null : <div><dt>API spend</dt><dd>{dollars(spend.total)}{spend.byProfile.length === 0 ? "" : ` · ${spend.byProfile.map(([id, usd]) => `${dollars(usd)} ${modelName(String(record(record(overview?.configuration?.["models"])[id])["modelId"] ?? id))} (${id})`).join(", ")}`}{spend.unpriced > 0 ? ` · ${counted(spend.unpriced, "call")} reported no usage${spend.uncertain > 0 ? "" : ` and ${spend.unpriced === 1 ? "is" : "are"} not counted`}` : ""}{spend.uncertain > 0 ? ` · up to ${dollars(spend.uncertain)} more may have been charged` : ""}{spend.pricesAsOf === null ? "" : ` · priced as of ${spend.pricesAsOf}`}</dd></div>}
       <div><dt>tokens</dt><dd>{scripted ? "none: scripted detectors call no model" : tokensUsed === null ? "not recorded" : `${tokenWords(tokensUsed)}${confirmed?.tokensPerConfirmed == null ? "" : ` · ${tokenWords(confirmed.tokensPerConfirmed)} per confirmed issue`}${(progress?.tokens.callsWithoutUsage ?? 0) > 0 ? ` · ${counted(progress?.tokens.callsWithoutUsage ?? 0, "call")} reported none` : ""}`}</dd></div>
       {mode !== "audit" ? null : scripted ? <><div><dt>found issues</dt><dd>scripted detectors, no model calls</dd></div>{reviewed}</> : <>
         {auditors.length === 0 ? null : <div><dt>found issues</dt><dd>{covered ? <ul aria-label="finders" className="plain-list">{auditors.map((finder) => <li key={finder}>{finder}</li>)}</ul> : auditors.join(", ")}</dd></div>}
