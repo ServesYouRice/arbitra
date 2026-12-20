@@ -335,19 +335,24 @@ export class ModelActivities {
     }
     // A finder left out of the run answers from what it recorded only.
     if (this.#leftOut.has(input.modelProfileId)) throw new ProviderInvocationFailure(`${FINDER_LEFT_OUT}: ${input.modelProfileId} was left out of the run`, 0, "LEFT_OUT", FINDER_LEFT_OUT);
-    // The profile that answers: the one the stage asked for, or its fallback once its account has run out. A run whose
-    // profiles are all out pauses here, before anything is sent.
-    let route = await this.#routes.route(input.modelProfileId, input.effort);
+    const maximumOutputTokens = input.maximumOutputTokens ?? outputCeiling(this.#config, input.modelProfileId);
+    // UTF-8 bytes at the run's rate provide an admission estimate, not actual token usage. Input admitted as
+    // required is counted at its own rate here too, or the provider pool would refuse what the stage admitted.
+    const rates = inputBytesPerToken(this.#config);
+    const estimatedInput = Math.ceil(Buffer.byteLength(JSON.stringify({ messages, tools: input.tools ?? [] }), "utf8") / (input.admittedAsRequired === true ? rates.required : rates.usual));
+    const estimatedTokens = estimatedInput + maximumOutputTokens;
+    const estimate = { inputTokens: estimatedInput, outputTokens: maximumOutputTokens };
+    // The profile that answers: the one the stage asked for, or its fallback once its account has run out or its dollar
+    // limit could not take this call. A run whose profiles are all out pauses here, before anything is sent. What the
+    // call could cost is held against a dollar limit until it is settled (ModelRoutes).
+    await this.#routes.route(input.modelProfileId, input.effort);
     // Record identity before spend so a failed or interrupted activity cannot be
     // resumed with a different prompt/profile under the same durable activity ID.
     const identity = await this.read(`${key}-input`) as { fingerprint?: unknown; protocol?: unknown; modelProfileId?: unknown; messages?: unknown; tools?: unknown } | null;
     if (identity !== null && identity.fingerprint !== fingerprint && identity.fingerprint !== legacy && !sameRequest(identity, { protocol: input.protocol, modelProfileId: input.modelProfileId, messages, tools: input.tools ?? [] })) throw await this.#inputChanged(input.activityId);
     const requestArtifact = await this.store.publish(`${key}-input`, { activityId: input.activityId, fingerprint, protocol: input.protocol, modelProfileId: input.modelProfileId, messages, tools: input.tools ?? [] });
-    const maximumOutputTokens = input.maximumOutputTokens ?? outputCeiling(this.#config, input.modelProfileId);
-    // UTF-8 bytes at the run's rate provide an admission estimate, not actual token usage. Input admitted as
-    // required is counted at its own rate here too, or the provider pool would refuse what the stage admitted.
-    const rates = inputBytesPerToken(this.#config);
-    const estimatedTokens = Math.ceil(Buffer.byteLength(JSON.stringify({ messages, tools: input.tools ?? [] }), "utf8") / (input.admittedAsRequired === true ? rates.required : rates.usual)) + maximumOutputTokens;
+    // Held last, once nothing before the call can fail: a hold nobody settles would count as possibly charged.
+    let { route, heldUsd: held } = await this.#routes.admit(input.modelProfileId, input.effort, estimate);
     let result: ModelInvocationResult | undefined;
     let value: T;
     let outputValidated = false;
@@ -372,15 +377,19 @@ export class ModelActivities {
         try { result = await this.#send(input, messages, route, estimatedTokens, maximumOutputTokens, fingerprint, key); break; }
         catch (error) {
           if (!(error instanceof ProviderUsageLimitError) || input.signal.aborted) throw error;
+          // Refused for its account's limit, the call used nothing: what it held is let go.
+          await this.#routes.release(route, held);
+          held = 0;
           const resetIn = error.retryAfterMs;
           const next = await this.#routes.exhausted(route, error, input.effort, resetIn !== null && this.#mayWait(waited, resetIn));
           if (next === null) throw waited.count === 0 ? error : new UsageLimitAfterWaitError(error, waited.ms);
-          if (next !== "wait") { route = next.route; continue; }
+          if (next !== "wait") { ({ route, heldUsd: held } = await this.#routes.admit(next.route, input.effort, estimate)); continue; }
           const now = this.#clock.now();
           await this.#waitForReset(input, route, { resetsAt: now + (resetIn ?? 0), until: now + (resetIn ?? 0) + AFTER_RESET_MS }, error.message, waited);
         }
       }
-      costUsd = await this.#routes.charge(route, result.response.usage, input.effort);
+      costUsd = await this.#routes.charge(route, result.response.usage, input.effort, held);
+      held = 0;
       const harnessTurn = input.responseMode === "harness_turn";
       if (!harnessTurn && result.response.refusal !== null) throw new Error("MODEL_ACTIVITY_REFUSED");
       if (!harnessTurn && result.response.toolCalls.length > 0) throw new Error("MODEL_ACTIVITY_UNEXPECTED_TOOL_CALLS");
@@ -397,6 +406,13 @@ export class ModelActivities {
       outputArtifactRef = (await this.store.artifacts.put({ fingerprint, value }, "json", { durability: "expensive" })).relativePath;
     } catch (error) {
       failure = error;
+      // A call that failed after it was sent may have been charged, unless each attempt provably used nothing.
+      if (held > 0) {
+        const attempts = this.#traces.get(input.activityId) ?? [];
+        const usedNothing = error instanceof ProviderBudgetSuspendedError || attempts.every((entry) => entry.outcome === "completed" || entry.released !== undefined);
+        await (usedNothing ? this.#routes.release(route, held) : this.#routes.unknown(route, held)).catch(() => undefined);
+        held = 0;
+      }
       // A response cut at the output ceiling is incomplete, not merely malformed.
       if (error instanceof ProviderInvocationFailure && error.causeCode === "OUTPUT_LIMIT" || error instanceof BatchItemFailedError && error.code === "OUTPUT_LIMIT") throw new ModelOutputLimitError(input.activityId);
       // A call past its time limit that the provider did not send again: the stage that made it splits it.

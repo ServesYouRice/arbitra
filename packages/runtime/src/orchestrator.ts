@@ -714,6 +714,12 @@ export class Orchestrator {
     catch { return false; }
   }
 
+  /** The digest of the files the run read (its snapshot), which a saved plan's manifest records. */
+  async repositoryDigest(runId: string): Promise<string> {
+    await this.#requireRun(runId);
+    return (await new RunStore(this.#runsDirectory, runId).loadContext()).repositoryDigest;
+  }
+
   /** The run's repository as it is now, in the modules discovery packs; empty when it can no longer be read. */
   async modules(runId: string): Promise<readonly { readonly id: string; readonly files: readonly string[] }[]> {
     await this.#requireRun(runId);

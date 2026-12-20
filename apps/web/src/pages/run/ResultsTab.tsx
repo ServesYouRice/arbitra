@@ -128,7 +128,7 @@ function Carried({ runId, record, outline, known, again }: { readonly runId: str
       <p className="data">From <code>{record.relative}/results.json</code> · last written {formatTime(record.modifiedAt)}</p>
       <div className="verdicts">
         <div className="verdict"><span className="verdict__count">{summary.results["fixed"] ?? 0}</span><span className="verdict__words">fixed, of {summary.issues}</span></div>
-        <div className="verdict"><span className="verdict__count">{summary.provenByFailingTest}</span><span className="verdict__words">proven by a test that failed first</span></div>
+        <div className="verdict"><span className="verdict__count">{summary.provenByFailingTest}</span><span className="verdict__words">failed first, as the agent reports</span></div>
         <div className="verdict"><span className="verdict__count">{summary.results["no_change_needed"] ?? 0}</span><span className="verdict__words">no change needed</span></div>
         <div className="verdict"><span className="verdict__count">{summary.foundWhileFixing.reported}</span><span className="verdict__words">more defects found while fixing</span></div>
       </div>

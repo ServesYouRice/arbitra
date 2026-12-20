@@ -54,7 +54,7 @@ export function PlanTab({ runId, overview, artifacts, refreshKey, selectedTask, 
   const questions = plan.value.unresolvedQuestions.filter(({ blocking }) => blocking).length;
   const draft = isDraftPlan({ state: overview?.state ?? null, questions, reasons: overview?.gate?.reasons ?? [] });
   return <div className="summary plan-tab">
-    <PlanCard runId={runId} plan={plan.value} questions={questions} draft={draft} onPlanTab />
+    <PlanCard runId={runId} plan={plan.value} questions={questions} draft={draft} onPlanTab scripted={overview?.executor === "scripted"} />
     {outline.value === null ? <p className="state" data-state={outline.error === null ? "unexamined" : "degraded"} role={outline.error === null ? "status" : undefined}>{outline.error === null ? "reading the order of work" : `The order of work could not be read (${outline.error}).`}</p>
       : <Work runId={runId} outline={outline.value} tasks={plan.value.tasks} results={results.value?.results ?? null} configuration={overview?.configuration ?? null} asking={asking} selectedTask={selectedTask} onSelectTask={onSelectTask} onOrder={onOrder} />}
     {critique === null || critique.items.length === 0 ? null : <details className="disclosure plan-review">

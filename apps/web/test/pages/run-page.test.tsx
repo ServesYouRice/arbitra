@@ -149,6 +149,33 @@ describe("the run page", () => {
     expect(within(plan).getByText("The plan lists every open issue. A public repository that commits it publishes them all.")).toBeTruthy();
   });
 
+  it("offers Save again beside a copy saved only in part, and not before it has looked", async () => {
+    // Review of December 12, 2026 (finding 8): a folder an interrupted save left read as saved, which hid Save.
+    stubBrowser();
+    let answer: (value: Response) => void = () => undefined;
+    const looked = new Promise<Response>((resolve) => { answer = resolve; });
+    stubControlPlane({ "GET /runs/run-1": resource(), "GET /runs/run-1/overview": overview(), "GET /runs/run-1/metrics": metrics(), ...artifactRoutes("run-1"),
+      "GET /handoff/runs/run-1": () => looked });
+    visit("?run=run-1");
+    render(<App />);
+    const plan = await screen.findByRole("region", { name: "The plan is ready · 1 task for 1 issue" });
+    expect((within(plan).getByRole("button", { name: "Save the plan into the project" }) as HTMLButtonElement).disabled).toBe(true);
+    answer(new Response(JSON.stringify({ saved: [{ directory: "/work/fixture/.arbitra/plans/2026-10-24-run1", relative: ".arbitra/plans/2026-10-24-run1", savedAt: "2026-10-24T09:00:00.000Z", state: "incomplete", missing: ["README.md", "prompts"], changed: [] }] }), { status: 200, headers: { "content-type": "application/json" } }));
+    await waitFor(() => expect((within(plan).getByRole("button", { name: "Save the plan into the project" }) as HTMLButtonElement).disabled).toBe(false));
+    expect(within(plan).queryByText("Saved in the project")).toBeNull();
+    expect(within(plan).getByText("An earlier save is incomplete: .arbitra/plans/2026-10-24-run1 lacks README.md and prompts. It is not a plan to carry out; save again for a whole one.")).toBeTruthy();
+  });
+
+  it("says which saved files were changed since", async () => {
+    stubBrowser();
+    stubControlPlane({ "GET /runs/run-1": resource(), "GET /runs/run-1/overview": overview(), "GET /runs/run-1/metrics": metrics(), ...artifactRoutes("run-1"),
+      "GET /handoff/runs/run-1": { saved: [{ directory: "/work/fixture/.arbitra/plans/2026-10-24-run1", relative: ".arbitra/plans/2026-10-24-run1", savedAt: "2026-10-24T09:00:00.000Z", state: "changed", missing: [], changed: ["README.md"] }] } });
+    visit("?run=run-1");
+    render(<App />);
+    const plan = await screen.findByRole("region", { name: "The plan is ready · 1 task for 1 issue" });
+    expect(await within(plan).findByText("Changed since it was saved: README.md.")).toBeTruthy();
+  });
+
   it("watches a running audit: the step and its time, what it has read and found, the stages with the finders side by side, and the calls started again", async () => {
     stubBrowser();
     stubControlPlane({ "GET /runs/run-1": resource({ state: "DISCOVERY_RUNNING", resumable: true, workflow: BALANCED_WORKFLOW }), "GET /runs/run-1/overview": modelOverview({ state: "DISCOVERY_RUNNING", gate: null, live: true }),
