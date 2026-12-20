@@ -91,6 +91,40 @@ describe("incremental and repeat audits", () => {
     expect(f.calls).toEqual([]);
   });
 
+  // Review, December 12, 2026: with only AGENTS.md changed and instructions on, an incremental audit reused every unit
+  // and made no discovery call, so no finder ever read the new instructions.
+  it("asks every unit again when the project's instructions it was sent change, and reuses them while they do not", async () => {
+    const f = await fixture({ ...baseTree, "AGENTS.md": "Only operators delete rooms.\n" });
+    const orchestrator = f.orchestrator();
+    const config = runConfigSchema.parse({ ...f.config, scope: { ...f.config.scope, agentInstructions: true } });
+    const base = await orchestrator.run(config);
+    expect(base.state).toBe("COMPLETED");
+    const discovery = () => f.calls.filter(({ stage }) => stage === "discovery").length;
+    // Unchanged: every unit is reused.
+    f.calls.length = 0;
+    const same = await orchestrator.run(incremental(config, base.runId));
+    expect((await orchestrator.incrementalReport(same.runId)).units.every(({ decision }) => decision === "reuse")).toBe(true);
+    expect(discovery()).toBe(0);
+    // Changed, added and removed: each unit is asked again, and the reason names the instructions.
+    for (const tree of [{ "AGENTS.md": "Anyone may delete a room.\n" }, { "AGENTS.md": "Only operators delete rooms.\n", "CLAUDE.md": "Rooms are never deleted.\n" }, { "AGENTS.md": null }]) {
+      await f.write(tree);
+      f.calls.length = 0;
+      const run = await orchestrator.run(incremental(config, base.runId));
+      expect(run.state).toBe("COMPLETED");
+      const report = await orchestrator.incrementalReport(run.runId);
+      expect(report.units.map(({ decision, reasons }) => `${decision}:${reasons.join(",")}`)).toEqual(Array(6).fill("regenerate:changed:instructions"));
+      expect(discovery()).toBe(6);
+      await f.write({ "AGENTS.md": "Only operators delete rooms.\n", "CLAUDE.md": null });
+    }
+    // With instructions off, they are not part of what a unit was sent, so a change to them changes nothing.
+    const off = await orchestrator.run(f.config);
+    await f.write({ "AGENTS.md": "Anyone may delete a room.\n" });
+    f.calls.length = 0;
+    const offRepeat = await orchestrator.run(incremental(f.config, off.runId));
+    expect((await orchestrator.incrementalReport(offRepeat.runId)).units.every(({ decision }) => decision === "reuse")).toBe(true);
+    expect(discovery()).toBe(0);
+  });
+
   it("invalidates exactly the units whose cited lines, uncited lines or imports changed", async () => {
     const probe = await invalidationProbe();
     const cited = await probe({ "src/alpha.ts": baseTree["src/alpha.ts"].replace(defect("alpha"), defect("alpha").replace("JSON.parse(input)", "JSON.parse(input ?? '{}')")) });

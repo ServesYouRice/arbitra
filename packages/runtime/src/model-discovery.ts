@@ -19,7 +19,7 @@ import { sharedLimit, sideBySide } from "./side-by-side.js";
 import { unframedQuote, widenToQuote } from "./evidence-grounding.js";
 import type { DiscoveryUnit, DiscoveryUnitHooks } from "./incremental-audit.js";
 import { INSTRUCTION_SHAPED_TEXT_RULE } from "./prompt-conventions.js";
-import { AGENT_INSTRUCTIONS_MAXIMUM_BYTES, AGENT_INSTRUCTIONS_RULE, agentInstructionsInput, type AgentInstructionsInput } from "./agent-instructions.js";
+import { AGENT_INSTRUCTIONS_RULE, discoveryInstructionsInput, type AgentInstructionsInput } from "./agent-instructions.js";
 import { REPOSITORY_INDEX_KIND_PREFIX, REPOSITORY_INDEX_MAXIMUM_BYTES, repositoryIndex, type RepositoryIndex } from "./repository-index.js";
 import type { ReadsBeyondUnit } from "./snapshot-tools.js";
 
@@ -285,7 +285,7 @@ export async function discoverWithModel(options: ModelDiscoveryOptions): Promise
   const maximum = options.maximumInputTokens;
   const index = repositoryIndex(options.snapshot, maximum === undefined ? REPOSITORY_INDEX_MAXIMUM_BYTES : Math.min(REPOSITORY_INDEX_MAXIMUM_BYTES, Math.floor(maximum / 4)));
   // The project's instructions for coding agents go with every unit too, at most an eighth of what a unit may hold.
-  const instructions = agentInstructionsInput(options.snapshot.instructions ?? [], maximum === undefined ? AGENT_INSTRUCTIONS_MAXIMUM_BYTES : Math.min(AGENT_INSTRUCTIONS_MAXIMUM_BYTES, Math.floor(maximum / 8)));
+  const instructions = discoveryInstructionsInput(options.snapshot.instructions ?? [], maximum);
   // Kept so an incremental run can send a unit it reuses the index (and instructions) this run sent it. As text: a
   // stored object comes back with its keys sorted, and the request would differ.
   await options.store.publish(`${REPOSITORY_INDEX_KIND_PREFIX}${options.auditorId}`, { json: JSON.stringify(index), ...(instructions === null ? {} : { instructions: JSON.stringify(instructions) }) }, options.auditorId);

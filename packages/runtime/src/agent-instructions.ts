@@ -36,6 +36,14 @@ export interface SentInstructions { readonly path: string; readonly text: string
 export interface AgentInstructionsInput { readonly instructionFiles: readonly SentInstructions[]; readonly notSentForRoom?: readonly string[] }
 
 /**
+ * What each discovery unit is sent of the instructions: at most an eighth of what a unit may hold. An incremental run
+ * compares this, as sent, to tell whether a unit's base saw the same instructions (incremental-audit.ts).
+ */
+export function discoveryInstructionsInput(files: readonly SourceFile[], maximumInputTokens: number | undefined): AgentInstructionsInput | null {
+  return agentInstructionsInput(files, maximumInputTokens === undefined ? AGENT_INSTRUCTIONS_MAXIMUM_BYTES : Math.min(AGENT_INSTRUCTIONS_MAXIMUM_BYTES, Math.floor(maximumInputTokens / 8)));
+}
+
+/**
  * The instruction files within `maximumBytes`, nearest the root first. A file that does not fit whole is cut after its
  * last line that fits, and says how many of its lines were sent; the files after it are named as not sent for room. Null when
  * there are none.
