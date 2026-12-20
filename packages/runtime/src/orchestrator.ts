@@ -643,7 +643,7 @@ export class Orchestrator {
     finally { this.#unclaim(runId); }
   }
 
-  async #resume(runId: string, { maximumTokens, leaveOut, skipBelowPlanScope, reassign, addFallbacks, maximumCostUsd }: ResumeOptions): Promise<RunResource> {
+  async #resume(runId: string, { by, maximumTokens, leaveOut, skipBelowPlanScope, reassign, addFallbacks, maximumCostUsd }: ResumeOptions): Promise<RunResource> {
     const previous = await this.status(runId);
     if (!previous.resumable) throw new Error(`RUN_NOT_RESUMABLE:${runId}`);
     const store = new RunStore(this.#runsDirectory, runId);
@@ -687,7 +687,10 @@ export class Orchestrator {
     const seed = modelReplay && sourceStore !== undefined ? new ReplaySeed(sourceStore, store, await resumableReplayContract(store, storedContext)) : undefined;
     // A discovery left unfinished under an earlier production-audit is refused here, before the run starts again.
     if (storedContext.modelConfiguration?.mode === "audit" && reused === undefined) await assertDiscoveryResumable(store, context.auditors.map(({ auditorId }) => auditorId));
-    if (storedContext !== loaded) await store.replaceContext(storedContext);
+    if (storedContext !== loaded) {
+      await store.replaceContext(storedContext);
+      await recordResumeChanges(store, by ?? "unnamed", loaded, storedContext);
+    }
     const units = storedContext.modelConfiguration?.mode === "audit" && reused === undefined ? await this.#resumeUnits(store, snapshot, storedContext.repositoryDigest) : undefined;
     const { runner, close } = this.#runner(store, context, reused, storedContext.modelConfiguration, storedContext.checkpointPolicy, seed, units);
     const handle = runner.resume(runId);
@@ -1689,7 +1692,39 @@ async function approvedRequirements(source: RunStore, sourceConfig: RunConfig, c
  * run has charged stays charged, and every other setting stays the one it started with.
  */
 /** What a resume may change first: see `Orchestrator.resume`. */
-export interface ResumeOptions { readonly maximumTokens?: number; readonly leaveOut?: readonly string[]; readonly skipBelowPlanScope?: boolean; readonly reassign?: RoleReassignment; readonly addFallbacks?: AddedFallbacks; readonly maximumCostUsd?: Readonly<Record<string, number>> }
+export interface ResumeOptions {
+  /** Who asked for the options, recorded with what they changed (`resume-changes`); arbitra has no accounts, so this names the way in. */
+  readonly by?: string;
+  readonly maximumTokens?: number; readonly leaveOut?: readonly string[]; readonly skipBelowPlanScope?: boolean; readonly reassign?: RoleReassignment; readonly addFallbacks?: AddedFallbacks; readonly maximumCostUsd?: Readonly<Record<string, number>> }
+
+/** The run's record of what each accepted resume changed (artifact `resume-changes`), oldest first. */
+export const RESUME_CHANGES_KIND = "resume-changes";
+
+/**
+ * Adds to the run's record what a resume changed of its limits, finders, roles and fallbacks, each from and to, with who
+ * asked (review, December 12, 2026: a raised limit left no trace of its earlier value or of who raised it).
+ */
+async function recordResumeChanges(store: RunStore, by: string, before: StoredRunContext, after: StoredRunContext): Promise<void> {
+  const execution = (context: StoredRunContext) => (context.modelConfiguration?.workflow["modelExecution"] ?? {}) as Record<string, unknown>;
+  const options: readonly (readonly [string, (context: StoredRunContext) => unknown])[] = [
+    ["maximumTokens", (context) => execution(context)["maximumTokens"] ?? null],
+    ["maximumCostUsd", (context) => execution(context)["maximumCostUsd"] ?? null],
+    ["leftOutFinders", (context) => context.leftOutFinders ?? []],
+    ["belowPlanScope", (context) => context.modelConfiguration?.verification.belowPlanScope ?? null],
+    ["roles", (context) => execution(context)["roles"] ?? null],
+    ["fallbacks", (context) => execution(context)["fallbacks"] ?? null],
+    ["models", (context) => Object.keys(context.modelConfiguration?.models ?? {}).sort()],
+  ];
+  const changed = options.flatMap(([option, read]) => {
+    const from = read(before); const to = read(after);
+    return JSON.stringify(from) === JSON.stringify(to) ? [] : [{ option, from, to }];
+  });
+  if (changed.length === 0) return;
+  const recorded = (await store.listArtifacts()).find(({ kind }) => kind === RESUME_CHANGES_KIND);
+  const earlier = recorded === undefined ? [] : (JSON.parse((await store.readArtifact(recorded.artifactId)).content) as { changes: unknown[] }).changes;
+  // arbitra-determinism: allow -- when an operator's change was made, stamped at the composition boundary
+  await store.publish(RESUME_CHANGES_KIND, { changes: [...earlier, { at: new Date().toISOString(), by, changed }] });
+}
 
 /**
  * Fallback routes a resume adds (`addFallbacks`): profiles under new names with their endpoints, and the profile each

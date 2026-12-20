@@ -107,7 +107,11 @@ runtime, so a cancelled run stops paying rather than finishing quietly in the ba
 ## Resume checks
 
 A resumed run uses the configuration, graph definition and checkpoint policy saved with it,
-never the current configuration. Two checks refuse to continue on inputs that moved, because the
+never the current configuration. A resume may change some of it (a token limit, cost caps,
+finders left out, roles, fallbacks): the change is made in memory and saved only once every
+check below has passed, so a refused resume changes nothing. Each change saved is added to the
+run's `resume-changes` artifact, from and to, with who asked: `operator` for the control plane
+(the web app or the HTTP API), since arbitra has no accounts. Two checks refuse to continue on inputs that moved, because the
 resumed half would not be comparable to the first:
 
 - **Repository.** Resume, Audit replay and the Feature requirements operations take a new

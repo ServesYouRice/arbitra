@@ -32,8 +32,13 @@ describe("a refused resume", () => {
     expect(await runDigest(f.root, failed.runId)).toBe(before);
     // Put back, the same resume is taken and saved.
     await f.write({ "pkg/gamma.ts": tree["pkg/gamma.ts"] });
-    await orchestrator.resume(failed.runId, { maximumTokens: 50_012_345 });
+    await orchestrator.resume(failed.runId, { maximumTokens: 50_012_345, by: "operator" });
     await orchestrator.wait(failed.runId);
     expect(((await orchestrator.overview(failed.runId)).configuration as unknown as { workflow: { modelExecution: { maximumTokens: number } } }).workflow.modelExecution.maximumTokens).toBe(50_012_345);
+    // What the resume changed is recorded, from and to, with who changed it; a refused resume recorded nothing.
+    const changes = (await orchestrator.artifacts(failed.runId)).filter(({ kind }) => kind === "resume-changes");
+    expect(changes).toHaveLength(1);
+    const recorded = JSON.parse((await orchestrator.artifact(failed.runId, changes[0]?.artifactId ?? "") as { content: string }).content) as { changes: unknown[] };
+    expect(recorded.changes).toEqual([{ at: expect.any(String) as unknown, by: "operator", changed: [{ option: "maximumTokens", from: 50_000_000, to: 50_012_345 }] }]);
   });
 });

@@ -80,7 +80,8 @@ export function controlPlaneCore(orchestrator: Orchestrator) {
       // `selection` is what the page's check showed; a run that would read other files is refused before it exists.
       start: async (body: unknown) => { const request = await configured(body); return orchestrator.start(request.config, request.repository, (body as { selection?: CheckedSelection }).selection); },
       status: (id: string) => orchestrator.status(id),
-      resume: (id: string, body?: unknown) => orchestrator.resume(id, { ...raisedLimit(body), ...leftOut(body), ...belowPlanScope(body), ...reassigned(body), ...addedFallbacks(body), ...costCaps(body) }),
+      // arbitra has no accounts: whoever changes a run's limits on a resume came through the control plane (web app or HTTP API).
+      resume: (id: string, body?: unknown) => orchestrator.resume(id, { by: "operator", ...raisedLimit(body), ...leftOut(body), ...belowPlanScope(body), ...reassigned(body), ...addedFallbacks(body), ...costCaps(body) }),
       events: (id: string) => orchestrator.events(id),
       cancel: async (id: string) => orchestrator.cancel(id),
       respondCheckpoint: (id: string, checkpointId: string, body: unknown) => orchestrator.respondCheckpoint(id, checkpointId, body),
