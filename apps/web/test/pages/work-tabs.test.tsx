@@ -226,7 +226,7 @@ describe("the Plan tab", () => {
     stubControlPlane(routes());
     visit("?run=run-1&view=plan");
     render(<App />);
-    const card = await screen.findByRole("region", { name: "The plan is ready · 3 tasks for 3 issues" });
+    const card = await screen.findByRole("region", { name: "Draft plan · 3 tasks for 3 issues" });
     expect(within(card).getByRole("button", { name: "Save the plan into the project" })).toBeTruthy();
     // On the Plan tab the card does not send the person to the Plan tab.
     expect(within(card).queryByRole("link", { name: "Read it first" })).toBeNull();
@@ -258,7 +258,7 @@ describe("the Plan tab", () => {
         return { directory: "/work/app/.arbitra/plans/2026-10-25-run1", files: ["README.md"], premises: { named: 120, notFound: 7, prompts: 3 } }; } }));
     visit("?run=run-1&view=plan");
     render(<App />);
-    const card = await screen.findByRole("region", { name: "The plan is ready · 3 tasks for 3 issues" });
+    const card = await screen.findByRole("region", { name: "Draft plan · 3 tasks for 3 issues" });
     fireEvent.click(await within(card).findByRole("button", { name: "Save the plan into the project" }));
     expect(await within(card).findByText("/work/app/.arbitra/plans/2026-10-25-run1")).toBeTruthy();
     expect(within(card).getByText(/^Next: open the project in Claude Code or Codex/u)).toBeTruthy();

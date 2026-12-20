@@ -68,9 +68,10 @@ describe("a run whose model switched route", () => {
     await screen.findByRole("region", { name: "now" });
     const since = "2026-11-21T11:20:00.000Z"; const resetsAt = "2026-11-21T11:27:00.000Z"; const until = "2026-11-21T11:28:00.000Z";
     stream.emit({ t: "model_waiting", runId: "run-1", profile: "auditor-b", resetsAt, until, detail: "CLI_USAGE_LIMIT_REACHED", at: since });
-    const lines = await screen.findByRole("list", { name: "model switches" });
-    expect(within(lines).getByText(`Codex's limit for GPT-6.1 Sol resets at ${formatTime(resetsAt)}; GPT-6.1 Sol waits and goes on at ${formatTime(until)}, while the rest of the run goes on.`)).toBeTruthy();
+    const waiting = await screen.findByRole("group", { name: "provider wait" });
+    expect(within(waiting).getByText(`Codex's limit for GPT-6.1 Sol resets at ${formatTime(resetsAt)}; GPT-6.1 Sol waits and goes on at ${formatTime(until)}, while the rest of the run goes on.`)).toBeTruthy();
     stream.emit({ t: "model_wait_ended", runId: "run-1", profile: "auditor-b", outcome: "went_on", at: until });
+    const lines = await screen.findByRole("list", { name: "model switches" });
     expect(await within(lines).findByText(`GPT-6.1 Sol waited for Codex's limit to reset from ${formatTime(since)} to ${formatTime(until)}, then went on.`)).toBeTruthy();
     // A wait the run stopped during, as when arbitra itself was stopped: what a resume does.
     stream.emit({ t: "model_waiting", runId: "run-1", profile: "auditor-b", resetsAt: "2026-11-21T16:27:00.000Z", until: "2026-11-21T16:28:00.000Z", at: "2026-11-21T16:20:00.000Z" });

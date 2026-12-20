@@ -13,7 +13,7 @@ describe("the browser tab's title", () => {
     stubControlPlane({ "GET /repositories/selected": { repository: "/work/fixture" }, "GET /runs": [listItem()], "GET /runs/run-1": resource(), "GET /runs/run-1/overview": overview(), ...artifactRoutes("run-1") });
     render(<App />);
     await waitFor(() => expect(document.title).toBe("Runs · arbitra"));
-    fireEvent.click(await screen.findByRole("link", { name: "open run run-1" }));
+    fireEvent.click(await screen.findByRole("link", { name: "fixture, open run run-1" }));
     await waitFor(() => expect(document.title).toBe("done · fixture · arbitra"));
     // Another tab of the same run keeps the run's title.
     fireEvent.click(screen.getByRole("navigation", { name: "run views" }).querySelector("a[href$='view=issues']") as HTMLElement);

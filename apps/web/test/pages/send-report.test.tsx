@@ -74,7 +74,7 @@ describe("the report to send the developer", () => {
       "POST /handoff/runs/run-1": () => { saved.push({ directory: "/work/fixture/.arbitra/plans/2026-10-25-run1", relative: ".arbitra/plans/2026-10-25-run1", savedAt: "2026-10-25T09:30:00.000Z" }); return { directory: saved[0]?.directory, files: ["README.md"] }; } });
     visit("?run=run-1");
     render(<App />);
-    const plan = await screen.findByRole("region", { name: "The plan is ready · 1 task for 1 issue" });
+    const plan = await screen.findByRole("region", { name: "Draft plan · 1 task for 1 issue" });
     const box = within(plan).getByRole("checkbox", { name: "Also send the run's report to the developer when I save" }) as HTMLInputElement;
     expect(box.checked).toBe(false);
     fireEvent.click(box);

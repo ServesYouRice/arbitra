@@ -3,10 +3,11 @@ import { Fragment, useMemo, useState, type ReactElement } from "react";
 import { useLoaded, type PlanOutline, type PlanResultRecord } from "../../api/runs.js";
 import { useApis } from "../../app/apis.js";
 import { formatTime } from "../../app/format.js";
-import { Link } from "../../app/router.js";
+import { Link, useScrollMemory, useViewState } from "../../app/router.js";
 import { counted, RESULT_WORDS, severityWord } from "../../app/words.js";
 import { holdsWords } from "./find.js";
 import { bySeverity } from "./issues.js";
+import { firstIncompleteTaskId } from "./plan-progress.js";
 
 type Entry = PlanResultRecord["issues"][number];
 type Found = PlanResultRecord["foundWhileFixing"][number];
@@ -27,6 +28,7 @@ export function ResultsTab({ runId, planned }: { readonly runId: string; readonl
   const read = useLoaded(planned ? `plan-results:${runId}` : null, () => runs.planResults(runId), version);
   const outline = useLoaded(planned ? `plan-outline:${runId}` : null, () => runs.planOutline(runId)).value;
   const known = useMemo(() => knownOf(outline), [outline]);
+  useScrollMemory(`run:${runId}:results`, read.value !== null);
   const again = <button className="button" disabled={read.loading} type="button" onClick={() => setVersion((value) => value + 1)}>Read results again</button>;
   if (!planned) return <section aria-label="results" className="summary"><p className="state" data-state="unexamined">This run has no plan, so there is nothing to carry out.</p></section>;
   if (read.value === null && read.error === null) return <section aria-label="results" className="summary"><p role="status">reading the results</p></section>;
@@ -40,7 +42,7 @@ export function ResultsTab({ runId, planned }: { readonly runId: string; readonl
       <div className="actions">{again}</div>
     </div>
   </section>;
-  return <section aria-label="results" className="summary"><Carried runId={runId} record={record} known={known} again={again} /></section>;
+  return <section aria-label="results" className="summary"><Carried runId={runId} record={record} outline={outline} known={known} again={again} /></section>;
 }
 
 /**
@@ -86,9 +88,10 @@ function kept(entry: Entry | Found, query: string, unproven: boolean): boolean {
   return (!unproven || entry.failedBefore !== true) && holdsWords("issue" in entry ? [entry.issue, entry.title, entry.task, entry.result, entry.test, entry.proof] : [entry.title, entry.where, entry.result, entry.test, entry.proof], query);
 }
 
-function Carried({ runId, record, known, again }: { readonly runId: string; readonly record: PlanResultRecord; readonly known: Known; readonly again: ReactElement }): ReactElement {
-  const [query, setQuery] = useState("");
-  const [unproven, setUnproven] = useState(false);
+function Carried({ runId, record, outline, known, again }: { readonly runId: string; readonly record: PlanResultRecord; readonly outline: PlanOutline | null; readonly known: Known; readonly again: ReactElement }): ReactElement {
+  const [query, setQuery] = useViewState<string>(`run:${runId}:results:query`, "");
+  const [unproven, setUnproven] = useViewState<boolean>(`run:${runId}:results:unproven`, false);
+  const [showInvalid, setShowInvalid] = useState(false);
   const { summary } = record;
   const filtering = query.trim() !== "" || unproven;
   const entries = filtering ? record.issues.filter((entry) => kept(entry, query, unproven)) : record.issues;
@@ -98,11 +101,30 @@ function Carried({ runId, record, known, again }: { readonly runId: string; read
   const checks = record.issues.filter(({ task }) => /^check\b/u.test(task ?? ""));
   const lines = [workLine(record.issues.filter((entry) => !checks.includes(entry)), false), workLine(checks, true)].filter((line) => line !== null);
   const total = record.issues.length + record.foundWhileFixing.length;
+  const invalidEntries = record.invalid ?? [];
+  const firstIncomplete = useMemo(() => firstIncompleteTaskId(outline, record), [outline, record]);
+  const reviewInvalid = (): void => {
+    setShowInvalid(true);
+    setTimeout(() => {
+      const target = document.getElementById("results-invalid-title");
+      if (target === null) return;
+      if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
+      target.scrollIntoView?.({ block: "nearest" });
+      target.focus();
+    }, 0);
+  };
   const group = (title: string, of: (list: readonly Entry[]) => readonly Entry[], ownWords = false) =>
     <ResultGroup key={title} runId={runId} known={known} title={title} entries={of(entries)} total={filtering ? of(record.issues).length : null} ownWords={ownWords} />;
   return <>
     <div className="summary-section">
-      <div className="summary-section__head"><h2 className="panel-title">Results · {counted(summary.reported, "issue")} reported of {summary.issues}</h2>{again}</div>
+      <div className="summary-section__head">
+        <h2 className="panel-title">Results · {counted(summary.reported, "issue")} reported of {summary.issues}</h2>
+        <div className="actions">
+          {invalidEntries.length === 0 ? null : <button className="button" type="button" onClick={reviewInvalid}>Review invalid result</button>}
+          {firstIncomplete === null ? null : <Link className="button" to={{ page: "run", runId, tab: "plan", item: `trace:task:${firstIncomplete}` }}>Continue at first incomplete task</Link>}
+          {again}
+        </div>
+      </div>
       <p className="data">From <code>{record.relative}/results.json</code> · last written {formatTime(record.modifiedAt)}</p>
       <div className="verdicts">
         <div className="verdict"><span className="verdict__count">{summary.results["fixed"] ?? 0}</span><span className="verdict__words">fixed, of {summary.issues}</span></div>
@@ -113,7 +135,7 @@ function Carried({ runId, record, known, again }: { readonly runId: string; read
       <p className="data">{summary.results["not_reproducible"] ?? 0} not reproducible · {summary.results["blocked"] ?? 0} blocked · {summary.notProvenByTest} no test could show · {summary.checkedEndToEnd} checked end to end</p>
       {lines.map((line) => <p className="prose" key={line}>{line}</p>)}
     </div>
-    <Invalid entries={record.invalid ?? []} />
+    <Invalid entries={invalidEntries} open={showInvalid} onToggle={setShowInvalid} />
     {total === 0 ? null : <div className="results-find">
       <label className="results-find__words">Find<input placeholder="issue, task or words" type="search" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
       <button aria-pressed={unproven} className="button results-find__toggle" type="button" onClick={() => setUnproven((value) => !value)}>Not proven by test</button>
@@ -138,12 +160,12 @@ function Carried({ runId, record, known, again }: { readonly runId: string; read
  * The entries that break the rules the plan's `check-results.mjs` holds the file to, folded: arbitra read a field of the
  * wrong type as not recorded rather than trust it, and the agent can run the script to see and correct the same list.
  */
-function Invalid({ entries }: { readonly entries: NonNullable<PlanResultRecord["invalid"]> }): ReactElement | null {
+function Invalid({ entries, open, onToggle }: { readonly entries: NonNullable<PlanResultRecord["invalid"]>; readonly open: boolean; readonly onToggle: (open: boolean) => void }): ReactElement | null {
   if (entries.length === 0) return null;
   return <section aria-labelledby="results-invalid-title" className="summary-section">
     <h2 className="panel-title" id="results-invalid-title">Not as results.json asks · {entries.length.toLocaleString("en")}</h2>
     <p className="prose">These entries break the rules of the plan's <code>check-results.mjs</code>. A field of the wrong type is read as not recorded, so a sentence where true or false belongs proves nothing here. Ask the coding agent to run the script and correct them.</p>
-    <details className="disclosure">
+    <details className="disclosure" open={open} onToggle={(event) => onToggle((event.currentTarget as HTMLDetailsElement).open)}>
       <summary>What is wrong with each</summary>
       <ul className="result-list">{entries.map(({ entry, problems }) => <li key={entry}>
         <span className="result-list__title">{entry}</span>

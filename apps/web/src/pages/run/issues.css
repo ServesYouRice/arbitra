@@ -34,6 +34,7 @@
 .issue-row__facts { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); margin: 0; color: var(--body); }
 .issue-row__facts > span, .issue-row__reason, .issue-row__variant, .issue-row__dissent { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .issue-row__place { color: var(--ink); }
+.issue-row__action { margin-inline-start: auto; white-space: nowrap; font: 400 var(--t-micro)/var(--lh-tight) var(--font-data); }
 .issue-row__reason { color: var(--body); font-family: var(--font-body); }
 
 .unseen__list { padding-block: var(--s2); font: 400 var(--t-micro)/var(--lh-body) var(--font-body); }

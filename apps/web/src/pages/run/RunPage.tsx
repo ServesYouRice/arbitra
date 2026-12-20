@@ -1,12 +1,13 @@
 import "./run.css";
 import "../../views/operator.css";
-import { useCallback, useEffect, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { useArtifactListing } from "../../api/artifacts.js";
 import { useLoaded, useProgress, useRehydratedRun } from "../../api/runs.js";
 import { useApis } from "../../app/apis.js";
 import { basename, isActive, modeOfWorkflow } from "../../app/format.js";
-import { Link, useNavigation, type RunTab } from "../../app/router.js";
+import { Link, useNavigation, type Route, type RunTab } from "../../app/router.js";
 import { runTitle, useDocumentTitle } from "../../app/title.js";
+import type { Verdict } from "../../app/words.js";
 import { ArtifactView } from "../../controls/ArtifactView.js";
 import { ViewBoundary } from "../../controls/ViewBoundary.js";
 import type { WorkflowNode } from "../../graph/GraphView.js";
@@ -42,7 +43,7 @@ import { TaskPanel } from "./TaskPanel.js";
  */
 export function RunPage({ runId, tab, item }: { readonly runId: string; readonly tab: RunTab | null; readonly item: string | null }): ReactElement {
   const apis = useApis();
-  const { navigate, route } = useNavigation();
+  const { navigate, route, readViewState, writeViewState } = useNavigation();
   const [version, setVersion] = useState(0);
   const { resource, events, reason, error } = useRehydratedRun(apis.runs, runId, version);
   const state = resource?.state ?? null;
@@ -72,6 +73,20 @@ export function RunPage({ runId, tab, item }: { readonly runId: string; readonly
   const selection = parseSelection(item);
   // The Issues tab's verdict stays in the address as an issue is opened and closed.
   const verdict = current === "issues" && route.page === "run" ? route.verdict ?? null : null;
+  // Remember each tab's open selection (and Issues verdict) so returning to the tab restores it.
+  useEffect(() => {
+    writeViewState<TabMemory>(`run:${runId}:tab:${current}`, { item, verdict });
+  }, [runId, current, item, verdict, writeViewState]);
+  const tabRoute = useCallback((key: RunTab): Route => {
+    const remembered = key === current ? undefined : readViewState<TabMemory>(`run:${runId}:tab:${key}`);
+    return {
+      page: "run",
+      runId,
+      tab: key === "summary" ? null : key,
+      item: remembered?.item ?? null,
+      ...(key === "issues" && remembered?.verdict != null ? { verdict: remembered.verdict } : {}),
+    };
+  }, [runId, current, readViewState]);
   const select = useCallback((next: Selection | null): void => {
     navigate({ page: "run", runId, tab: current === "summary" ? null : current, item: next === null ? null : selectionItem(next), verdict }, { replace: true });
   }, [navigate, runId, current, verdict]);
@@ -133,11 +148,97 @@ export function RunPage({ runId, tab, item }: { readonly runId: string; readonly
     <RunHeader runId={runId} mode={mode} resource={resource} overview={overview.value} overviewError={overview.error} reason={reason} streamError={error}
       files={typeof preflight?.fileCount === "number" ? { files: preflight.fileCount, lines: typeof preflight.lineCount === "number" ? preflight.lineCount : null } : null} onChanged={refresh} />
     <DecisionBanner runId={runId} run={resource} mode={mode} overview={overview.value} onChanged={refresh} />
-    <nav aria-label="run views" className="tabs">{tabs.map((key) => <Link aria-current={key === current || key === "how-it-ran" && RECORD_TABS.includes(current) ? "page" : undefined} key={key} to={{ page: "run", runId, tab: key === "summary" ? null : key, item: null }}>{TAB_LABELS[key]}</Link>)}</nav>
+    <RunTabs tabs={tabs} current={current} tabRoute={tabRoute} />
     <div className="run-body" data-details={details !== null}>
       <div className="run-main"><ViewBoundary resetKey={current} label={`the ${TAB_LABELS[current]} tab`}>{content}</ViewBoundary></div>
       {details}
     </div>
+  </div>;
+}
+
+interface TabMemory { readonly item: string | null; readonly verdict: Verdict | null }
+
+/** The width of an overflow cue laid over an end of the tabs (`.tabs-cue`), in CSS pixels. */
+const CUE_WIDTH = 32;
+
+/** Brings a tab link fully inside its horizontal scroll container, clear of the overflow cues, without animation. */
+function bringTabIntoView(scroller: HTMLElement | null, tab: HTMLElement | null): void {
+  if (scroller === null || tab === null) return;
+  const box = scroller.getBoundingClientRect();
+  const item = tab.getBoundingClientRect();
+  const measured = box.width > 0 && item.width > 0;
+  const left = measured ? item.left - box.left + scroller.scrollLeft : tab.offsetLeft;
+  const right = left + (measured ? item.width : tab.offsetWidth);
+  const width = scroller.clientWidth;
+  if (left - CUE_WIDTH < scroller.scrollLeft) scroller.scrollLeft = Math.max(0, left - CUE_WIDTH);
+  else if (width > 0 && right + CUE_WIDTH > scroller.scrollLeft + width) scroller.scrollLeft = Math.min(Math.max(0, scroller.scrollWidth - width), right + CUE_WIDTH - width);
+}
+
+/**
+ * The run's tab bar: keeps the active and keyboard-focused tab fully scrolled into view at narrow widths
+ * (including 320 px), and shows hairline cues when tabs extend past the left or right edge.
+ */
+function RunTabs({ tabs, current, tabRoute }: { readonly tabs: readonly RunTab[]; readonly current: RunTab; readonly tabRoute: (key: RunTab) => Route }): ReactElement {
+  const navRef = useRef<HTMLElement>(null);
+  const [overflow, setOverflow] = useState<{ readonly left: boolean; readonly right: boolean }>({ left: false, right: false });
+  // The tabs as one value: a new but equal array, as each re-read of the run gives, must not scroll them again.
+  const shape = tabs.join(" ");
+  const activeKey: RunTab = RECORD_TABS.includes(current) ? "how-it-ran" : current;
+  const syncOverflow = useCallback((): void => {
+    const scroller = navRef.current;
+    if (scroller === null) return;
+    const left = scroller.scrollLeft > 1;
+    const right = scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 1;
+    setOverflow((previous) => previous.left === left && previous.right === right ? previous : { left, right });
+  }, []);
+  useEffect(() => {
+    const scroller = navRef.current;
+    if (scroller === null) return;
+    const active = scroller.querySelector<HTMLElement>('[aria-current="page"]');
+    bringTabIntoView(scroller, active);
+    syncOverflow();
+  }, [activeKey, shape, syncOverflow]);
+  useEffect(() => {
+    const scroller = navRef.current;
+    if (scroller === null) return;
+    const onScroll = (): void => syncOverflow();
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    // Only a real change of width brings the active tab back: the person's own scrolling and focus stay as they are.
+    let width = scroller.clientWidth;
+    const onResize = (): void => {
+      if (scroller.clientWidth !== width) {
+        width = scroller.clientWidth;
+        bringTabIntoView(scroller, scroller.querySelector<HTMLElement>('[aria-current="page"]'));
+      }
+      syncOverflow();
+    };
+    window.addEventListener("resize", onResize);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(onResize);
+    observer?.observe(scroller);
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onResize);
+      observer?.disconnect();
+    };
+  }, [syncOverflow]);
+  const nudge = (direction: -1 | 1): void => {
+    const scroller = navRef.current;
+    if (scroller === null) return;
+    const step = Math.max(120, Math.round(scroller.clientWidth * 0.7));
+    scroller.scrollLeft += direction * step;
+    syncOverflow();
+  };
+  return <div className="tabs-bar" data-overflow-left={overflow.left} data-overflow-right={overflow.right}>
+    {overflow.left ? <button aria-label="more tabs to the left" className="tabs-cue tabs-cue--left" tabIndex={-1} type="button" onClick={() => nudge(-1)}>←</button> : null}
+    <nav aria-label="run views" className="tabs" ref={navRef}>
+      {tabs.map((key) => <Link
+        aria-current={key === activeKey ? "page" : undefined}
+        key={key}
+        to={tabRoute(key)}
+        onFocus={(event) => { bringTabIntoView(navRef.current, event.currentTarget); syncOverflow(); }}
+      >{TAB_LABELS[key]}</Link>)}
+    </nav>
+    {overflow.right ? <button aria-label="more tabs to the right" className="tabs-cue tabs-cue--right" tabIndex={-1} type="button" onClick={() => nudge(1)}>→</button> : null}
   </div>;
 }
 

@@ -19,7 +19,7 @@ import { Handoff, Outcome, Planning, useTestingView } from "../../views/testing/
 import { planReview, runTime, stageNotes, stageTimes, stageWaits, stepModels, type CriticResultRecord, type CritiqueRecord, type PreflightRecord } from "./facts.js";
 import { notificationsSupported, useNotifyChoice } from "./notify.js";
 import { configuredChecker, modelName, record } from "./models.js";
-import { PlanCard } from "./PlanCard.js";
+import { isDraftPlan, PlanCard } from "./PlanCard.js";
 import { RepositoryChanged, reusesFinishedWork } from "./RepositoryChanged.js";
 import { reportText } from "./RunReport.js";
 import { SendReport } from "./SendReport.js";
@@ -52,15 +52,16 @@ export interface SummaryProps {
 export function SummaryTab(props: SummaryProps): ReactElement {
   const state = props.run?.state ?? props.overview?.state ?? null;
   if (state === null) return <p role="status">reading the run</p>;
-  // A Feature or Testing run's requirements, tests and handoff show while it works or waits, as they always have.
-  const own = props.mode === "audit" ? null : <ModeSummary {...props} />;
-  if (isActive(state)) return <div className="summary"><WatchView {...props} state={state} />{own}</div>;
+  const active = isActive(state);
+  // A Feature or Testing run's requirements, tests and handoff show once recorded; empty outcome cards stay hidden while pending.
+  const own = props.mode === "audit" ? null : <ModeSummary {...props} pending={active} />;
+  if (active) return <div className="summary"><WatchView {...props} state={state} />{own}</div>;
   if (state === "COMPLETED") return <div className="summary">{props.mode === "audit" ? <AuditDone {...props} /> : <OtherDone {...props} />}</div>;
   return <div className="summary"><Stopped {...props} state={state} />{own}</div>;
 }
 
-function ModeSummary({ runId, mode, run, artifacts, refreshKey }: SummaryProps): ReactElement {
-  return mode === "feature" ? <FeatureSummary runId={runId} run={run} artifacts={artifacts} refreshKey={refreshKey} /> : <TestingSummary runId={runId} run={run} artifacts={artifacts} refreshKey={refreshKey} />;
+function ModeSummary({ runId, mode, run, artifacts, refreshKey, pending = false }: SummaryProps & { readonly pending?: boolean }): ReactElement {
+  return mode === "feature" ? <FeatureSummary runId={runId} run={run} artifacts={artifacts} refreshKey={refreshKey} pending={pending} /> : <TestingSummary runId={runId} run={run} artifacts={artifacts} refreshKey={refreshKey} pending={pending} />;
 }
 
 function useStageData({ runId, mode, run, overview, progress, events, artifacts, refreshKey }: SummaryProps, now: number) {
@@ -96,27 +97,73 @@ function WatchView(props: SummaryProps & { readonly state: string }): ReactEleme
     ...(value === null ? [] : [`${tokenWords(value.tokens.used)}${value.tokens.limit === null ? "" : ` of ${limitWords(value.tokens.limit)}`} tokens`]),
     ...(spend === null ? [] : [`${dollars(spend.total)} through API keys`]),
   ];
+  const caps = record(record(record(overview?.configuration?.["workflow"])["modelExecution"])["maximumCostUsd"]);
+  const remaining = [
+    ...(value !== null && value.tokens.limit !== null ? [`${tokenWords(Math.max(0, value.tokens.limit - value.tokens.used))} tokens remaining`] : []),
+    ...Object.entries(caps).flatMap(([alias, cap]) => {
+      if (typeof cap !== "number") return [];
+      const spent = spend?.byProfile.find(([id]) => id === alias)?.[1] ?? 0;
+      return [`${dollars(Math.max(0, cap - spent))} of ${dollars(cap)} remaining (${profileOf(overview, alias).model})`];
+    }),
+  ];
+  const lastSuccess = lastSuccessfulActivity(props.events, value, overview);
+  const openWaits = live ? limitWaits(props.events).filter(({ outcome }) => outcome === null) : [];
+  const waitingStageIds = openWaits.length === 0 ? new Set<string>() : new Set(stageWaits({ events: props.events, configuration: overview?.configuration ?? null, live }).keys());
+  const runningFinders = (data?.stages ?? []).filter(({ id, status }) => id.startsWith("auditor-") && status === "running");
+  const activeFinders = runningFinders.filter(({ id }) => !waitingStageIds.has(id));
+  const pendingDecisions = overview?.pendingDecisions ?? 0;
   return <>
     {live ? null : <p className="state" data-state="degraded">This arbitra is not running this run. Another arbitra, such as the command line, may be running it, or it stopped when its process ended. Resume it from the header only if nothing else is running it.</p>}
     <section aria-label="now" className="watch-now">
-      <p className="watch-now__line">{doing}{stageTime !== null ? ` · ${duration(stageTime)} so far` : time === null ? "" : ` · ${duration(time.ms)} so far`}</p>
-      {facts.length === 0 ? null : <p className="watch-now__facts">{facts.join(" · ")}</p>}
+      <div className="watch-now__active" data-watch="active">
+        <p className="watch-now__line">{doing}{stageTime !== null ? ` · ${duration(stageTime)} so far` : time === null ? "" : ` · ${duration(time.ms)} so far`}</p>
+        {facts.length === 0 ? null : <p className="watch-now__facts">{facts.join(" · ")}</p>}
+        {remaining.length === 0 && lastSuccess === null ? null : <p className="note watch-now__meta">{[...remaining, ...(lastSuccess === null ? [] : [lastSuccess])].join(" · ")}</p>}
+      </div>
+      {openWaits.length === 0 ? null : <div aria-label="provider wait" className="state watch-wait" data-state="degraded" data-watch="provider-wait" role="group">
+        <p className="watch-wait__title">Provider wait</p>
+        <ul className="plain-list">{openWaits.map((wait) => {
+          const profile = profileOf(overview, wait.profile);
+          return <li key={wait.profile}>{limitWaitWords(wait, profile.model, profile.route, live, now)}</li>;
+        })}</ul>
+        {runningFinders.length === 0 ? null : <p className="note">{activeFinders.length > 0 ? `Still working: ${activeFinders.map((stage) => stage.model ?? stage.name).join(", ")}.` : "No other finder is working right now."}</p>}
+      </div>}
+      {pendingDecisions === 0 ? null : <p className="state" data-state="attention" data-watch="decision" role="status">Waiting for your decision · {counted(pendingDecisions, "pending decision")}.</p>}
       {progress.error === null ? null : <p className="note">The run's progress could not be read just now, so the stages below follow its live events and show no times. The page tries again by itself.</p>}
       <SleptNote events={props.events} />
       <HelperNote events={props.events} stopped={false} mode={props.mode} />
-      <RouteNotes events={props.events} overview={overview} />
+      <RouteNotes events={props.events} overview={overview} excludeOpenWaits={openWaits.length > 0} />
     </section>
     <section aria-labelledby="stages-title" className="summary-section">
       <h2 className="panel-title" id="stages-title">Stages</h2>
       {data === null ? <p className="note">The run's stages are not recorded yet.</p> : <StageGraph stages={data.stages} workflow={data.workflow} selectedId={selectedNode} onSelect={onSelectNode} />}
       {value === null || value.restarted.afterTimeout === 0 ? null : <Restarted restarted={value.restarted} />}
     </section>
-    {value === null || value.auditors.length === 0 ? null : <FoundSoFar found={value.found} />}
+    {value === null || value.auditors.length === 0 || value.found.total === 0 ? null : <FoundSoFar found={value.found} />}
     <div className="watch-foot">
       <NotifyToggle />
       <Link className="more-link" to={{ page: "run", runId, tab: "activity", item: null }}>Records</Link>
     </div>
   </>;
+}
+
+/** The newest completed step or recorded call activity time while a run works; null before any work has landed. */
+function lastSuccessfulActivity(events: readonly RunEvent[], progress: RunProgress | null, overview: RunOverview | null): string | null {
+  let completedAt: number | null = null;
+  let completedIso: string | null = null;
+  const consider = (iso: string | null | undefined): void => {
+    if (iso == null) return;
+    const ms = Date.parse(iso);
+    if (Number.isFinite(ms) && (completedAt === null || ms > completedAt)) { completedAt = ms; completedIso = iso; }
+  };
+  for (const event of events) if (event.t === "node_completed") consider(event.at);
+  for (const stage of progress?.stages ?? []) if (stage.status === "done") consider(stage.endedAt);
+  const hasCalls = (progress?.stages.some(({ calls }) => calls > 0) ?? false) || (progress?.auditors.some(({ partsRead }) => partsRead > 0) ?? false);
+  if (hasCalls && overview?.updatedAt != null) {
+    const updatedMs = Date.parse(overview.updatedAt);
+    if (Number.isFinite(updatedMs) && (completedAt === null || updatedMs > completedAt)) return `last call recorded ${formatTime(overview.updatedAt)}`;
+  }
+  return completedIso === null ? null : `last completed step ${formatTime(completedIso)}`;
 }
 
 /**
@@ -154,7 +201,7 @@ function profileOf(overview: RunOverview | null, id: string): { readonly model: 
  * a model's calls for its subscription's limit to reset: "Codex's limit for GPT-6.1 Sol resets at 21 Nov, 12:27; GPT-6.1
  * Sol waits and goes on at 21 Nov, 12:28, while the rest of the run goes on."
  */
-export function RouteNotes({ events, overview }: { readonly events: readonly RunEvent[]; readonly overview: RunOverview | null }): ReactElement | null {
+export function RouteNotes({ events, overview, excludeOpenWaits = false }: { readonly events: readonly RunEvent[]; readonly overview: RunOverview | null; readonly excludeOpenWaits?: boolean }): ReactElement | null {
   const caps = record(record(record(overview?.configuration?.["workflow"])["modelExecution"])["maximumCostUsd"]);
   const lines = events.flatMap((event) => {
     if (event.t === "optional_step_limited" && event.step !== undefined && event.from !== undefined && event.to !== undefined) {
@@ -169,7 +216,7 @@ export function RouteNotes({ events, overview }: { readonly events: readonly Run
   });
   // A model's calls waiting in place for its subscription's usage limit to reset, while the rest of the run goes on,
   // with how long until the reset counting down.
-  const recorded = limitWaits(events);
+  const recorded = limitWaits(events).filter((wait) => !(excludeOpenWaits && wait.outcome === null));
   const live = overview?.live === true;
   const now = useNow(live && recorded.some(({ outcome }) => outcome === null), WAIT_TICK_MS);
   const waits = recorded.map((wait) => { const profile = profileOf(overview, wait.profile); return limitWaitWords(wait, profile.model, profile.route, live, now); });
@@ -307,11 +354,16 @@ function AuditDone(props: SummaryProps): ReactElement {
   const confirmed = metrics.metrics?.confirmedYield ?? null;
   const data = useStageData(props, Date.now());
   const questions = plan.value?.unresolvedQuestions.filter(({ blocking }) => blocking).length ?? 0;
+  const reasons = overview?.gate?.reasons ?? [];
+  const draft = isDraftPlan({ state: props.run?.state ?? overview?.state ?? null, questions, reasons });
+  // Blocking decisions and coverage gaps appear above Save so the operator sees them before exporting.
+  const attentionFirst = questions > 0 || reasons.includes("blocking_critic_feedback") || reasons.includes("degraded_coverage") || reasons.includes("degraded_critic_coverage") || reasons.some((code) => !KNOWN_GATE_REASONS.has(code));
+  const planSection = plan.value === null ? <p className="state" data-state="unexamined">{plan.state === "loading" ? "reading the plan" : plan.state === "error" ? `The plan could not be read (${plan.error ?? "error"}).` : "This run wrote no plan: it found no issue that needs one."}</p>
+    : <PlanCard runId={runId} plan={plan.value} questions={questions} draft={draft} />;
+  const needsSection = <NeedsYou runId={runId} questions={questions} confirmed={confirmed} reasons={reasons} />;
   return <>
     <ShortSummary runId={runId} overview={overview} artifacts={artifacts} events={props.events} refreshKey={refreshKey} onSelectIssue={props.onSelectIssue} onChanged={props.onChanged} />
-    {plan.value === null ? <p className="state" data-state="unexamined">{plan.state === "loading" ? "reading the plan" : plan.state === "error" ? `The plan could not be read (${plan.error ?? "error"}).` : "This run wrote no plan: it found no issue that needs one."}</p>
-      : <PlanCard runId={runId} plan={plan.value} questions={questions} />}
-    <NeedsYou runId={runId} questions={questions} confirmed={confirmed} reasons={overview?.gate?.reasons ?? []} />
+    {attentionFirst ? <>{needsSection}{planSection}</> : <>{planSection}{needsSection}</>}
     <IssueCounts runId={runId} />
     <RanFacts runId={runId} mode="audit" overview={overview} progress={progress.value} confirmed={confirmed} critique={data?.critique ?? null} criticResult={data?.criticResult ?? null} workflow={props.run?.workflow ?? null} />
     <SleptNote events={props.events} />
@@ -323,13 +375,15 @@ function AuditDone(props: SummaryProps): ReactElement {
 /** Gate reasons the Summary says in its own words: work for the person, and what a source-only audit cannot see. */
 const KNOWN_GATE_REASONS = new Set(["unresolved_issues", "blocking_plan_questions", "blocking_critic_feedback", "degraded_coverage", "degraded_critic_coverage"]);
 
-/** What only the person can do now, each a link to where it is done. */
+/** What only the person can do now, plus coverage gaps, each a link to where it is handled. */
 function NeedsYou({ runId, questions, confirmed, reasons }: { readonly runId: string; readonly questions: number; readonly confirmed: ConfirmedYield | null; readonly reasons: readonly string[] }): ReactElement {
   const items: { readonly text: string; readonly tab: RunTab; readonly action: string; readonly verdict?: Verdict }[] = [
     ...(questions > 0 ? [{ text: `${counted(questions, "question")} only you can answer, before the tasks`, tab: "plan" as const, action: "Answer" }] : []),
     // The saved plan checks each after its tasks, as part of the work, and records its result (plan-export.ts).
     ...(confirmed !== null && confirmed.unsettled > 0 ? [{ text: `${counted(confirmed.unsettled, "issue")} the check could not settle: the plan checks them after its tasks`, tab: "issues" as const, action: "See them", verdict: "unsettled" as const }] : []),
     ...(reasons.includes("blocking_critic_feedback") ? [{ text: "An objection to the plan that its revision does not answer", tab: "plan" as const, action: "Read it" }] : []),
+    ...(reasons.includes("degraded_coverage") ? [{ text: "Coverage is incomplete: not every part in scope was read in full", tab: "issues" as const, action: "See limits" }] : []),
+    ...(reasons.includes("degraded_critic_coverage") ? [{ text: "The plan review could not cover the whole plan", tab: "plan" as const, action: "Read it" }] : []),
     // Any other reason the gate failed is not work the plan names: it is said as recorded, in words.
     ...reasons.filter((code) => !KNOWN_GATE_REASONS.has(code)).map((code) => ({ text: `The gate did not pass: ${gateReasonLabel(code)}`, tab: "how-it-ran" as const, action: "See how it ran" })),
   ];
@@ -428,36 +482,40 @@ function OtherDone(props: SummaryProps): ReactElement {
   </>;
 }
 
-function FeatureSummary({ runId, run, artifacts, refreshKey }: { readonly runId: string; readonly run: RunResource | null; readonly artifacts: readonly ArtifactDescriptor[]; readonly refreshKey: unknown }): ReactElement {
+function FeatureSummary({ runId, run, artifacts, refreshKey, pending = false }: { readonly runId: string; readonly run: RunResource | null; readonly artifacts: readonly ArtifactDescriptor[]; readonly refreshKey: unknown; readonly pending?: boolean }): ReactElement | null {
   const apis = useApis();
   const contract = useLoaded(`requirements:${runId}`, () => apis.requirements.current(runId), refreshKey);
   const outcome = artifacts.find(({ kind }) => kind === "feature-outcome");
   const handoff = artifacts.find(({ kind }) => kind === "implementation");
+  if (pending && contract.error === null && contract.value === null && outcome === undefined && handoff === undefined) return null;
   return <section aria-labelledby="feature-summary-title" className="summary-section">
     <h2 className="panel-title" id="feature-summary-title">Requirements and handoff</h2>
     {contract.error !== null ? <p className="state" data-state="degraded">The requirements could not be read ({contract.error}).</p>
-      : contract.value === null ? <p className="state" data-state="unexamined">{contract.loading ? "reading the requirements" : "No requirements were recorded."}</p>
+      : contract.value === null ? pending ? null : <p className="state" data-state="unexamined">{contract.loading ? "reading the requirements" : "No requirements were recorded."}</p>
       : <>
         <p className="prose">{contract.value.contract.featureRequest}</p>
         <p className="data">{contract.value.contract.ambiguities.length} ambiguities · {contract.value.contract.acceptance.length} acceptance assertions</p>
         {contract.value.pendingAmbiguityIds.length === 0 ? null : <p className="state" data-state="attention">{counted(contract.value.pendingAmbiguityIds.length, "proposed default")} wait for your approval</p>}
       </>}
-    {outcome === undefined ? <p className="state" data-state="unexamined">No outcome was recorded.</p> : <FeatureOutcome api={apis.artifacts} runId={runId} artifactId={outcome.artifactId} />}
-    <HandoffDownload api={apis.artifacts} runId={runId} handoff={handoff} />
+    {outcome === undefined ? pending ? null : <p className="state" data-state="unexamined">No outcome was recorded.</p> : <FeatureOutcome api={apis.artifacts} runId={runId} artifactId={outcome.artifactId} />}
+    {pending && handoff === undefined ? null : <HandoffDownload api={apis.artifacts} runId={runId} handoff={handoff} />}
     {run === null ? null : <Link className="more-link" to={{ page: "run", runId, tab: "requirements", item: null }}>Open the requirements</Link>}
   </section>;
 }
 
-function TestingSummary({ runId, run, artifacts, refreshKey }: { readonly runId: string; readonly run: RunResource | null; readonly artifacts: readonly ArtifactDescriptor[]; readonly refreshKey: unknown }): ReactElement {
+function TestingSummary({ runId, run, artifacts, refreshKey, pending = false }: { readonly runId: string; readonly run: RunResource | null; readonly artifacts: readonly ArtifactDescriptor[]; readonly refreshKey: unknown; readonly pending?: boolean }): ReactElement | null {
   const apis = useApis();
   const { view, error } = useTestingView(apis.testing, runId, run, refreshKey);
+  const planHandoff = artifacts.find(({ kind }) => kind === "implementation");
+  const hasHandoff = view !== null && (view.handoff.planArtifactId !== null || view.handoff.verifiedChangeSet !== null || planHandoff !== undefined);
+  if (pending && error === null && (view === null || (view.planning === null && view.execution === null && !hasHandoff))) return null;
   return <section aria-labelledby="testing-summary-title" className="summary-section operator-view">
     <h2 className="panel-title" id="testing-summary-title">Tests</h2>
     {error !== null ? <p className="state" data-state="degraded">The testing result could not be read ({error}).</p> : view === null ? <p role="status">reading the testing result</p> : <>
       <p className="prose">{view.configuration.goal}</p>
-      <Planning view={view} />
-      {view.configuration.mode === "execute" && !view.noWork ? <Outcome view={view} /> : null}
-      <Handoff view={view} api={apis.testing} runId={runId} planHandoff={artifacts.find(({ kind }) => kind === "implementation")} artifactApi={apis.artifacts} />
+      {pending && view.planning === null ? null : <Planning view={view} />}
+      {view.configuration.mode === "execute" && !view.noWork && (!pending || view.execution !== null) ? <Outcome view={view} /> : null}
+      {pending && !hasHandoff ? null : <Handoff view={view} api={apis.testing} runId={runId} planHandoff={planHandoff} artifactApi={apis.artifacts} />}
       <Link className="more-link" to={{ page: "run", runId, tab: "execution", item: null }}>Open the execution record</Link>
     </>}
   </section>;

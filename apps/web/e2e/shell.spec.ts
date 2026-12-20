@@ -76,7 +76,8 @@ test.describe("the shell", () => {
     await page.goto("/?page=new-run");
     const numbered = page.locator(".new-run section.form-section").first();
     await expect(numbered).toBeVisible();
-    expect(await edges(numbered)).toMatchObject({ display: "grid", top: "32px" });
+    // The first screen (Just go) is the compact one: its sections have 12px above them, the full form's 32px.
+    expect(await edges(numbered)).toMatchObject({ display: "grid", top: "12px" });
     // The same document, with New run's stylesheet loaded, as a person moving between the pages has it.
     const main = page.getByRole("navigation", { name: "main" });
     await main.getByRole("link", { name: "Settings" }).click();

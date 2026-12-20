@@ -15,7 +15,7 @@ const RUNS = [
   listItem({ runId: "run-eeeeeeee-5", state: "VERIFYING", gate: null, live: false, mode: "testing", workflowId: "testing-plan", executor: "models", repository: "/work/ledger" }),
   listItem({ runId: "run-ffffffff-6", repository: "/work/fixture" }),
 ];
-const rowIds = (): readonly string[] => within(screen.getByRole("table", { name: "runs" })).getAllByRole("row").slice(1).map((row) => within(row).getAllByRole("cell")[0]?.textContent ?? "");
+const rowIds = (): readonly string[] => within(screen.getByRole("table", { name: "runs" })).getAllByRole("row").slice(1).map((row) => row.querySelector(".run-list__id")?.textContent ?? "");
 const matchCount = (): string | null => screen.queryByText(/^\d+ of \d+ match$/u)?.textContent ?? null;
 
 describe("the run list's filters", () => {
