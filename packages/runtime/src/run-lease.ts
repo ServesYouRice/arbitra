@@ -1,4 +1,4 @@
-import { linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -43,8 +43,18 @@ export class RunLeases {
         const stale = readOwner(this.#path(runId));
         const holder = this.holder(runId);
         if (holder !== null) throw ownedElsewhere(runId, holder);
-        // Its process ended: the lease is removed, unless another process took it over meanwhile, and claimed again.
-        if (readOwner(this.#path(runId))?.token === stale?.token) removeFile(this.#path(runId));
+        // Its process ended. The lease is moved aside under a name of this process's own: a rename is atomic, so of two
+        // processes that found it ended only one moves it (second reading, December 20, 2026: deleting it let a process
+        // delete the lease another had just taken over, and both owned the run).
+        const aside = `${this.#path(runId)}.${owner.token}.ended`;
+        try { renameSync(this.#path(runId), aside); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
+        const moved = readOwner(aside);
+        if (moved?.token === stale?.token) { removeFile(aside); continue; }
+        // What was moved is a lease another process took over meanwhile: it is put back, and that process owns the run.
+        try { linkSync(aside, this.#path(runId)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+        removeFile(aside);
+        throw ownedElsewhere(runId, moved);
       }
     } finally { removeFile(temporary); }
     throw ownedElsewhere(runId, null);
