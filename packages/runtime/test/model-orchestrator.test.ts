@@ -820,7 +820,7 @@ describe("composed model audits", () => {
     expect(await listed()).toMatchObject({ state: "BLOCKED", pendingDecisions: 1, gate: null });
     // Observed live: a stage's work lands as artifacts between state changes, and "last activity" stayed at the run's start.
     const later = new Date(Date.parse((await listed())?.updatedAt ?? "") + 60_000);
-    await utimes(join(directory, ".runs", "runs", result.runId, "artifacts.json"), later, later);
+    await utimes(join(directory, ".runs", "runs", result.runId, "artifacts.jsonl"), later, later);
     expect((await listed())?.updatedAt).toBe(later.toISOString());
     await expect(core.respondCheckpoint(result.runId, "plan-questions", { version: pending.version, answers: [{ questionId: "Q-other", answer: "Clamp." }] })).rejects.toThrow("PLAN_QUESTION_ANSWERS_INVALID");
     await expect(core.respondCheckpoint(result.runId, "plan-questions", { version: "0".repeat(64), answers: [{ questionId: "Q-null", answer: "Clamp." }] })).rejects.toThrow("STALE_CHECKPOINT");

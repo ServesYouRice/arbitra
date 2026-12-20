@@ -13,7 +13,7 @@
 // a checkout of the run's commit when the repository has moved on: the files the run read must still match. This makes
 // real model calls through the configuration's endpoints; its subscription CLIs must be signed in on this host.
 import { readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const [source, output, ...rest] = process.argv.slice(2);
@@ -27,6 +27,7 @@ const [copyOf, modelId] = copy === undefined ? [] : [copy.slice(0, copy.indexOf(
 if (copy !== undefined && (copyOf === "" || modelId === "" || !copy.includes(":"))) { process.stderr.write(usage); process.exit(2); }
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const { replayVariantSearch } = await import(pathToFileURL(join(root, "packages/runtime/dist/src/variant-replay.js")).href);
+const { RunStore } = await import(pathToFileURL(join(root, "packages/runtime/dist/src/run-store.js")).href);
 
 const configPath = option("--config");
 const started = Date.now();
@@ -41,7 +42,7 @@ const replay = await replayVariantSearch({
 });
 const minutes = (Date.now() - started) / 60_000;
 // What the replay spent, from its own traces: the search's calls and the verification of what it proposed.
-const index = JSON.parse(readFileSync(join(replay.directory, "artifacts.json"), "utf8"));
+const index = await new RunStore(dirname(replay.directory), basename(replay.directory)).listArtifacts();
 const traces = index.filter(({ kind }) => /^model-activity-[0-9a-f]+-trace$/u.test(kind)).map(({ ref }) => JSON.parse(readFileSync(join(replay.directory, ref.relativePath), "utf8")));
 const usage = traces.flatMap(({ activityId, attempts }) => attempts.map((attempt) => ({ stage: String(activityId).startsWith("variant-search/") ? "search" : "verification", usage: attempt.usage })))
   .reduce((sum, { stage, usage: used }) => ({ ...sum, [stage]: { calls: (sum[stage]?.calls ?? 0) + 1, input: (sum[stage]?.input ?? 0) + (used?.inputTokens ?? 0), output: (sum[stage]?.output ?? 0) + (used?.outputTokens ?? 0), cacheRead: (sum[stage]?.cacheRead ?? 0) + (used?.cacheReadTokens ?? 0) } }), {});

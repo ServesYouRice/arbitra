@@ -185,13 +185,13 @@ describe("the variant search", () => {
     const run = await core.run(setup.config);
     expect(run.state).toBe("COMPLETED");
     const source = join(setup.directory, ".runs", "runs", run.runId);
-    const before = await readFile(join(source, "artifacts.json"), "utf8");
+    const before = await readFile(join(source, "artifacts.jsonl"), "utf8");
     const calls = setup.calls.length;
     // A file the run never read (as an earlier build read fewer file types) is left out; the files it read still match.
     await writeFile(join(setup.directory, "f.ts"), `${line("F")}\n`, "utf8");
     const output = join(setup.directory, "replays");
     const replay = await replayVariantSearch({ source, output, searcher: "searcher", providerOptions: { client: { send: setup.send }, credential: () => "fixture-credential" } });
-    expect(await readFile(join(source, "artifacts.json"), "utf8")).toBe(before);
+    expect(await readFile(join(source, "artifacts.jsonl"), "utf8")).toBe(before);
     const added = setup.calls.slice(calls);
     expect(added.filter(({ stage }) => stage === "variant-search")).toHaveLength(2);
     expect(added.filter(({ stage }) => stage === "verification")).toHaveLength(2);

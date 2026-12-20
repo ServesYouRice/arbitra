@@ -58,6 +58,14 @@ before the crash without copying it.
 logical value" and "the same bytes" mean the same thing — the precondition for
 content addressing, prompt-cache prefixes and artifact identity.
 
+A run names its artifacts by kind in an index (`packages/runtime/src/run-store.ts`). Each
+publication appends one descriptor line to `artifacts.jsonl` and fsyncs it; the last line of a
+kind wins, and a publication of a kind moves it last. A line a crash cut short is ignored and cut
+off before the next append. A run saved by a build before the log keeps its whole index in
+`artifacts.json`, read first and never written again. The bytes a run writes to its index grow
+with its publications, not their square. The log is not compacted: a kind published again
+leaves its earlier line in the log.
+
 ## Run state
 
 `packages/core/src/runner/state-projection.ts` projects run state from the journal

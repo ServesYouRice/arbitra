@@ -9,7 +9,7 @@
 // subscription CLI transport. The output holds every verdict and both plans' measurements.
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const [planAPath, planBPath, source, outputPath, ...rest] = process.argv.slice(2);
@@ -23,10 +23,12 @@ const effort = option("--effort", "high");
 const parallel = Number(option("--parallel", "4"));
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const { ProviderRegistry } = await import(pathToFileURL(join(root, "packages/providers/dist/src/registry.js")).href);
+const { RunStore } = await import(pathToFileURL(join(root, "packages/runtime/dist/src/run-store.js")).href);
 
 const plans = [JSON.parse(readFileSync(planAPath, "utf8")), JSON.parse(readFileSync(planBPath, "utf8"))];
 const context = JSON.parse(readFileSync(join(source, "context.json"), "utf8"));
-const list = JSON.parse(readFileSync(join(source, "artifacts.json"), "utf8"));
+// The run store reads the index as the run wrote it: its publication log, or an earlier build's whole index.
+const list = await new RunStore(dirname(source), basename(source)).listArtifacts();
 const stage = (kind) => JSON.parse(readFileSync(join(source, list.filter((entry) => entry.kind === kind).at(-1).ref.relativePath), "utf8"));
 const issues = stage("canonical-issues").issues.filter(({ candidateId }) => plans[0].acceptedIssueIds.includes(candidateId));
 const findings = stage("source-findings");

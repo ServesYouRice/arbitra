@@ -66,7 +66,7 @@ describe("a run's entry in the run list", () => {
     const reads = vi.spyOn(RunStore.prototype, "readArtifact");
     // A later write to the run's files makes the list read its entry again; its gate reads the issue set, the count does not.
     const later = new Date(Date.now() + 60_000);
-    await utimes(join(runs(), runId, "artifacts.json"), later, later);
+    await utimes(join(runs(), runId, "artifacts.jsonl"), later, later);
     const second = (await core.listRuns()).find((item) => item.runId === runId);
     expect(second).not.toBe(first);
     expect(second?.confirmedIssues).toBe(first?.confirmedIssues);
