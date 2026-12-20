@@ -81,10 +81,8 @@ export class RunStore {
   readonly #traces: TraceRecorder;
   readonly #runsDirectory: string;
   #traceWrites: Promise<unknown> = Promise.resolve();
-  // The artifact index is a read-modify-write over one file, and the graph dispatches
-  // sibling nodes concurrently, so publishes are serialised through this chain. Without
-  // it two auditors finishing together each write an index missing the other's entry.
-  #indexWrites: Promise<unknown> = Promise.resolve();
+  // The graph dispatches sibling nodes concurrently, so publishes are serialised, per run and
+  // not per store, through `INDEX_WRITES` below.
   #eventWrites: Promise<unknown> = Promise.resolve();
   #eventsReady = false;
   // The event log's length before an append that failed and could not be cut back at once; the next append cuts it.
@@ -264,7 +262,7 @@ export class RunStore {
     // One line appended per publication, so what a run writes to its index grows with its artifacts. The whole index was
     // rewritten each time before, and the bytes written grew with their square: about 80 GB for a run of 25,000
     // (review, December 12, 2026). A later publication of a kind replaces the earlier one as the log is read.
-    const write = this.#indexWrites.then(async () => {
+    const write = (INDEX_WRITES.get(this.#log) ?? Promise.resolve()).then(async () => {
       const view = await this.#view();
       await mkdir(this.directory, { recursive: true });
       // What a crash left of a record is cut off first, so the next record starts a line of its own. Only the run's
@@ -281,7 +279,10 @@ export class RunStore {
       const committed = view.committed + Buffer.byteLength(line, "utf8");
       INDEX_CACHE.set(this.#log, { ...view, log: written, committed, seen: committed, kinds, descriptors: null });
     });
-    this.#indexWrites = write.catch(() => undefined);
+    const settled = write.catch(() => undefined);
+    INDEX_WRITES.set(this.#log, settled);
+    // The chain is dropped once it is idle, so a process that opens many runs keeps none of them.
+    void settled.then(() => { if (INDEX_WRITES.get(this.#log) === settled) INDEX_WRITES.delete(this.#log); });
     await write;
     return descriptor;
   }
@@ -408,6 +409,12 @@ interface IndexView {
 }
 /** Each artifact index this process has read or written, by the path of its log. */
 const INDEX_CACHE = new Map<string, IndexView>();
+/**
+ * The publications of a run waiting to be appended, by the path of its log: one chain for every store of the run in this
+ * process, since each append reads how far the log is whole first (second reading, December 20, 2026: two stores of one
+ * run publishing at once kept 57 of 100).
+ */
+const INDEX_WRITES = new Map<string, Promise<unknown>>();
 
 function sameOptionalStamp(left: FileStamp | null, right: FileStamp | null): boolean {
   return left === null || right === null ? left === right : sameStamp(left, right);

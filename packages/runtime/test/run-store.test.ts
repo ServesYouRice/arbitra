@@ -219,4 +219,16 @@ describe("run store paths", () => {
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 
+
+  // Second reading, December 20, 2026: two stores of one run publishing at once in one process lost entries and left
+  // lines that did not parse (57 of 100 kept). Nothing does this today; the log is written through one chain anyway.
+  it("keeps every publication when two stores of one run publish at once", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "arbitra-run-two-stores-"));
+    try {
+      const [left, right] = [new RunStore(directory, "run-two"), new RunStore(directory, "run-two")];
+      await Promise.all(Array.from({ length: 100 }, (_, index) => (index % 2 === 0 ? left : right).publish(`kind-${index}`, { index })));
+      expect(await new RunStore(directory, "run-two").listArtifacts()).toHaveLength(100);
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+
 });
