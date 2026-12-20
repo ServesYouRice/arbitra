@@ -11,7 +11,7 @@ import { counted } from "../../app/words.js";
 import { stableJson } from "../../graph/editor-model.js";
 import { modelProfiles, record } from "../run/models.js";
 import { withStrongestOffered, type OfferedModels } from "./model-catalog.js";
-import { alsoReadOf, getIn, instructionsSent, modeOf, placeholders, setIn, suggestedName, withAlsoRead, withGraph, withInstructionsSent, withPlainFolder, type Draft, type Mode } from "./draft.js";
+import { alsoReadOf, getIn, instructionsSent, modeOf, placeholders, plainFolder, setIn, suggestedName, withAlsoRead, withGraph, withInstructionsSent, withPlainFolder, type Draft, type Mode } from "./draft.js";
 import { DEFAULT_START, SCRIPTED_AUDIT, TEMPLATES } from "./templates.js";
 import { isDepthLineup } from "./depth.js";
 import { knownFiles, leftOut, reading, withPath, withTests, selectionChanges, selectionOf } from "./reading.js";
@@ -222,8 +222,10 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
     lastProject.current = project;
     const own = checkAdded.current;
     checkAdded.current = new Set(); readAnyway.current = new Set(); testsChosen.current = false;
-    if (own.size === 0) return;
-    const without = (value: Draft): Draft => withExclude(value, excludeOf(value).filter((entry) => !own.has(entry)));
+    // Reading the ignored files too was chosen for the project Git could not list, never for the next one: it asks Git again.
+    const plain = plainFolder(draftRef.current);
+    if (own.size === 0 && !plain) return;
+    const without = (value: Draft): Draft => withPlainFolder(withExclude(value, excludeOf(value).filter((entry) => !own.has(entry))), false);
     // What a check set is the lineup's own, so an unedited page stays unedited.
     setLoaded((start) => start !== null && stableJson(start.draft) === stableJson(draftRef.current) ? { ...start, draft: without(start.draft) } : start);
     setDraft(without);
@@ -284,6 +286,12 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
     const checked = await runCheck().finally(() => { starting.current = false; });
     if (checked === null || !startable(checked.result, checked.draft)) return;
     const selection = shownSelection(checked, checked.draft, checked.repository);
+    // Nothing was shown for this project and these settings yet (a Start pressed before the check came back): what the
+    // run reads is shown first, and the next Start goes on.
+    if (shown === null && selection !== null) {
+      setFailure([`The page now shows the files this run reads. Press ${START[mode]} again to go on.`]);
+      return;
+    }
     const changes = shown === null || selection === null ? [] : selectionChanges(shown, selection);
     if (changes.length > 0) {
       setFailure([`The files this run reads changed since the page last read the project: ${changes.slice(0, CHANGES_NAMED).join(", ")}${changes.length > CHANGES_NAMED ? ` and ${changes.length - CHANGES_NAMED} more` : ""}. The page now shows them. Press ${START[mode]} again to go on.`]);

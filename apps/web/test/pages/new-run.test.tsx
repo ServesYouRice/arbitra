@@ -757,6 +757,31 @@ describe("the new-run page", () => {
     await waitFor(() => expect(getIn(bodies.at(-1)?.config ?? {}, ["scope", "plainFolder"])).toBeUndefined(), AFTER_CHECK);
   });
 
+  // Second reading, December 20, 2026: "Read ignored files too", chosen for a project Git could not list, stayed on for the
+  // next project, and a Start pressed at once started it reading that project's ignored files with nothing shown.
+  it("asks Git again for the next project, and shows what a run reads before it starts one nothing was shown for", async () => {
+    stubBrowser();
+    const bodies: Body[] = [];
+    const runs: Body[] = [];
+    const refused = { ...READY, ready: false, estimate: null, estimateError: "REPOSITORY_GIT_LISTING_FAILED:.: Git could not say which files of this project it ignores, so nothing was read: Git was not found on this computer" };
+    stubControlPlane({ ...BASE_ROUTES,
+      "POST /preflight": ({ body }: { body: Body }) => { bodies.push(body); return getIn(body.config, ["scope", "plainFolder"]) === true ? { ...READY, estimate: { ...READY.estimate, listing: "off" } } : body.repository === "/work/broken" ? refused : READY; },
+      "POST /configurations": ({ body }: { body: { name: string; config: Record<string, unknown> } }) => { runs.push({ config: body.config }); return { id: "cfg-1", name: body.name, config: body.config }; },
+      "POST /runs": resource({ runId: "run-new", state: "CREATED" }), "GET /runs/run-new": resource({ runId: "run-new" }), "GET /runs/run-new/overview": overview({ runId: "run-new" }), ...artifactRoutes("run-new") });
+    visit(FORM);
+    render(<App />);
+    await screen.findByRole("radio", { name: "Deep" });
+    project("/work/broken");
+    fireEvent.click(await screen.findByRole("button", { name: "Read ignored files too" }, AFTER_CHECK));
+    expect(await screen.findByText("Files that Git ignores are read too, because Git is not asked.", {}, AFTER_CHECK)).toBeTruthy();
+    project("/work/fixture");
+    fireEvent.click(screen.getByRole("button", { name: "Start audit" }));
+    await waitFor(() => expect(bodies.some((body) => body.repository === "/work/fixture")).toBe(true), AFTER_CHECK);
+    expect(bodies.filter((body) => body.repository === "/work/fixture").map((body) => getIn(body.config, ["scope", "plainFolder"]))).toEqual(bodies.filter((body) => body.repository === "/work/fixture").map(() => undefined));
+    expect(await screen.findByRole("alert", {}, AFTER_CHECK)).toBeTruthy();
+    expect(runs).toEqual([]);
+  });
+
   it("updates this project's last start rather than saving another", async () => {
     stubBrowser();
     const calls = stubControlPlane({ ...BASE_ROUTES, "GET /configurations": [{ id: "cfg-9", name: "last start · fixture" }], "POST /preflight": READY,
