@@ -687,12 +687,16 @@ export class Orchestrator {
     const seed = modelReplay && sourceStore !== undefined ? new ReplaySeed(sourceStore, store, await resumableReplayContract(store, storedContext)) : undefined;
     // A discovery left unfinished under an earlier production-audit is refused here, before the run starts again.
     if (storedContext.modelConfiguration?.mode === "audit" && reused === undefined) await assertDiscoveryResumable(store, context.auditors.map(({ auditorId }) => auditorId));
-    if (storedContext !== loaded) {
-      await store.replaceContext(storedContext);
-      await recordResumeChanges(store, by ?? "unnamed", loaded, storedContext);
-    }
     const units = storedContext.modelConfiguration?.mode === "audit" && reused === undefined ? await this.#resumeUnits(store, snapshot, storedContext.repositoryDigest) : undefined;
+    // The runner is built from the changed configuration before it is saved: a route it cannot build (a mistyped
+    // transport) refuses the resume with the run's configuration as it was.
     const { runner, close } = this.#runner(store, context, reused, storedContext.modelConfiguration, storedContext.checkpointPolicy, seed, units);
+    if (storedContext !== loaded) {
+      try {
+        await store.replaceContext(storedContext);
+        await recordResumeChanges(store, by ?? "unnamed", loaded, storedContext);
+      } catch (error) { await close().catch(() => undefined); throw error; }
+    }
     const handle = runner.resume(runId);
     this.#track(store, handle, close);
     return Object.freeze({ runId, state: handle.state, resumable: true, checkpoints: Object.freeze([]), preservedArtifacts: (await store.listArtifacts()).length });

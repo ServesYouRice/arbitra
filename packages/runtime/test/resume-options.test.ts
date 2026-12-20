@@ -26,6 +26,12 @@ describe("a refused resume", () => {
     // An option refused after another was taken.
     await expect(orchestrator.resume(failed.runId, { maximumTokens: 50_012_345, leaveOut: ["no-such-finder"] })).rejects.toThrow("LEAVE_OUT_UNKNOWN_FINDER");
     expect(await runDigest(f.root, failed.runId)).toBe(before);
+    // Options the schema takes, refused only as the runner is built: a fallback whose transport is mistyped.
+    const profile = (f.config.models as Record<string, unknown>)["auditor-a"];
+    const spareEndpoint = { id: "spare-endpoint", providerId: "openai", transport: "openai-responsez", endpoint: "https://spare.example/v1", apiKeyEnvVar: "FIXTURE_KEY" };
+    await expect(orchestrator.resume(failed.runId, { maximumTokens: 60_000_000, addFallbacks: { fallbacks: { "auditor-a": "spare" }, models: { spare: { ...profile as object, modelId: "spare", transport: "openai-responsez" } },
+      endpoints: [spareEndpoint], modelEndpoints: { spare: "spare-endpoint" } } })).rejects.toThrow("UNKNOWN_TRANSPORT");
+    expect(await runDigest(f.root, failed.runId)).toBe(before);
     // Every option valid, but the repository changed.
     await f.write({ "pkg/gamma.ts": tree["pkg/gamma.ts"].replace("gamma context line 5 ", "gamma context line five ") });
     await expect(orchestrator.resume(failed.runId, { maximumTokens: 50_012_345, maximumCostUsd: { "auditor-a": 5 } })).rejects.toThrow("RUN_REPOSITORY_CHANGED");
