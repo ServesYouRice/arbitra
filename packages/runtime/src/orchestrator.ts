@@ -19,7 +19,7 @@ import { agentInstructionPaths, defaultGit, SNAPSHOT_FILE_LIMIT, SNAPSHOT_RULES,
 import { isTestPath, modulePartition } from "./discovery-scope.js";
 import { assertDiscoveryResumable } from "./model-discovery.js";
 import { listRunIds, RunStore, runsDirectoryOf, type ArtifactDescriptor, type StoredRunContext } from "./run-store.js";
-import { RunLeases } from "./run-lease.js";
+import { RunLeases, type RunOwner } from "./run-lease.js";
 import { ModelAuditPipeline, validateModelAudit, type AuditUnitOptions } from "./model-pipeline.js";
 import { captureSnapshotIdentity, INCREMENTAL_CONTRACT_KIND, incrementalReport, incrementalRequestOf, IncrementalSeed, planIncrementalAudit, readIncrementalArtifact, SNAPSHOT_IDENTITY_KIND, snapshotChanges, withIncrementalBase, type IncrementalContract, type SnapshotIdentity } from "./incremental-audit.js";
 import type { TestSandbox } from "./test-sandbox.js";
@@ -140,6 +140,8 @@ export interface RunResource {
   readonly runId: string;
   readonly state: string;
   readonly resumable: boolean;
+  /** The live process that owns the run when it is not this one (run-lease.ts): the run is read here, not resumed. */
+  readonly owner?: RunOwner;
   readonly checkpoints: readonly RunCheckpointResource[];
   /** How generic human nodes resolve for this run; absent when the run has no such policy. */
   readonly checkpointMode?: CheckpointPolicy["mode"];
@@ -788,7 +790,8 @@ export class Orchestrator {
     if (workflow !== undefined) checkpoints.push(...await this.#checkpoints(store, policy).list(workflow));
     const workflowGraph = stored?.workflowGraph === undefined || workflow === undefined ? undefined : Object.freeze({ ...stored.workflowGraph, executedVersion: WorkflowGraphStore.versionOf(workflow) });
     // A run another process owns is read here, not resumed: that process may be working on it (run-lease.ts).
-    return Object.freeze({ runId, state, resumable: state !== "COMPLETED" && this.#leases.holder(runId) === null, checkpoints: Object.freeze(checkpoints), ...(policy === undefined ? {} : { checkpointMode: policy.mode }), preservedArtifacts: (await store.listArtifacts()).length, ...(workflow === undefined ? {} : { workflow }), ...(workflowGraph === undefined ? {} : { workflowGraph }) });
+    const owner = live === undefined ? this.#leases.holder(runId) : null;
+    return Object.freeze({ runId, state, resumable: state !== "COMPLETED" && owner === null, ...(owner === null ? {} : { owner }), checkpoints: Object.freeze(checkpoints), ...(policy === undefined ? {} : { checkpointMode: policy.mode }), preservedArtifacts: (await store.listArtifacts()).length, ...(workflow === undefined ? {} : { workflow }), ...(workflowGraph === undefined ? {} : { workflowGraph }) });
   }
 
   /**

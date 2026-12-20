@@ -56,7 +56,9 @@ export interface PlanQuestion {
 /** One answer: one of the question's `choices` by index, or written out. */
 export type PlanQuestionAnswer = { readonly questionId: string; readonly choice: number } | { readonly questionId: string; readonly answer: string };
 export type CheckpointResource = HumanCheckpointResource | RequirementsCheckpointResource | PlanQuestionsCheckpointResource;
-export interface RunResource { readonly runId: string; readonly state: string; readonly resumable: boolean; readonly checkpoints: readonly CheckpointResource[]; readonly eventsCursor?: string; readonly preservedArtifacts?: number; readonly workflow?: WorkflowJson; /** Present when the run executes a saved operator-authored graph. */ readonly workflowGraph?: { readonly id: string; readonly version: string; readonly executedVersion: string } }
+/** The live arbitra process that owns a run when it is not the one serving this page: the run is read here, not resumed. */
+export interface RunOwner { readonly pid: number; readonly host: string; readonly since: string; readonly computer: "this" | "another" }
+export interface RunResource { readonly runId: string; readonly state: string; readonly resumable: boolean; readonly owner?: RunOwner; readonly checkpoints: readonly CheckpointResource[]; readonly eventsCursor?: string; readonly preservedArtifacts?: number; readonly workflow?: WorkflowJson; /** Present when the run executes a saved operator-authored graph. */ readonly workflowGraph?: { readonly id: string; readonly version: string; readonly executedVersion: string } }
 export interface EstimateResource { readonly estimate: { readonly files: number; readonly lines: number; readonly nodes: number; readonly auditors: number; readonly variantSearch?: boolean; readonly providerCalls: number | null; readonly costUsd: number | null; readonly currency: string | null; readonly basis: string };
   /** Every file the scope reads before its leave-outs: its lines, whether it is a test, and whether the scope leaves it
    * out. `complete` is false when the scope without its leave-outs is more than a run reads; only the files read are
@@ -240,7 +242,7 @@ export function useRehydratedRun(api: RunApi, runId: string | null, refreshKey: 
             const next = event.state;
             state = next;
             setReason(event.reason ?? null);
-            setResource((current) => current === null ? current : { ...current, state: next, resumable: next !== "COMPLETED" });
+            setResource((current) => current === null ? current : { ...current, state: next, resumable: next !== "COMPLETED" && current.owner === undefined });
             // A run that stops (blocked on a checkpoint, finished, failed) has new durable
             // state the event does not carry: its checkpoints and its executed graph.
             if (next !== "CREATED" && next !== "RUNNING") void api.status(runId).then((latest) => { if (active) setResource(latest); }, () => undefined);

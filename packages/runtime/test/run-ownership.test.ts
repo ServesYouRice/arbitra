@@ -31,6 +31,9 @@ describe("one owner per run across orchestrators", () => {
     await expect.poll(async () => (await second.status(started.runId)).state, { timeout: 10_000 }).not.toBe("CREATED");
     const seen = await second.status(started.runId);
     expect(seen.resumable).toBe(false);
+    // The page names who owns it, and the orchestrator working on it names none.
+    expect(seen.owner).toMatchObject({ pid: process.pid, computer: "this" });
+    expect((await first.status(started.runId)).owner).toBeUndefined();
     await expect(second.resume(started.runId)).rejects.toMatchObject({ statusCode: 409, message: expect.stringContaining(`RUN_OWNED_ELSEWHERE:${started.runId}`) as unknown });
     release();
     expect((await first.wait(started.runId)).state).toBe("COMPLETED");

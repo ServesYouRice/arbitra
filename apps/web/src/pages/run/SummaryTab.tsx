@@ -25,6 +25,7 @@ import { reportText } from "./RunReport.js";
 import { SendReport } from "./SendReport.js";
 import { ShortSummary } from "./ShortSummary.js";
 import { StageGraph, stageViews } from "./StageGraph.js";
+import { ownerWords } from "./owner.js";
 
 export interface SummaryProps {
   readonly runId: string;
@@ -113,7 +114,7 @@ function WatchView(props: SummaryProps & { readonly state: string }): ReactEleme
   const activeFinders = runningFinders.filter(({ id }) => !waitingStageIds.has(id));
   const pendingDecisions = overview?.pendingDecisions ?? 0;
   return <>
-    {live ? null : <p className="state" data-state="degraded">This arbitra is not running this run. Another arbitra, such as the command line, may be running it, or it stopped when its process ended. Resume it from the header only if nothing else is running it.</p>}
+    {live ? null : props.run?.owner !== undefined ? <p className="state" data-state="degraded">{ownerWords(props.run.owner)}</p> : <p className="state" data-state="degraded">This arbitra is not running this run. Another arbitra, such as the command line, may be running it, or it stopped when its process ended. Resume it from the header only if nothing else is running it.</p>}
     <section aria-label="now" className="watch-now">
       <div className="watch-now__active" data-watch="active">
         <p className="watch-now__line">{doing}{stageTime !== null ? ` · ${duration(stageTime)} so far` : time === null ? "" : ` · ${duration(time.ms)} so far`}</p>
