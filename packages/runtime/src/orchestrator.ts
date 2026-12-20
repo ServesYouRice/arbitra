@@ -19,6 +19,7 @@ import { agentInstructionPaths, defaultGit, SNAPSHOT_FILE_LIMIT, snapshotReposit
 import { isTestPath, modulePartition } from "./discovery-scope.js";
 import { assertDiscoveryResumable } from "./model-discovery.js";
 import { listRunIds, RunStore, runsDirectoryOf, type ArtifactDescriptor, type StoredRunContext } from "./run-store.js";
+import { RunLeases } from "./run-lease.js";
 import { ModelAuditPipeline, validateModelAudit, type AuditUnitOptions } from "./model-pipeline.js";
 import { captureSnapshotIdentity, INCREMENTAL_CONTRACT_KIND, incrementalReport, incrementalRequestOf, IncrementalSeed, planIncrementalAudit, readIncrementalArtifact, SNAPSHOT_IDENTITY_KIND, snapshotChanges, withIncrementalBase, type IncrementalContract, type SnapshotIdentity } from "./incremental-audit.js";
 import type { TestSandbox } from "./test-sandbox.js";
@@ -215,6 +216,8 @@ export class Orchestrator {
   readonly #live = new Map<string, RunHandle>();
   readonly #listCache = new Map<string, { readonly stamp: string; readonly item: RunListItem }>();
   readonly #resuming = new Set<string>();
+  /** The runs this process owns, against every other process over the same state directory (run-lease.ts). */
+  readonly #leases: RunLeases;
   /** Who follows runs from outside them, such as the run helper (run-helper.ts), which resumes the stops a resume helps. */
   readonly #observers = new Set<RunObserver>();
   readonly #providerOptions: ModelActivityOptions;
@@ -233,6 +236,7 @@ export class Orchestrator {
     const state = resolve(options.stateDirectory ?? resolve(this.repository, ".runs"));
     this.stateDirectory = state;
     this.#runsDirectory = runsDirectoryOf(state);
+    this.#leases = new RunLeases(state);
     this.configurations = new ConfigStore<RunConfig>(resolve(state, "configurations"), runConfigSchema);
     // arbitra-determinism: allow -- wall-clock save time is read only at the composition boundary
     this.workflowGraphs = new WorkflowGraphStore(resolve(state, "workflows"), { now: options.now ?? ((): string => new Date().toISOString()) });
@@ -426,7 +430,7 @@ export class Orchestrator {
     }
     const mode = context.modelConfiguration === undefined ? "scripted_audit" : context.modelConfiguration.mode;
     if (mode !== "audit") throw Object.assign(new Error(`INCREMENTAL_BASE_MODE_MISMATCH:${mode}`), { statusCode: 409 });
-    const state = this.#live.has(baseRunId) || this.#resuming.has(baseRunId) ? "RUNNING" : (await this.status(baseRunId)).state;
+    const state = this.#isLive(baseRunId) || this.#leases.holder(baseRunId) !== null ? "RUNNING" : (await this.status(baseRunId)).state;
     return { store, context, state };
   }
 
@@ -474,8 +478,7 @@ export class Orchestrator {
    */
   async startReplay(sourceRunId: string, value: unknown): Promise<ReplayResource> {
     const request = parseReplayRequest(value);
-    if (this.#live.has(sourceRunId) || this.#resuming.has(sourceRunId)) throw Object.assign(new Error(`REPLAY_SOURCE_RUNNING:${sourceRunId}`), { statusCode: 409 });
-    this.#resuming.add(sourceRunId);
+    this.#claim(sourceRunId, () => Object.assign(new Error(`REPLAY_SOURCE_RUNNING:${sourceRunId}`), { statusCode: 409 }));
     try {
       await this.status(sourceRunId);
       const source = new RunStore(this.#runsDirectory, sourceRunId);
@@ -490,7 +493,7 @@ export class Orchestrator {
       }
       if (request.mode !== sourceMode) throw Object.assign(new Error(`REPLAY_MODE_MISMATCH:${sourceMode}:${request.mode}`), { statusCode: 409 });
       return await this.#startModelReplay(sourceRunId, source, original, request);
-    } finally { this.#resuming.delete(sourceRunId); }
+    } finally { this.#unclaim(sourceRunId); }
   }
 
   async #startModelReplay(sourceRunId: string, source: RunStore, original: StoredRunContext, request: FeatureReplayRequest | TestingReplayRequest): Promise<ReplayResource> {
@@ -635,10 +638,9 @@ export class Orchestrator {
    * `skipBelowPlanScope` stops putting issues below the plan's minimum severity to the verifier.
    */
   async resume(runId: string, options: ResumeOptions = {}): Promise<RunResource> {
-    if (this.#live.has(runId) || this.#resuming.has(runId)) throw new Error(`RUN_ALREADY_LIVE:${runId}`);
-    this.#resuming.add(runId);
+    this.#claim(runId, () => new Error(`RUN_ALREADY_LIVE:${runId}`));
     try { return await this.#resume(runId, options); }
-    finally { this.#resuming.delete(runId); }
+    finally { this.#unclaim(runId); }
   }
 
   async #resume(runId: string, { maximumTokens, leaveOut, skipBelowPlanScope, reassign, addFallbacks, maximumCostUsd }: ResumeOptions): Promise<RunResource> {
@@ -772,7 +774,8 @@ export class Orchestrator {
     const policy = stored?.checkpointPolicy;
     if (workflow !== undefined) checkpoints.push(...await this.#checkpoints(store, policy).list(workflow));
     const workflowGraph = stored?.workflowGraph === undefined || workflow === undefined ? undefined : Object.freeze({ ...stored.workflowGraph, executedVersion: WorkflowGraphStore.versionOf(workflow) });
-    return Object.freeze({ runId, state, resumable: state !== "COMPLETED", checkpoints: Object.freeze(checkpoints), ...(policy === undefined ? {} : { checkpointMode: policy.mode }), preservedArtifacts: (await store.listArtifacts()).length, ...(workflow === undefined ? {} : { workflow }), ...(workflowGraph === undefined ? {} : { workflowGraph }) });
+    // A run another process owns is read here, not resumed: that process may be working on it (run-lease.ts).
+    return Object.freeze({ runId, state, resumable: state !== "COMPLETED" && this.#leases.holder(runId) === null, checkpoints: Object.freeze(checkpoints), ...(policy === undefined ? {} : { checkpointMode: policy.mode }), preservedArtifacts: (await store.listArtifacts()).length, ...(workflow === undefined ? {} : { workflow }), ...(workflowGraph === undefined ? {} : { workflowGraph }) });
   }
 
   /**
@@ -785,8 +788,7 @@ export class Orchestrator {
     const parsed = checkpointId === PLAN_QUESTIONS_CHECKPOINT_ID ? null : checkpointResponseSchema.safeParse(value);
     if (parsed?.success === false) throw Object.assign(new Error("CHECKPOINT_RESPONSE_INVALID: a checkpoint response is {version, decision}"), { statusCode: 400 });
     const response = parsed === null ? null : parsed.data;
-    if (this.#live.has(runId) || this.#resuming.has(runId)) throw Object.assign(new Error(`RUN_ALREADY_LIVE:${runId}`), { statusCode: 409 });
-    this.#resuming.add(runId);
+    this.#claim(runId, () => Object.assign(new Error(`RUN_ALREADY_LIVE:${runId}`), { statusCode: 409 }));
     try {
       const status = await this.status(runId);
       if (status.state !== "BLOCKED") throw Object.assign(new Error("CHECKPOINT_RESPONSE_REQUIRES_BLOCKED_RUN"), { statusCode: 409 });
@@ -804,7 +806,7 @@ export class Orchestrator {
       const checkpoint = (await checkpoints.list(workflow)).find((view) => view.checkpointId === checkpointId);
       if (checkpoint === undefined) throw new Error(`CHECKPOINT_NOT_FOUND:${checkpointId}`);
       return Object.freeze({ accepted: true as const, runId, state: status.state as RunState, checkpoint });
-    } finally { this.#resuming.delete(runId); }
+    } finally { this.#unclaim(runId); }
   }
 
   /** The run's provider batch submissions, including uncertain ones and the evidence recorded for them. */
@@ -822,8 +824,7 @@ export class Orchestrator {
   async resolveBatchSubmission(runId: string, submissionId: string, value: unknown) {
     const { version, by, ...decision } = batchResolutionRequestSchema.parse(value);
     await this.#requireRun(runId);
-    if (this.#live.has(runId) || this.#resuming.has(runId)) throw Object.assign(new Error(`RUN_ALREADY_LIVE:${runId}`), { statusCode: 409 });
-    this.#resuming.add(runId);
+    this.#claim(runId, () => Object.assign(new Error(`RUN_ALREADY_LIVE:${runId}`), { statusCode: 409 }));
     try {
       const activities = await this.#batchActivities(runId);
       if (activities === null) throw Object.assign(new Error(`BATCH_LANE_NOT_CONFIGURED:${runId}`), { statusCode: 409 });
@@ -836,7 +837,7 @@ export class Orchestrator {
       const submission = (await activities.batchView()).find(({ id }) => id === submissionId);
       if (submission === undefined) throw new Error(`BATCH_SUBMISSION_ABSENT:${submissionId}`);
       return Object.freeze({ accepted: true as const, runId, submission });
-    } finally { this.#resuming.delete(runId); }
+    } finally { this.#unclaim(runId); }
   }
 
   async #batchActivities(runId: string): Promise<ModelActivities | null> {
@@ -980,8 +981,7 @@ export class Orchestrator {
   }
 
   async #changeRequirements<T>(runId: string, change: (pipeline: FeaturePipeline) => Promise<T>): Promise<T> {
-    if (this.#live.has(runId) || this.#resuming.has(runId)) throw Object.assign(new Error(`RUN_ALREADY_LIVE:${runId}`), { statusCode: 409 });
-    this.#resuming.add(runId);
+    this.#claim(runId, () => Object.assign(new Error(`RUN_ALREADY_LIVE:${runId}`), { statusCode: 409 }));
     try {
       if ((await this.status(runId)).state !== "BLOCKED") throw Object.assign(new Error("REQUIREMENTS_EDIT_REQUIRES_BLOCKED_RUN"), { statusCode: 409 });
       const pipeline = await this.#featurePipeline(runId);
@@ -991,7 +991,7 @@ export class Orchestrator {
     } catch (error) {
       if (error instanceof Error && error.message === "STALE_REQUIREMENTS_CHECKPOINT") throw Object.assign(error, { statusCode: 409 });
       throw error;
-    } finally { this.#resuming.delete(runId); }
+    } finally { this.#unclaim(runId); }
   }
 
   async #featurePipeline(runId: string): Promise<FeaturePipeline> {
@@ -1087,6 +1087,22 @@ export class Orchestrator {
   }
 
   #isLive(runId: string): boolean { return this.#live.has(runId) || this.#resuming.has(runId); }
+
+  /**
+   * Takes a run for a change made here: refused while it is live or being changed in this orchestrator (`refusal`), or
+   * open in another process over the same state directory (RUN_OWNED_ELSEWHERE, 409).
+   */
+  #claim(runId: string, refusal: () => Error): void {
+    if (this.#isLive(runId)) throw refusal();
+    this.#leases.claim(runId);
+    this.#resuming.add(runId);
+  }
+
+  /** Ends a change `#claim` began; the run stays owned while it is live here. */
+  #unclaim(runId: string): void {
+    this.#resuming.delete(runId);
+    if (!this.#live.has(runId)) this.#leases.release(runId);
+  }
 
   /** The list entry plus the settings the run was created with. */
   async overview(runId: string): Promise<RunOverview> {
@@ -1401,11 +1417,17 @@ export class Orchestrator {
 
   #track(store: RunStore, handle: RunHandle, close: () => Promise<void>): void {
     const runId = store.runId;
+    // A new run is owned from here; a resumed one was claimed before its resume began.
+    if (!this.#leases.holds(runId)) this.#leases.claim(runId);
     this.#live.set(runId, handle);
     // The computer stays awake until the run settles, and each sleep it lives through goes into its events (run-host.ts),
     // through the store its runner appends to.
     if (this.#host !== undefined) holdForRun(this.#host, store, handle.result);
-    void handle.result.finally(() => { if (this.#live.get(runId) === handle) this.#live.delete(runId); }).catch(() => undefined);
+    void handle.result.finally(() => {
+      if (this.#live.get(runId) !== handle) return;
+      this.#live.delete(runId);
+      if (!this.#resuming.has(runId)) this.#leases.release(runId);
+    }).catch(() => undefined);
     // A CLI transport keeps a session for its next tool turn and sweeps old ones only inside a later call, which a
     // settled run never makes. Its transports are closed once its result settles, whatever the outcome; a
     // failure to close is never the run's result. A resume builds its own pipeline and transports.

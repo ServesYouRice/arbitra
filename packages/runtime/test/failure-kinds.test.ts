@@ -63,6 +63,7 @@ describe("the kind of stop a failure reason is", () => {
 
   it("reads a refused resume: already live, not resumable, or a failure a rule names", () => {
     expect(readResumeRefusal("RUN_ALREADY_LIVE:run-1")).toEqual({ rule: "run-already-live" });
+    expect(readResumeRefusal("RUN_OWNED_ELSEWHERE:run-1: the run is open in another arbitra process (4242).")).toEqual({ rule: "run-already-live" });
     expect(readResumeRefusal("Error: RUN_NOT_RESUMABLE:run-1 (RUN_API_409)")).toEqual({ rule: "run-not-resumable" });
     expect(readResumeRefusal("RUN_REPOSITORY_CHANGED:run-1: …")).toEqual({ rule: "refused", failure: { kind: "fix-computer", rule: "repository-changed" } });
     expect(readResumeRefusal("Error: something new")).toEqual({ rule: "refused", failure: { kind: "inside-arbitra", rule: "unnamed" } });

@@ -117,7 +117,8 @@ export type RefusalReading =
   | { readonly rule: "refused"; readonly failure: FailureReading };
 
 export function readResumeRefusal(refusal: string): RefusalReading {
-  if (/RUN_ALREADY_LIVE:/u.test(refusal)) return { rule: "run-already-live" };
+  // Another process owning the run (run-lease.ts) reads as the run already being worked on.
+  if (/RUN_ALREADY_LIVE:|RUN_OWNED_ELSEWHERE:/u.test(refusal)) return { rule: "run-already-live" };
   if (/RUN_NOT_RESUMABLE:/u.test(refusal)) return { rule: "run-not-resumable" };
   return { rule: "refused", failure: readFailure(refusal) };
 }

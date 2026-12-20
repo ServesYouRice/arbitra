@@ -159,8 +159,12 @@ creation and last-event times (the modification times of its once-written `conte
 its append-only `events.jsonl`), whether this process is executing it, the operator
 decisions it waits on, and, once it has completed, the same gate the CLI turns into an exit
 code (`Orchestrator.gate`). A running state with `live: false` means another process (such as
-the CLI) is executing the run or it was interrupted; no lock tells the two apart, so the UI
-says so and leaves resuming to the operator. A run whose records cannot be read is listed
+the CLI) is executing the run or it was interrupted. A process that runs, resumes or changes a
+run holds `<state>/run-owners/<runId>.json` (`packages/runtime/src/run-lease.ts`), so a second
+process is refused (`RUN_OWNED_ELSEWHERE`, 409) and its status shows the run as not resumable,
+while it can still read it. A lease whose process has ended on this computer is taken over; age
+never frees one, since a laptop sleeps through long runs. A lease another computer left on a
+shared state directory is never taken: delete its file once that computer runs no arbitra. A run whose records cannot be read is listed
 with the reason rather than dropped. An entry is recomputed only when the run's context,
 event log, artifact index or liveness changes, and at most eight runs are read at once. `GET /runs/:id/overview`
 adds the settings the run was created with from its stored context: scope, peer review policy
