@@ -3,7 +3,7 @@ import type { ArtifactDescriptor } from "../../api/artifacts.js";
 import type { RunOverview } from "../../api/runs.js";
 import { useApis } from "../../app/apis.js";
 import { Link } from "../../app/router.js";
-import { severityWord } from "../../app/words.js";
+import { counted, severityWord } from "../../app/words.js";
 import { CopyButton } from "../../controls/CopyButton.js";
 import { useRunArtifact } from "../../views/issue-board/run-artifacts.js";
 import { stepModels } from "./facts.js";
@@ -38,7 +38,7 @@ function IssueRecord({ runId, view, reasoned, overview, artifacts, refreshKey }:
   readonly runId: string; readonly view: IssueView; readonly reasoned: boolean; readonly overview: RunOverview | null; readonly artifacts: readonly ArtifactDescriptor[]; readonly refreshKey: unknown;
 }): ReactElement {
   const { artifacts: api, traces } = useApis();
-  const { issue, verdict, places, evidence, foundBy, checkedBy, tasks } = view;
+  const { issue, verdict, places, groupedPlaces, evidence, foundBy, checkedBy, tasks } = view;
   const kind = `verification-second-opinion-${issue.candidateId}`;
   const second = useRunArtifact<SecondOpinion>(api, artifacts.some((artifact) => artifact.kind === kind) ? runId : null, kind, refreshKey).value;
   const attempts = useCheckAttempts(traces, second === null || overview?.executor !== "models" ? null : runId, refreshKey).value;
@@ -65,7 +65,14 @@ function IssueRecord({ runId, view, reasoned, overview, artifacts, refreshKey }:
     <section aria-label="evidence" className="details-section">
       <h4 className="panel-title">Evidence</h4>
       {evidence.length === 0 ? <p className="state" data-state="unexamined">No evidence was recorded with it.</p>
-        : <ul className="plain-list issue-panel__evidence">{evidence.map(({ id, text, place }) => <li key={id}>{place === null ? null : <span className="data">{place}</span>}<pre className="issue-panel__quote">{text}</pre></li>)}</ul>}
+        : <ul className="plain-list issue-panel__evidence">{evidence.map(({ id, text, place, reports }) => <li key={id}>
+          {place === null && reports.length <= 1 ? null : <span className="data">{[place, ...(reports.length > 1 ? [`1 location · ${counted(reports.length, "report")}`] : [])].filter((part) => part !== null).join(" · ")}</span>}
+          <pre className="issue-panel__quote">{text}</pre>
+          {reports.length <= 1 ? null : <details className="disclosure">
+            <summary>Provenance · {counted(reports.length, "report")}</summary>
+            <ul className="plain-list data">{reports.map((report) => <li key={`${report.findingId}:${report.evidenceId}`}>{report.finder} · <code>{report.findingId}</code> · <code>{report.evidenceId}</code></li>)}</ul>
+          </details>}
+        </li>)}</ul>}
     </section>
     <section aria-label="the check" className="details-section">
       <h4 className="panel-title">The check</h4>
@@ -76,8 +83,14 @@ function IssueRecord({ runId, view, reasoned, overview, artifacts, refreshKey }:
     </section>
     <dl className="facts">
       <div><dt>found by</dt><dd>{listWords(foundBy) || "not recorded"}</dd></div>
-      <div><dt>places</dt><dd>{places.length === 0 ? "none recorded" : <ul className="plain-list">{places.map((place) => <li key={`${place.id}:${place.path}`}><code>{placeRange(place)}</code></li>)}</ul>}</dd></div>
-      <div><dt>fixed by</dt><dd>{tasks.length > 0 ? <ul className="plain-list">{tasks.map(({ id, title }) => <li key={id}><Link to={{ page: "run", runId, tab: "plan", item: `trace:task:${id}` }}>{id} {title}</Link></li>)}</ul>
+      <div><dt>places</dt><dd>{groupedPlaces.length === 0 ? "none recorded" : <ul className="plain-list">{groupedPlaces.map(({ location, reports }) => <li key={`${location.path}:${location.startLine}:${location.endLine}`}>
+        <code>{placeRange(location)}</code>{reports.length > 1 ? <span className="note"> · {groupedPlaces.length === 1 ? `1 location · ${counted(reports.length, "report")}` : counted(reports.length, "report")}</span> : null}
+        {reports.length <= 1 ? null : <details className="disclosure">
+          <summary>Provenance</summary>
+          <ul className="plain-list data">{reports.map((report) => <li key={`${report.findingId}:${report.locationId}`}>{report.finder} · <code>{report.findingId}</code> · <code>{report.locationId}</code></li>)}</ul>
+        </details>}
+      </li>)}</ul>}</dd></div>
+      <div><dt>included in task</dt><dd>{tasks.length > 0 ? <ul className="plain-list">{tasks.map(({ id, title }) => <li key={id}><Link to={{ page: "run", runId, tab: "plan", item: `trace:task:${id}` }}>{id} {title}</Link></li>)}</ul>
         : verdict === "unsettled" ? "a check after the plan's tasks, when it is in the plan's scope" : "no task in the plan"}</dd></div>
       {issue.variantOf === undefined ? null : <div><dt>variant of</dt><dd><Link to={{ page: "run", runId, tab: "issues", item: `issue:${issue.variantOf}` }}>{issue.variantOf}</Link></dd></div>}
     </dl>

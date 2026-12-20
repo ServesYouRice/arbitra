@@ -23,7 +23,9 @@ describe("the run list", () => {
     render(<App />);
     const table = await screen.findByRole("table", { name: "runs" });
     const rows = within(table).getAllByRole("row").slice(1);
-    expect(rows.map((row) => within(row).getAllByRole("cell")[0]?.textContent)).toEqual(["aaaaaaaa", "bbbbbbbb", "cccccccc", "eeeeeeee", "ffffffff"]);
+    expect(rows.map((row) => row.querySelector(".run-list__id")?.textContent)).toEqual(["aaaaaaaa", "bbbbbbbb", "cccccccc", "eeeeeeee", "ffffffff"]);
+    // Repository name appears before the short run ID in the first column.
+    expect(within(rows[0] as HTMLElement).getAllByRole("cell")[0]?.textContent).toBe("fixtureaaaaaaaa");
     expect(rows.map((row) => row.querySelector(".chip")?.textContent)).toEqual(["needs you", "failed", "done", "done", "unreadable"]);
     // The recorded state codes are in each run's details, not on the list.
     expect(table.textContent).not.toMatch(/BLOCKED|COMPLETED/u);
@@ -42,7 +44,7 @@ describe("the run list", () => {
     stubBrowser();
     stubControlPlane({ "GET /repositories/selected": { repository: "/work/fixture" }, "GET /runs": [listItem()], "GET /runs/run-1": resource(), "GET /runs/run-1/overview": overview(), ...artifactRoutes("run-1") });
     render(<App />);
-    fireEvent.click(await screen.findByRole("link", { name: "open run run-1" }));
+    fireEvent.click(await screen.findByRole("link", { name: "fixture, open run run-1" }));
     expect(await screen.findByRole("heading", { level: 1, name: "fixture · audit" })).toBeTruthy();
     expect(address().get("run")).toBe("run-1");
     fireEvent.click(screen.getByRole("link", { name: "Runs" }));
@@ -62,13 +64,15 @@ describe("the run list", () => {
     expect(screen.getByRole("table", { name: "runs" })).toBeTruthy();
   });
 
-  it("explains what a run is when there are none, and how to start one", async () => {
+  it("explains what a run is when there are none, and offers Choose a project and Try a scripted example without a duplicate primary action", async () => {
     stubBrowser();
     stubControlPlane({ "GET /repositories/selected": { repository: "/work/fixture" }, "GET /runs": [] });
     render(<App />);
     expect(await screen.findByText("no runs yet")).toBeTruthy();
     expect(screen.getByText(/The repository itself is never modified/u)).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Start a run" }).getAttribute("href")).toBe("/?page=new-run");
+    expect(screen.getByRole("link", { name: "Choose a project" }).getAttribute("href")).toBe("/?page=new-run");
+    expect(screen.getByRole("link", { name: "Try a scripted example" }).getAttribute("href")).toBe("/?page=new-run&from=template%3Ascripted-audit");
+    expect(document.querySelectorAll("main .button--primary")).toHaveLength(1);
   });
 
   it("says how to start the control plane when it does not answer", async () => {

@@ -24,9 +24,9 @@ describe("the run page", () => {
     const tabs = screen.getByRole("navigation", { name: "run views" });
     expect(within(tabs).getAllByRole("link").map((link) => link.textContent)).toEqual(["Summary", "Issues", "Plan", "Results", "How it ran"]);
     expect(within(tabs).getByRole("link", { name: "Summary" }).getAttribute("aria-current")).toBe("page");
-    const plan = await screen.findByRole("region", { name: "The plan is ready · 1 task for 1 issue" });
-    // The issues to worry about come first on the page, then the plan, and saving it is the page's one primary action.
-    expect([...main().querySelectorAll(".summary > section")].slice(0, 2).map((section) => section.getAttribute("aria-labelledby"))).toEqual(["worry-title", "plan-card-title"]);
+    const plan = await screen.findByRole("region", { name: "Draft plan · 1 task for 1 issue" });
+    // Issues to worry about come first, then blocking decisions and coverage gaps above Save.
+    expect([...main().querySelectorAll(".summary > section")].slice(0, 3).map((section) => section.getAttribute("aria-labelledby"))).toEqual(["worry-title", "needs-title", "plan-card-title"]);
     const worry = screen.getByRole("region", { name: "Worry about first" });
     expect(within(worry).getAllByRole("listitem").length).toBeLessThanOrEqual(3);
     expect(within(plan).getByRole("button", { name: "Save the plan into the project" }).className).toContain("button--primary");
@@ -39,6 +39,7 @@ describe("the run page", () => {
       ["1 question only you can answer, before the tasksAnswer →", "/?run=run-1&view=plan"],
       // The saved plan checks each after its tasks, as part of the work, and records its result (plan-export.ts).
       ["20 issues the check could not settle: the plan checks them after its tasksSee them →", "/?run=run-1&view=issues&verdict=unsettled"],
+      ["Coverage is incomplete: not every part in scope was read in fullSee limits →", "/?run=run-1&view=issues"],
     ]);
     const issues = await screen.findByRole("region", { name: "Issues · 415 found" });
     expect([...issues.querySelectorAll(".verdict")].map((cell) => cell.textContent)).toEqual(["126confirmed · 1 critical, 21 high, 104 medium", "20unsettled · the check could not settle them",
@@ -125,7 +126,7 @@ describe("the run page", () => {
       "POST /handoff/runs/run-1": () => { saved.push({ directory: "/work/fixture/.arbitra/plans/2026-10-25-run1", relative: ".arbitra/plans/2026-10-25-run1", savedAt: "2026-10-25T09:30:00.000Z" }); return { directory: saved[0]?.directory, files: ["README.md"] }; } });
     visit("?run=run-1");
     render(<App />);
-    const plan = await screen.findByRole("region", { name: "The plan is ready · 1 task for 1 issue" });
+    const plan = await screen.findByRole("region", { name: "Draft plan · 1 task for 1 issue" });
     fireEvent.click(await within(plan).findByRole("button", { name: "Save the plan into the project" }));
     expect(await within(plan).findByText("Saved in the project")).toBeTruthy();
     expect(within(plan).getByText("/work/fixture/.arbitra/plans/2026-10-25-run1")).toBeTruthy();
@@ -142,10 +143,37 @@ describe("the run page", () => {
       "GET /handoff/runs/run-1": { saved: [{ directory: "/work/fixture/.arbitra/plans/2026-10-24-run1-2", relative: ".arbitra/plans/2026-10-24-run1-2", savedAt: "2026-10-24T10:00:00.000Z" }, { directory: "/work/fixture/.arbitra/plans/2026-10-24-run1", relative: ".arbitra/plans/2026-10-24-run1", savedAt: "2026-10-24T09:00:00.000Z" }] } });
     visit("?run=run-1");
     render(<App />);
-    const plan = await screen.findByRole("region", { name: "The plan is ready · 1 task for 1 issue" });
+    const plan = await screen.findByRole("region", { name: "Draft plan · 1 task for 1 issue" });
     expect(await within(plan).findByText("/work/fixture/.arbitra/plans/2026-10-24-run1-2")).toBeTruthy();
     expect(within(plan).getByText(/2 copies are in \.arbitra\/plans; this is the newest\./u)).toBeTruthy();
     expect(within(plan).getByText("The plan lists every open issue. A public repository that commits it publishes them all.")).toBeTruthy();
+  });
+
+  it("offers Save again beside a copy saved only in part, and not before it has looked", async () => {
+    // Review of December 12, 2026 (finding 8): a folder an interrupted save left read as saved, which hid Save.
+    stubBrowser();
+    let answer: (value: Response) => void = () => undefined;
+    const looked = new Promise<Response>((resolve) => { answer = resolve; });
+    stubControlPlane({ "GET /runs/run-1": resource(), "GET /runs/run-1/overview": overview(), "GET /runs/run-1/metrics": metrics(), ...artifactRoutes("run-1"),
+      "GET /handoff/runs/run-1": () => looked });
+    visit("?run=run-1");
+    render(<App />);
+    const plan = await screen.findByRole("region", { name: "Draft plan · 1 task for 1 issue" });
+    expect((within(plan).getByRole("button", { name: "Save the plan into the project" }) as HTMLButtonElement).disabled).toBe(true);
+    answer(new Response(JSON.stringify({ saved: [{ directory: "/work/fixture/.arbitra/plans/2026-10-24-run1", relative: ".arbitra/plans/2026-10-24-run1", savedAt: "2026-10-24T09:00:00.000Z", state: "incomplete", missing: ["README.md", "prompts"], changed: [] }] }), { status: 200, headers: { "content-type": "application/json" } }));
+    await waitFor(() => expect((within(plan).getByRole("button", { name: "Save the plan into the project" }) as HTMLButtonElement).disabled).toBe(false));
+    expect(within(plan).queryByText("Saved in the project")).toBeNull();
+    expect(within(plan).getByText("An earlier save is incomplete: .arbitra/plans/2026-10-24-run1 lacks README.md and prompts. It is not a plan to carry out; save again for a whole one.")).toBeTruthy();
+  });
+
+  it("says which saved files were changed since", async () => {
+    stubBrowser();
+    stubControlPlane({ "GET /runs/run-1": resource(), "GET /runs/run-1/overview": overview(), "GET /runs/run-1/metrics": metrics(), ...artifactRoutes("run-1"),
+      "GET /handoff/runs/run-1": { saved: [{ directory: "/work/fixture/.arbitra/plans/2026-10-24-run1", relative: ".arbitra/plans/2026-10-24-run1", savedAt: "2026-10-24T09:00:00.000Z", state: "changed", missing: [], changed: ["README.md"] }] } });
+    visit("?run=run-1");
+    render(<App />);
+    const plan = await screen.findByRole("region", { name: "Draft plan · 1 task for 1 issue" });
+    expect(await within(plan).findByText("Changed since it was saved: README.md.")).toBeTruthy();
   });
 
   it("watches a running audit: the step and its time, what it has read and found, the stages with the finders side by side, and the calls started again", async () => {

@@ -91,6 +91,36 @@ export function basename(path: string): string {
 }
 
 /**
+ * Distinct display names for repositories in a list: each uses its basename, adding parent path
+ * segments only when two distinct paths share the same basename.
+ */
+export function distinctRepositoryLabels(paths: readonly (string | null)[]): ReadonlyMap<string, string> {
+  const unique = [...new Set(paths.filter((path): path is string => path !== null && path !== ""))];
+  const segmentsOf = (path: string): readonly string[] => path.replace(/[\\/]+$/u, "").split(/[\\/]+/u).filter(Boolean);
+  const byBase = new Map<string, string[]>();
+  for (const path of unique) {
+    const base = basename(path);
+    byBase.set(base, [...(byBase.get(base) ?? []), path]);
+  }
+  const labels = new Map<string, string>();
+  for (const [base, group] of byBase) {
+    if (group.length === 1 && group[0] !== undefined) { labels.set(group[0], base); continue; }
+    const split = group.map((path) => ({ path, parts: segmentsOf(path) }));
+    const maxDepth = Math.max(...split.map(({ parts }) => parts.length));
+    for (const entry of split) {
+      let label = entry.path;
+      for (let depth = 2; depth <= maxDepth; depth += 1) {
+        const candidate = entry.parts.slice(-depth).join("/");
+        const clashes = split.some((other) => other.path !== entry.path && other.parts.slice(-depth).join("/") === candidate);
+        if (!clashes) { label = candidate; break; }
+      }
+      labels.set(entry.path, label);
+    }
+  }
+  return labels;
+}
+
+/**
  * Artifact kinds carry content hashes (`compiled-prompt-7d61…`). The name keeps the recorded
  * kind and the first hash characters, so two artifacts of one kind stay distinct.
  */

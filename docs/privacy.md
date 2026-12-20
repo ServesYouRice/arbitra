@@ -91,15 +91,19 @@ arbitra is a Gemini API key from Google AI Studio. New run shows this beside the
   one unless a call needs a follow-up turn, and deletes each Antigravity conversation after the call.
 - The run report you can copy for support holds no source code and no model output, and is masked like the rest.
 
-## The report you can send the developer
+## Reporting a problem
 
-A run's Summary offers **Send to the developer** (on a finished or failed run), and the plan card a box, **Also send
-the run's report to the developer when I save**. Either opens a new issue at
-<https://github.com/ServesYouRice/arbitra/issues> in your browser, filled in with the run report: arbitra's build, your
-system and Node version, which CLIs it found and whether they are signed in, which API keys are set (not their
-values), the run's settings, including the folders and files it was set to read or leave out, the counts and tokens
-of each step, when the computer slept during the run and whether arbitra could keep it awake, and the codes and
-messages of failed calls (for a call that ran past its time limit, also when its CLI's last event came, the event's
-type, and the last line of the CLI's error output, masked). Nothing is sent until you submit the issue from your
-GitHub account, and issues there are public. The first time, the exact text is shown before anything opens; agreeing
-is kept in that browser, and clearing the box turns it off. arbitra itself still sends nothing anywhere.
+A finished or failed run's Summary offers **Report a problem**. It shows a short text for you to read, edit and copy:
+arbitra's build, your system and Node version, each CLI's name, version and sign-in state, the run's mode, depth,
+state and failure code, the vendors' models it used, and how many calls failed at which stage with which code. It
+leaves out the project's name and paths, the scope, where the CLIs are installed, which API keys are set, times, and
+every message a provider or CLI wrote (`runSummaryReport` in `packages/runtime/src/run-report.ts`).
+
+arbitra sends nothing. The link opens an empty issue at <https://github.com/ServesYouRice/arbitra/issues>, with no
+part of the text in its address. GitHub has the text once you paste it into its page, before you submit; issues there
+are public. Saving a plan shares nothing. Earlier versions could open a filled-in issue when a plan was saved; that
+choice is no longer read, and the browser forgets it.
+
+**Copy a report to send** and **Read the report to send** give the full diagnostic report instead. It also names the
+folders and files the run was set to read or leave out, where the CLIs are, which API keys are set (not their values),
+times, and the masked messages of failed calls. Masking is pattern based, so read it before you share it.

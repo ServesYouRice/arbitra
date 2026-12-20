@@ -27,12 +27,78 @@ export { findersOf };
 export function placeText({ path, startLine }: PersistedLocation): string { return `${path}:${startLine}`; }
 export function placeRange(location: PersistedLocation): string { return placeSpan(location.path, location); }
 
+export interface PlaceReport {
+  readonly findingId: string;
+  readonly finder: string;
+  readonly locationId: string;
+}
+
+export interface GroupedPlace {
+  readonly location: PersistedLocation;
+  readonly reports: readonly PlaceReport[];
+}
+
+export interface EvidenceReport {
+  readonly findingId: string;
+  readonly finder: string;
+  readonly evidenceId: string;
+}
+
+export interface GroupedEvidence {
+  readonly id: string;
+  readonly text: string;
+  readonly place: string | null;
+  readonly reports: readonly EvidenceReport[];
+}
+
+/**
+ * Resolve location IDs within each finding first, then group identical path/range locations
+ * and identical path/range/text evidence excerpts while keeping expandable provenance and
+ * retaining separate conflicting excerpts.
+ */
+export function groupFindingLocationsAndEvidence(
+  linked: readonly PersistedFinding[],
+  finderOf: (findingId: string) => string,
+): { readonly places: readonly PersistedLocation[]; readonly groupedPlaces: readonly GroupedPlace[]; readonly evidence: readonly GroupedEvidence[] } {
+  const allLocated = new Map<string, PersistedLocation>();
+  const placeGroups = new Map<string, { readonly location: PersistedLocation; readonly reports: PlaceReport[] }>();
+  for (const finding of linked) {
+    const finder = finderOf(finding.sourceFindingId);
+    for (const location of finding.locations) {
+      if (!allLocated.has(location.id)) allLocated.set(location.id, location);
+      const key = `${location.path}\u0000${location.startLine}\u0000${location.endLine}`;
+      const existing = placeGroups.get(key);
+      const report: PlaceReport = { findingId: finding.sourceFindingId, finder, locationId: location.id };
+      if (existing === undefined) placeGroups.set(key, { location, reports: [report] });
+      else existing.reports.push(report);
+    }
+  }
+  const evidenceGroups = new Map<string, { readonly id: string; readonly text: string; readonly place: string | null; readonly reports: EvidenceReport[] }>();
+  for (const finding of linked) {
+    const finder = finderOf(finding.sourceFindingId);
+    const ownLocated = new Map(finding.locations.map((location) => [location.id, location]));
+    for (const item of finding.evidence) {
+      const resolved = item.locationIds.map((locationId) => ownLocated.get(locationId)).find((location) => location !== undefined)
+        ?? item.locationIds.map((locationId) => allLocated.get(locationId)).find((location) => location !== undefined);
+      const place = resolved === undefined ? null : placeRange(resolved);
+      const key = `${place ?? ""}\u0000${item.text.trim()}`;
+      const existing = evidenceGroups.get(key);
+      const report: EvidenceReport = { findingId: finding.sourceFindingId, finder, evidenceId: item.id };
+      if (existing === undefined) evidenceGroups.set(key, { id: `${finding.sourceFindingId}:${item.id}`, text: item.text, place, reports: [report] });
+      else existing.reports.push(report);
+    }
+  }
+  const groupedPlaces = [...placeGroups.values()];
+  return { places: groupedPlaces.map(({ location }) => location), groupedPlaces, evidence: [...evidenceGroups.values()] };
+}
+
 /** One issue as the Issues tab shows it, joined from the run's records; nothing here is computed that the run did not record. */
 export interface IssueView {
   readonly issue: PersistedIssue;
   readonly verdict: Verdict;
   readonly places: readonly PersistedLocation[];
-  readonly evidence: readonly { readonly id: string; readonly text: string; readonly place: string | null }[];
+  readonly groupedPlaces: readonly GroupedPlace[];
+  readonly evidence: readonly GroupedEvidence[];
   /** Each finder by model and effort (a scripted run's by its detector). */
   readonly foundBy: readonly string[];
   /** Who checked it, by model and effort as its recorded attempt ran, else as the configuration assigns it; null when nothing checked it. */
@@ -142,8 +208,12 @@ export function useIssues(runId: string, overview: RunOverview | null, artifacts
     const scripted = overview?.executor === "scripted";
     return issueSet.value.issues.map((issue): IssueView => {
       const linked = issue.sourceFindingIds.flatMap((id) => byFinding.get(id) ?? []);
-      const places = linked.flatMap(({ locations }) => locations);
-      const located = new Map(places.map((location) => [location.id, location]));
+      const finderLabel = (findingId: string): string => {
+        if (scripted) return "scripted detectors";
+        const finder = findersOf([findingId])[0];
+        return finder === undefined ? findingId : models.get(finder) ?? finder;
+      };
+      const { places, groupedPlaces, evidence } = groupFindingLocationsAndEvidence(linked, finderLabel);
       const verdict = verdictOf(issue);
       const verification = activities.get(issue.candidateId);
       const method = verification?.method ?? null;
@@ -152,11 +222,7 @@ export function useIssues(runId: string, overview: RunOverview | null, artifacts
         : method !== null && method !== "single_model_question" ? checkMethodWords(method) ?? method
         : recorded !== undefined ? attemptLabel(configuration, recorded.modelId, recorded.level) : configuredChecker(configuration, issue.severity);
       return {
-        issue, verdict, places,
-        evidence: linked.flatMap(({ evidence }) => evidence.map(({ id, text, locationIds }) => {
-          const place = locationIds.map((locationId) => located.get(locationId)).find((location) => location !== undefined);
-          return { id, text, place: place === undefined ? null : placeRange(place) };
-        })),
+        issue, verdict, places, groupedPlaces, evidence,
         foundBy: scripted ? ["scripted detectors"] : [...new Set(findersOf(issue.sourceFindingIds).map((finder) => models.get(finder) ?? finder))],
         checkedBy, method: method === "single_model_question" ? null : method,
         tasks: (plan.value?.tasks ?? []).filter(({ addresses }) => addresses.issues.includes(issue.candidateId)).map(({ id, title }) => ({ id, title })),

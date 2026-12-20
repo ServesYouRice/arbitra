@@ -89,6 +89,24 @@ function routes(extra: Record<string, unknown> = {}): Record<string, unknown> {
 const row = (title: string): HTMLElement => screen.getByRole("button", { name: title }).closest("li") as HTMLElement;
 
 describe("the Issues tab", () => {
+  it("says an issue no model checked is in a task, not that it is fixed or unplanned", async () => {
+    // Review of December 12, 2026 (finding 9): a scripted run's unchecked issues, all in tasks, read "not planned", and
+    // the details said "fixed by" before anything was carried out.
+    stubBrowser();
+    const planned = { ...PLAN, tasks: PLAN.tasks.map((task) => task.id === "TASK-003" ? { ...task, addresses: { ...task.addresses, issues: ["C-low"] } } : task) };
+    stubControlPlane(routes(artifactRoutes("run-1", { ...CONTENT, "plan-ir": planned })));
+    visit("?run=run-1&view=issues");
+    render(<App />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Not checked · 1" }));
+    const group = screen.getByRole("tabpanel", { name: "not checked issues" });
+    expect(group.querySelector(".issue-group__counts")?.textContent).toBe("1 low · all in the plan");
+    expect(group.textContent).not.toMatch(/not planned/u);
+    fireEvent.click(within(group).getByRole("button", { name: "A comment misspells receive" }));
+    const details = await screen.findByText("included in task");
+    expect(details.closest("div")?.textContent).toBe("included in taskTASK-003 Rename the log field");
+    expect(screen.queryByText("fixed by")).toBeNull();
+  });
+
   it("groups the issues by what the check decided, most severe first, each with its place, who found it and who checked it, by model and effort", async () => {
     stubBrowser();
     stubControlPlane(routes());
@@ -226,7 +244,7 @@ describe("the Plan tab", () => {
     stubControlPlane(routes());
     visit("?run=run-1&view=plan");
     render(<App />);
-    const card = await screen.findByRole("region", { name: "The plan is ready · 3 tasks for 3 issues" });
+    const card = await screen.findByRole("region", { name: "Draft plan · 3 tasks for 3 issues" });
     expect(within(card).getByRole("button", { name: "Save the plan into the project" })).toBeTruthy();
     // On the Plan tab the card does not send the person to the Plan tab.
     expect(within(card).queryByRole("link", { name: "Read it first" })).toBeNull();
@@ -258,7 +276,7 @@ describe("the Plan tab", () => {
         return { directory: "/work/app/.arbitra/plans/2026-10-25-run1", files: ["README.md"], premises: { named: 120, notFound: 7, prompts: 3 } }; } }));
     visit("?run=run-1&view=plan");
     render(<App />);
-    const card = await screen.findByRole("region", { name: "The plan is ready · 3 tasks for 3 issues" });
+    const card = await screen.findByRole("region", { name: "Draft plan · 3 tasks for 3 issues" });
     fireEvent.click(await within(card).findByRole("button", { name: "Save the plan into the project" }));
     expect(await within(card).findByText("/work/app/.arbitra/plans/2026-10-25-run1")).toBeTruthy();
     expect(within(card).getByText(/^Next: open the project in Claude Code or Codex/u)).toBeTruthy();
@@ -313,7 +331,7 @@ describe("the Results tab", () => {
     visit("?run=run-1&view=results");
     render(<App />);
     expect(await screen.findByRole("heading", { name: "Results · 5 issues reported of 6" })).toBeTruthy();
-    expect([...document.querySelectorAll(".verdict")].map((cell) => cell.textContent)).toEqual(["2fixed, of 6", "1proven by a test that failed first", "1no change needed", "1more defects found while fixing"]);
+    expect([...document.querySelectorAll(".verdict")].map((cell) => cell.textContent)).toEqual(["2fixed, of 6", "1failed first, as the agent reports", "1no change needed", "1more defects found while fixing"]);
     // The tasks' issues and the issues checked after them, apart: how many unsettled issues held is counted on its own.
     expect(screen.getByText("The tasks' 5 issues: 2 fixed, 1 could not be reproduced, 1 blocked, 1 recorded in the agent's own words.")).toBeTruthy();
     expect(screen.getByText("1 issue checked after the tasks: 1 did not hold.")).toBeTruthy();

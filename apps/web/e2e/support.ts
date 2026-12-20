@@ -144,3 +144,55 @@ export async function accessibilityAudit(page: Page): Promise<readonly string[]>
     return problems;
   });
 }
+
+/**
+ * Checks WCAG 2.1 contrast ratios of rendered text elements against their effective opaque background colour.
+ * Normal text must meet 4.5:1; large text (>= 24px or >= 18.66px bold) must meet 3.0:1. Disabled controls are skipped.
+ */
+export async function contrastAudit(page: Page): Promise<readonly string[]> {
+  return page.evaluate(() => {
+    const parseColor = (value: string): readonly [number, number, number, number] | null => {
+      const match = /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.]+))?\s*\)/u.exec(value);
+      if (match === null) return null;
+      return [Number(match[1]), Number(match[2]), Number(match[3]), match[4] === undefined ? 1 : Number(match[4])];
+    };
+    const luminance = (r: number, g: number, b: number): number => {
+      const lin = (c: number): number => { const s = c / 255; return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; };
+      return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+    };
+    const backgroundOf = (element: Element): readonly [number, number, number] => {
+      let current: Element | null = element;
+      while (current !== null) {
+        const parsed = parseColor(getComputedStyle(current).backgroundColor);
+        if (parsed !== null && parsed[3] > 0.99) return [parsed[0], parsed[1], parsed[2]];
+        current = current.parentElement;
+      }
+      const body = parseColor(getComputedStyle(document.body).backgroundColor);
+      return body === null ? [255, 255, 255] : [body[0], body[1], body[2]];
+    };
+    const hasOwnText = (element: Element): boolean => [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && (node.textContent ?? "").trim() !== "");
+    const failures: string[] = [];
+    for (const element of document.querySelectorAll("h1, h2, h3, h4, p, a, button, label, dt, dd, th, td, li, summary, span")) {
+      if (!hasOwnText(element)) continue;
+      if (element.closest(".visually-hidden, [hidden]")) continue;
+      if ((element instanceof HTMLButtonElement || element instanceof HTMLInputElement || element instanceof HTMLSelectElement) && element.disabled) continue;
+      if (element.getAttribute("aria-disabled") === "true") continue;
+      const box = (element as HTMLElement).getBoundingClientRect();
+      const style = getComputedStyle(element);
+      if (box.width === 0 || box.height === 0 || style.visibility === "hidden" || style.display === "none" || Number.parseFloat(style.opacity) === 0) continue;
+      const fg = parseColor(style.color);
+      if (fg === null) continue;
+      const bg = backgroundOf(element);
+      const l1 = luminance(fg[0], fg[1], fg[2]);
+      const l2 = luminance(bg[0], bg[1], bg[2]);
+      const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      const size = Number.parseFloat(style.fontSize);
+      const weight = Number.parseInt(style.fontWeight, 10) || 400;
+      const threshold = size >= 24 || (size >= 18.66 && weight >= 700) ? 3.0 : 4.5;
+      if (ratio < threshold) {
+        failures.push(`${element.tagName.toLowerCase()}.${String(element.className).trim().split(/\s+/u).join(".")} "${(element.textContent ?? "").trim().slice(0, 32)}" ${ratio.toFixed(2)}:1 < ${threshold}:1 (${style.color} on rgb(${bg.join(", ")}))`);
+      }
+    }
+    return failures;
+  });
+}

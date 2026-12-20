@@ -263,9 +263,9 @@ Three independent barriers, none of which relies on the others:
    back.
 3. **Egress.** `assertNoSecretEgress` in `apps/server/src/routes/control-plane.ts` is the
    outbound pattern set for every route registered through the control plane, including the
-   evaluation routes; it fails the request rather than emitting a match. The four routes the
+   evaluation routes; it fails the request rather than emitting a match. The five routes the
    local app adds in `apps/server/src/server-main.ts` sit outside it: the run report
-   (`/diagnostics/runs/:runId`) redacts its text through `redactSecrets`, and the others return
+   (`/diagnostics/runs/:runId`) and its short form (`/summary`) redact their text through `redactSecrets`, and the others return
    the CLIs found on the machine, the location of an exported plan and a chosen folder. The CLI
    `report` command redacts through `redactSecrets` and fails closed if anything survives.
 

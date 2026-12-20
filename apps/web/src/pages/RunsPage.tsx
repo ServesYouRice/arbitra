@@ -1,11 +1,11 @@
 import "./runs.css";
-import { useEffect, useState, type ReactElement } from "react";
+import { useEffect, useMemo, useState, type ReactElement } from "react";
 import type { RunListItem } from "../api/runs.js";
 import { useLoaded } from "../api/runs.js";
 import { useApis } from "../app/apis.js";
-import { basename, formatTime, isActive, MODE_LABELS, shortRunId } from "../app/format.js";
+import { basename, distinctRepositoryLabels, formatTime, isActive, MODE_LABELS, shortRunId } from "../app/format.js";
 import { GateVerdict, StateChip } from "../app/marks.js";
-import { Link, useNavigation } from "../app/router.js";
+import { Link, useNavigation, useScrollMemory, useViewState } from "../app/router.js";
 import { counted, duration } from "../app/words.js";
 
 const POLL_MS = 4_000;
@@ -34,8 +34,9 @@ export function RunsPage(): ReactElement {
   const { runs } = useApis();
   const { navigate } = useNavigation();
   const [tick, setTick] = useState(0);
-  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const [filters, setFilters] = useViewState<Filters>("runs:filters", NO_FILTERS);
   const listed = useLoaded("runs", () => runs.list(), tick);
+  useScrollMemory("runs", listed.value !== null);
   const repository = useLoaded("repository", () => runs.selectedRepository(), null);
   const items = listed.value ?? [];
   const active = items.some(({ state, live, updatedAt }) => isActive(state) && (live || (updatedAt !== null && Date.now() - Date.parse(updatedAt) < QUIET_MS)));
@@ -45,6 +46,9 @@ export function RunsPage(): ReactElement {
     return () => clearInterval(timer);
   }, [active]);
   const waiting = items.filter(({ state }) => state === "BLOCKED");
+  const empty = listed.value !== null && items.length === 0;
+  const repositories = useMemo(() => distinctRepositoryLabels(items.map(({ repository: repo }) => repo)), [items]);
+  const projectName = ({ repository: repo }: RunListItem): string => repo === null ? "unavailable" : repositories.get(repo) ?? basename(repo);
   const filtering = filters.find.trim() !== "" || filters.mode !== "" || filters.status !== "" || filters.hideScripted;
   const found = filtering ? items.filter((item) => shown(item, filters)) : items;
   const filter = (next: Partial<Filters>): void => setFilters((current) => ({ ...current, ...next }));
@@ -56,7 +60,7 @@ export function RunsPage(): ReactElement {
       </div>
       <div className="actions">
         <button className="button" type="button" onClick={() => setTick((value) => value + 1)}>refresh</button>
-        <Link className="button button--primary run-list__new" to={{ page: "new-run", from: null, graph: null }}>New run</Link>
+        {empty ? null : <Link className="button button--primary run-list__new" to={{ page: "new-run", from: null, graph: null }}>New run</Link>}
       </div>
     </div>
     {listed.error === null ? null : <div className="state" data-state="degraded" role="alert"><p>The control plane did not answer · {listed.error}</p><p className="note">Start arbitra: open the arbitra app, or <code>arbitra.cmd</code> or <code>arbitra.command</code> from the zip; in a checkout, run <code>node apps/server/dist/src/serve.js</code> after <code>pnpm build</code>. Then refresh.</p></div>}
@@ -66,10 +70,13 @@ export function RunsPage(): ReactElement {
         : filters.status === "needs you" ? null : <button className="link-button" type="button" onClick={() => filter({ status: "needs you" })}>Show waiting runs</button>}
     </div>}
     {listed.value === null && listed.error === null ? <p role="status">loading runs</p> : null}
-    {listed.value !== null && items.length === 0 ? <section className="surface empty-state">
+    {empty ? <section className="surface empty-state">
       <h2 className="panel-title">no runs yet</h2>
       <p className="prose">A run audits a repository with independent auditors (Audit), plans a feature against a requirements contract (Feature), or plans and optionally writes tests in an isolated sandbox (Testing). The repository itself is never modified.</p>
-      <p><Link className="button button--primary" to={{ page: "new-run", from: null, graph: null }}>Start a run</Link></p>
+      <div className="actions">
+        <Link className="button button--primary" to={{ page: "new-run", from: null, graph: null }}>Choose a project</Link>
+        <Link className="button" to={{ page: "new-run", from: "template:scripted-audit", graph: null }}>Try a scripted example</Link>
+      </div>
     </section> : null}
     {items.length < 2 ? null : <div aria-label="filter runs" className="run-filters" role="search">
       <label className="field run-filters__find">Find<input placeholder="project or run" type="search" value={filters.find} onChange={(event) => filter({ find: event.target.value })} /></label>
@@ -81,13 +88,15 @@ export function RunsPage(): ReactElement {
     {items.length > 0 && found.length === 0 ? <p className="state" data-state="unexamined">No run matches.</p> : null}
     {found.length === 0 ? null : <div className="table-scroll surface run-list">
       <table aria-label="runs" className="table">
-        <thead><tr><th scope="col">run</th><th scope="col">status</th><th scope="col">what ran</th><th scope="col">result</th><th scope="col">repository</th><th scope="col">started</th></tr></thead>
+        <thead><tr><th scope="col">repository</th><th scope="col">status</th><th scope="col">what ran</th><th scope="col">result</th><th scope="col">started</th></tr></thead>
         <tbody>{found.map((item) => <tr key={item.runId} data-state={item.state ?? "unreadable"} onClick={(event) => { if (!(event.target instanceof Element && event.target.closest("a, button"))) navigate({ page: "run", runId: item.runId, tab: null, item: null }); }}>
-          <td className="nowrap"><Link aria-label={`open run ${item.runId}`} className="run-list__id" to={{ page: "run", runId: item.runId, tab: null, item: null }}>{shortRunId(item.runId)}</Link></td>
+          <td className="run-list__project"><span className="run-list__what">
+            <Link aria-label={`${projectName(item)}, open run ${item.runId}`} className="run-list__repo" title={item.repository ?? undefined} to={{ page: "run", runId: item.runId, tab: null, item: null }}>{projectName(item)}</Link>
+            <span className="note run-list__id">{shortRunId(item.runId)}</span>
+          </span></td>
           <td><StateChip state={item.state} /></td>
           <td>{whatRan(item)}</td>
           <td className="run-list__result"><Result item={item} /></td>
-          <td>{item.repository === null ? "unavailable" : <span title={item.repository}>{basename(item.repository)}</span>}</td>
           <td className="nowrap"><span className="run-list__when"><span title={item.updatedAt === null ? undefined : `last activity ${formatTime(item.updatedAt)}`}>{formatTime(item.createdAt)}</span>{item.elapsedMs == null ? null : <span className="note">worked {duration(item.elapsedMs)}</span>}</span></td>
         </tr>)}</tbody>
       </table>

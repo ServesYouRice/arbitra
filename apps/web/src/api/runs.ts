@@ -7,7 +7,14 @@ export type { RunProgress } from "@arbitra/schemas/run-progress.js";
 /** What a plan's premise check found when it was saved: the things its prompts name, how many the code lacked, and in how many prompts. */
 export interface PremiseSummary { readonly named: number; readonly notFound: number; readonly prompts: number }
 /** A folder a run's plan was saved to in its project (`GET /handoff/runs/:id`); `premises` is null for a folder saved before plans carried the check. */
-export interface SavedPlan { readonly directory: string; readonly relative: string; readonly savedAt: string; readonly premises?: PremiseSummary | null }
+/**
+ * A folder the plan was saved to. `incomplete`: files are missing, so it is no plan to carry out; `changed`: saved files
+ * differ from what was saved; `legacy`: saved before plans had a manifest. A server before these states sends none.
+ */
+export interface SavedPlan {
+  readonly directory: string; readonly relative: string; readonly savedAt: string; readonly premises?: PremiseSummary | null;
+  readonly state?: "complete" | "changed" | "incomplete" | "legacy"; readonly missing?: readonly string[]; readonly changed?: readonly string[];
+}
 /** The order of work a saved plan follows, as its README gives it (`GET /handoff/runs/:id/outline`). */
 export interface PlanOutline {
   readonly questions: readonly { readonly id: string; readonly question: string; readonly blocking: boolean }[];

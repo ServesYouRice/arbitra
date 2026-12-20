@@ -493,6 +493,14 @@ page shows; a call is still identified by the profile its stage asked for, so a 
 whichever profile answered. A fallback is usually the same model by the other route, which New run offers
 per model under "when a model runs out".
 
+A dollar limit is kept before a call is sent, not after its reply: the call holds the most it could cost (its input,
+estimated from its bytes, at the dearest input price, and its whole output ceiling, by the price table's date), and a
+profile takes it only while what it has spent, what may have been charged and what its calls in flight hold fit within
+the limit; otherwise the call goes to the fallback, or the run pauses. A reply's usage settles the hold. A reply with no
+usage, a call that failed after it was sent, and a hold left when the run stopped count as `uncertainUsd` at that most.
+The limit is arbitra's estimate, not the provider's bill. New run offers a limit for a subscription's paid fallback
+beside the choice that adds it.
+
 A paused run can take fallbacks it did not start with. `POST /runs/:id/resume` with `addFallbacks`
 (`{ fallbacks, models, endpoints, modelEndpoints }`) adds profiles under new names, their endpoints, and the
 profile each named one goes on to; a profile, endpoint or fallback already in the run is never replaced

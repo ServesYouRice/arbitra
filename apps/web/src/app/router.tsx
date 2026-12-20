@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type AnchorHTMLAttributes, type MouseEvent, type ReactElement, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type AnchorHTMLAttributes, type Dispatch, type MouseEvent, type ReactElement, type ReactNode, type SetStateAction } from "react";
 import type { Verdict } from "./words.js";
 
 /**
@@ -74,6 +74,10 @@ export interface Navigation {
   navigate(route: Route, options?: { readonly replace?: boolean }): void;
   /** Ask before any navigation away from the page while `guard` is set. */
   setGuard(guard: LeaveGuard | null): void;
+  /** Read a remembered screen value (filters, scroll, selection) kept for this navigation session. */
+  readViewState<T>(key: string): T | undefined;
+  /** Keep a screen value so returning to the tab or list restores it. */
+  writeViewState<T>(key: string, value: T): void;
 }
 
 const NavigationContext = createContext<Navigation | null>(null);
@@ -98,6 +102,8 @@ export function NavigationProvider({ children, renderLeave }: { readonly childre
   const guard = useRef<LeaveGuard | null>(null);
   const current = useRef(route);
   current.current = route;
+  // Per-provider store so filters, scroll positions and selections survive in-app navigation without leaking between tests.
+  const viewStates = useRef<Map<string, unknown>>(new Map());
 
   const apply = useCallback((target: Route, replace: boolean): void => {
     const href = routeHref(target, window.location.pathname);
@@ -127,7 +133,9 @@ export function NavigationProvider({ children, renderLeave }: { readonly childre
     else apply(target, replace);
   }, [apply]);
   const setGuard = useCallback((next: LeaveGuard | null): void => { guard.current = next; }, []);
-  const navigation = useMemo<Navigation>(() => ({ route, navigate, setGuard }), [route, navigate, setGuard]);
+  const readViewState = useCallback(<T,>(key: string): T | undefined => viewStates.current.get(key) as T | undefined, []);
+  const writeViewState = useCallback(<T,>(key: string, value: T): void => { viewStates.current.set(key, value); }, []);
+  const navigation = useMemo<Navigation>(() => ({ route, navigate, setGuard, readViewState, writeViewState }), [route, navigate, setGuard, readViewState, writeViewState]);
 
   const keep = (): void => setPending(null);
   const discard = (): void => {
@@ -152,4 +160,50 @@ export function Link({ to, replace = false, children, onClick, ...rest }: { read
     navigate(to, { replace });
   };
   return <a {...rest} href={routeHref(to, typeof window === "undefined" ? "/" : window.location.pathname)} onClick={follow}>{children}</a>;
+}
+
+/**
+ * React state remembered across tab and page switches under the current `NavigationProvider`.
+ * Restores the remembered value for `key` on mount or when `key` changes, and writes updates back.
+ */
+export function useViewState<T>(key: string, initial: T): readonly [T, Dispatch<SetStateAction<T>>] {
+  const { readViewState, writeViewState } = useNavigation();
+  const [state, setState] = useState<T>(() => readViewState<T>(key) ?? initial);
+  const keyRef = useRef(key);
+  if (keyRef.current !== key) {
+    keyRef.current = key;
+    const restored = readViewState<T>(key) ?? initial;
+    setState(restored);
+  }
+  const setStored = useCallback<Dispatch<SetStateAction<T>>>((next) => {
+    setState((current) => {
+      const value = typeof next === "function" ? (next as (prev: T) => T)(current) : next;
+      writeViewState(keyRef.current, value);
+      return value;
+    });
+  }, [writeViewState]);
+  return [state, setStored];
+}
+
+/** Remembers and restores window vertical scroll position for `key` when returning to a view. */
+export function useScrollMemory(key: string, ready = true): void {
+  const { readViewState, writeViewState } = useNavigation();
+  const restoredFor = useRef<string | null>(null);
+  const scrollKey = `scroll:${key}`;
+  useEffect(() => {
+    if (!ready) return;
+    if (restoredFor.current !== scrollKey) {
+      restoredFor.current = scrollKey;
+      const saved = readViewState<number>(scrollKey);
+      if (typeof saved === "number" && saved > 0) {
+        try { window.scrollTo(0, saved); } catch { /* environments without scrollTo */ }
+      }
+    }
+    const onScroll = (): void => { writeViewState(scrollKey, window.scrollY); };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      writeViewState(scrollKey, window.scrollY);
+      window.removeEventListener("scroll", onScroll);
+    };
+  }, [scrollKey, ready, readViewState, writeViewState]);
 }

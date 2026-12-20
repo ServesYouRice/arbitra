@@ -46,10 +46,14 @@ async function fixture(execution: Record<string, unknown> = {}, root?: string) {
   } });
   const store = new RunStore(directory, "run-1");
   let apiOut = false;
+  // What the API's replies say they used (null: no usage), and a wait each reply takes first.
+  let apiUsage: Record<string, number> | null = PRICED_USAGE;
+  let apiDelayMs = 0;
   const send = vi.fn<HttpClient["send"]>(async (request: HttpRequest) => {
+    if (apiDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, apiDelayMs));
     if (apiOut) return { status: 400, headers: {}, body: { type: "error", error: { type: "invalid_request_error", message: "Your credit balance is too low to access the Anthropic API." } } };
     const user = (request.body as { messages: { content: string }[] }).messages[0]?.content ?? "";
-    return { status: 200, headers: {}, body: { id: "msg-1", content: [{ type: "text", text: JSON.stringify({ answer: `api:${user}` }) }], usage: PRICED_USAGE } };
+    return { status: 200, headers: {}, body: { id: "msg-1", content: [{ type: "text", text: JSON.stringify({ answer: `api:${user}` }) }], ...(apiUsage === null ? {} : { usage: apiUsage }) } };
   });
   const cli: CliReply[] = [];
   const cliCalls: string[] = [];
@@ -78,7 +82,8 @@ async function fixture(execution: Record<string, unknown> = {}, root?: string) {
   const answer = async (activityId: string) => await recorded(activityId) as { replayIdentity: string; answeredBy?: string; value: unknown } | null;
   const switches = async () => (await store.loadEvents()).filter((event) => event.t === "model_route_switched");
   const waits = async () => (await store.loadEvents()).filter((event) => event.t === "model_waiting" || event.t === "model_wait_ended");
-  return { directory, store, send, cli, cliCalls, create, routes, answer, recorded, switches, waits, setApiOut: (value: boolean) => { apiOut = value; } };
+  return { directory, store, send, cli, cliCalls, create, routes, answer, recorded, switches, waits, setApiOut: (value: boolean) => { apiOut = value; },
+    setApiUsage: (value: Record<string, number> | null) => { apiUsage = value; }, setApiDelay: (ms: number) => { apiDelayMs = ms; } };
 }
 
 function request(activityId: string, modelProfileId = "opus-api") {
@@ -236,6 +241,60 @@ describe("fallbacks between an API profile and a subscription profile of one mod
     const [through, plain] = [await switched.answer("verification/1"), await direct.answer("verification/1")];
     expect(through?.answeredBy).toBe("opus-cc");
     expect(through?.replayIdentity).toBe(plain?.replayIdentity);
+  });
+
+  // Review of December 12, 2026 (finding 6): the limit was checked only after a reply was charged, so calls sent side
+  // by side passed it together ($4.80 against $1.50), and a reply with no usage counted nothing.
+  it("holds what a call could cost against the limit before it is sent, so calls side by side stay within it", async () => {
+    // 30,000 output tokens on Opus 5.5 at $20 a million: each call could cost a little over $0.60; each reply costs $0.404.
+    const f = await fixture({ fallbacks: { "opus-api": "opus-cc" }, maximumCostUsd: { "opus-api": 1.5 }, maximumOutputTokens: 30_000 });
+    f.setApiUsage({ input_tokens: 1_000, output_tokens: 20_000 });
+    f.setApiDelay(50);
+    const activities = f.create();
+    const answers = await Promise.all(Array.from({ length: 8 }, (_, index) => activities.invoke(request(`planner/${index}`))));
+    expect(answers.filter(({ answer }) => answer.startsWith("api:"))).toHaveLength(2);
+    expect(answers.filter(({ answer }) => answer.startsWith("cc:"))).toHaveLength(6);
+    const state = await f.routes();
+    expect(state?.spentUsd["opus-api"]).toBeCloseTo(0.808, 3);
+    expect(state?.reservedUsd?.["opus-api"] ?? 0).toBeCloseTo(0, 6);
+  });
+
+  it("counts a reply that gave no usage at the most it could have cost, and stops before the limit", async () => {
+    const f = await fixture({ fallbacks: { "opus-api": "opus-cc" }, maximumCostUsd: { "opus-api": 1.5 }, maximumOutputTokens: 30_000 });
+    f.setApiUsage(null);
+    const activities = f.create();
+    for (const index of [1, 2, 3]) await activities.invoke(request(`planner/${index}`));
+    expect(f.send).toHaveBeenCalledTimes(2);
+    const state = await f.routes();
+    expect(state?.unpricedCalls["opus-api"]).toBe(2);
+    expect(state?.spentUsd["opus-api"] ?? 0).toBe(0);
+    expect(state?.uncertainUsd?.["opus-api"]).toBeGreaterThan(1.2);
+    expect(await f.switches()).toMatchObject([{ from: "opus-api", to: "opus-cc", reason: "cost_cap" }]);
+  });
+
+  it("keeps what a call in flight held when the run stopped as spent that may have been charged", async () => {
+    const f = await fixture({ fallbacks: { "opus-api": "opus-cc" }, maximumCostUsd: { "opus-api": 1.5 }, maximumOutputTokens: 30_000 });
+    // A run stopped with $1.20 held for calls already sent.
+    await f.store.publish(MODEL_ROUTES_KIND, { schemaVersion: 1, pricesAsOf: "2026-11-01", spentUsd: {}, unpricedCalls: {}, out: {}, switches: [], reservedUsd: { "opus-api": 1.2 } });
+    expect(await f.create().invoke(request("planner/1"))).toEqual({ answer: "cc:planner/1" });
+    expect(f.send).not.toHaveBeenCalled();
+    const state = await f.routes();
+    expect(state?.uncertainUsd?.["opus-api"]).toBeCloseTo(1.2, 6);
+    expect(state?.reservedUsd?.["opus-api"] ?? 0).toBe(0);
+  });
+
+  it("holds nothing for a call refused before it is sent, because its recorded input changed", async () => {
+    const f = await fixture({ fallbacks: { "opus-api": "opus-cc" }, maximumCostUsd: { "opus-api": 10 }, maximumOutputTokens: 30_000 });
+    f.send.mockRejectedValue(new Error("connection reset"));
+    await expect(f.create().invoke(request("planner/1"))).rejects.toThrow();
+    const before = await f.routes();
+    const sent = f.send.mock.calls.length;
+    const changed = { ...request("planner/1"), protocol: "planner@2" };
+    await expect(f.create().invoke(changed)).rejects.toThrow("MODEL_ACTIVITY_INPUT_CHANGED");
+    expect(f.send).toHaveBeenCalledTimes(sent);
+    const after = await f.routes();
+    expect(after?.reservedUsd?.["opus-api"] ?? 0).toBe(0);
+    expect(after?.uncertainUsd ?? {}).toEqual(before?.uncertainUsd ?? {});
   });
 
   it("refuses a dollar cap on a model it has no price for, and on a subscription", async () => {

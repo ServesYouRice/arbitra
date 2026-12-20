@@ -20,7 +20,8 @@ test.describe("finding, starting and reading runs", () => {
     await shot(page, testInfo, "navigation-01-run-list");
     await row.getByRole("link", { name: `open run ${runId}` }).click();
     await expect(page.getByRole("heading", { level: 1, name: /^audit-\d+ · audit$/u })).toBeVisible();
-    // The plan to save into the project leads the Summary, as the page's one primary action.
+    // The plan to save into the project is on the Summary, with the page's one primary action. Limited coverage alone
+    // does not make it a draft.
     await expect(page.getByRole("region", { name: /^The plan is ready · / }).getByRole("button", { name: "Save the plan into the project" })).toBeVisible();
     await viewTab(page, "Issues").click();
     await expect(page).toHaveURL(new RegExp(`\\?run=${runId}&view=issues$`, "u"));

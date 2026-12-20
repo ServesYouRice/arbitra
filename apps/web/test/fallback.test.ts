@@ -61,6 +61,23 @@ describe("when a model runs out", () => {
     expect(fallbackChoices(back).find(({ alias }) => alias === "auditor-a")).toMatchObject({ route: "cli", cappable: false, capUsd: null });
   });
 
+  // Review of December 12, 2026 (finding 6): a subscription's paid fallback through the API key had no dollar limit to
+  // set, and a limit stayed behind when its fallback was taken away.
+  it("offers a dollar limit for a paid fallback beside the choice that adds it, keeps it as the lineup changes, and drops it with the fallback", () => {
+    const cli = template("subscription-audit");
+    const paid = withFallback(cli, "auditor-a", true);
+    expect(fallbackChoices(paid).find(({ alias }) => alias === "auditor-a")).toMatchObject({ fallback: "fallback-auditor-a", paidFallback: { cappable: true, capUsd: null } });
+    const limited = withCostCap(paid, "fallback-auditor-a", 20);
+    expect(execution(limited)["maximumCostUsd"]).toEqual({ "fallback-auditor-a": 20 });
+    expect(fallbackChoices(limited).find(({ alias }) => alias === "auditor-a")?.paidFallback).toEqual({ cappable: true, capUsd: 20 });
+    // A depth chosen makes the fallback again: its limit stays.
+    expect(execution(withSyncedFallbacks(withDepth(limited, "cheap")))["maximumCostUsd"]).toEqual({ "fallback-auditor-a": 20 });
+    expect(execution(withFallback(limited, "auditor-a", false))["maximumCostUsd"]).toBeUndefined();
+    // Codex's fallback through OpenAI's API has no price here, so it is paid with no limit, and says so.
+    expect(fallbackChoices(withFallback(cli, "auditor-b", true)).find(({ alias }) => alias === "auditor-b")?.paidFallback).toEqual({ cappable: false, capUsd: null });
+    expect(fallbackChoices(cli).find(({ alias }) => alias === "auditor-a")?.paidFallback).toBeNull();
+  });
+
   // Observed live (November 21, 2026, agy 1.5.14): Gemini 4 Argon High met a weekly limit of its own after 34 minutes and
   // the finder was left out, while the other Gemini models, which share theirs, had all of it.
   it("gives a Gemini finder through Antigravity the Gemini model of the other usage limit as its fallback, on the same endpoint", () => {

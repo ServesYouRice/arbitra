@@ -664,10 +664,10 @@ describe("the new-run page", () => {
     await screen.findByRole("table", { name: "CLIs on this computer" });
     fireEvent.click(screen.getByRole("radio", { name: "API keys" }));
     fireEvent.change(screen.getByRole("combobox", { name: "when auditor-a runs out" }), { target: { value: "route" } });
-    fireEvent.change(screen.getByRole("spinbutton", { name: "dollar cap for auditor-a" }), { target: { value: "150" } });
+    fireEvent.change(screen.getByRole("spinbutton", { name: "dollar limit for auditor-a" }), { target: { value: "150" } });
     // The fallback does not make the lineup a mixed one: the depths stay, and a depth chosen holds for the fallback too.
     fireEvent.click(screen.getByRole("radio", { name: "Cheap" }));
-    expect(screen.queryByRole("spinbutton", { name: "dollar cap for auditor-b" })).toBeNull();
+    expect(screen.queryByRole("spinbutton", { name: "dollar limit for auditor-b" })).toBeNull();
     project("/work/fixture");
     await waitFor(() => expect(bodies).toHaveLength(1), AFTER_CHECK);
     const sent = bodies[0]?.config ?? {};

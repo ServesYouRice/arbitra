@@ -234,7 +234,7 @@ single-file app). It reads its settings from the environment:
 | `ARBITRA_WEB_DIST` | `apps/web/dist` | Web build to serve if its `index.html` exists; empty serves none |
 | `ARBITRA_BUILD` | the short Git commit, else `tooling/launch/build-id` | Build named in the diagnostics and recorded with each run it starts |
 
-It also registers six routes directly. They have no schema entry and do not pass
+It also registers seven routes directly. They have no schema entry and do not pass
 `assertNoSecretEgress`; the loopback check and the error handler still apply.
 
 - `GET /diagnostics/environment` returns the build and what `detectEnvironment`
@@ -245,7 +245,8 @@ It also registers six routes directly. They have no schema entry and do not pass
   not read, such as Claude Code's meters, which appear only in a model call, is `not_read` with a reason. A reading is
   kept 30 seconds; `?refresh=1` reads again.
 - `GET /diagnostics/runs/:runId` returns a run's plain-text report
-  (`packages/runtime/src/run-report.ts`); every line passes `redactSecrets`.
+  (`packages/runtime/src/run-report.ts`); every line passes `redactSecrets`. `/summary` after it returns the short,
+  allowlisted text of **Report a problem**: no paths, scope, key names, times or provider messages.
 - `POST /handoff/runs/:runId` writes the run's plan into its repository as prompts under
   `.arbitra/plans/` (`packages/runtime/src/plan-export.ts`). Runs themselves never write there.
 - `POST /repositories/pick` opens the operating system's folder dialog on this machine and

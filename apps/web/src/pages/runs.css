@@ -3,7 +3,8 @@
 .run-list tbody tr { cursor: pointer; }
 .run-list tbody tr:hover { background: var(--sunken); }
 .run-list td { vertical-align: middle; }
-.run-list__id { font-weight: 600; }
+.run-list__repo { font-weight: 600; }
+.run-list__id { font-family: var(--font-data); }
 .run-list__what, .run-list__when { display: grid; gap: var(--s1); }
 /* On a phone the table scrolls in its box rather than squeezing what a run concluded to a letter a line. */
 .run-list__result { min-width: 14rem; }
