@@ -204,10 +204,14 @@ function RunTabs({ tabs, current, tabRoute }: { readonly tabs: readonly RunTab[]
     const onScroll = (): void => syncOverflow();
     scroller.addEventListener("scroll", onScroll, { passive: true });
     // Only a real change of width brings the active tab back: the person's own scrolling and focus stay as they are.
+    // The tabs' own width counts too: a font that loads after the first layout, or a wider one on another computer,
+    // widens the labels, and a tab scrolled into view before that would end past the edge.
     let width = scroller.clientWidth;
+    let content = scroller.scrollWidth;
     const onResize = (): void => {
-      if (scroller.clientWidth !== width) {
+      if (scroller.clientWidth !== width || scroller.scrollWidth !== content) {
         width = scroller.clientWidth;
+        content = scroller.scrollWidth;
         bringTabIntoView(scroller, scroller.querySelector<HTMLElement>('[aria-current="page"]'));
       }
       syncOverflow();
@@ -215,12 +219,13 @@ function RunTabs({ tabs, current, tabRoute }: { readonly tabs: readonly RunTab[]
     window.addEventListener("resize", onResize);
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(onResize);
     observer?.observe(scroller);
+    for (const tab of scroller.querySelectorAll("a")) observer?.observe(tab);
     return () => {
       scroller.removeEventListener("scroll", onScroll);
       window.removeEventListener("resize", onResize);
       observer?.disconnect();
     };
-  }, [syncOverflow]);
+  }, [shape, syncOverflow]);
   const nudge = (direction: -1 | 1): void => {
     const scroller = navRef.current;
     if (scroller === null) return;
