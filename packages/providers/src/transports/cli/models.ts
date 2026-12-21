@@ -18,8 +18,12 @@ export interface CliModel {
   readonly efforts?: readonly CliEffort[];
 }
 
-/** How long a CLI has to list its models; a slower one gives none. Claude Code 2.1.354 and Codex 0.179.0 each took under 0.4 seconds, start and end included (December 21, 2026, Linux). */
-export const MODEL_LIST_TIMEOUT_MS = 10_000;
+/**
+ * How long a CLI has to list its models; a slower one gives none. Claude Code 2.1.354 and Codex 0.179.0 each took under
+ * 0.4 seconds, start and end included (December 21, 2026, Linux). What this computer has is shown once every CLI has
+ * answered, so one that hangs here holds back the others.
+ */
+export const MODEL_LIST_TIMEOUT_MS = 5_000;
 
 function record(value: unknown): Record<string, unknown> | null { return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null; }
 function parsed(line: string): Record<string, unknown> | null { try { return record(JSON.parse(line)); } catch { return null; } }

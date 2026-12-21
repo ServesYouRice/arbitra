@@ -27,8 +27,8 @@ describe("what the CLIs on this computer offer", () => {
       expect(ids("codex-cli", offered)?.slice(0, 6)).toEqual(["gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6-luna", "gpt-5.6-luna"]);
       expect([recommendedModel("claude-code-cli", offered)?.modelId, recommendedModel("codex-cli", offered)?.modelId]).toEqual(["claude-opus-5-5", "gpt-6.1-sol"]);
     }
-    // The Astras' window is smaller than Sol's: Codex 0.179.0 uses 258,400 tokens of theirs.
-    for (const modelId of ["gpt-6.3-astra", "gpt-6.2-astra"]) expect(MODEL_CATALOG["codex-cli"]?.find((model) => model.modelId === modelId)?.limits?.contextTokens, modelId).toBeLessThan(258_400);
+    // The Astras' and Lunas' window is smaller than Sol's: Codex 0.179.0 uses 258,400 tokens of theirs.
+    for (const modelId of ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6-luna", "gpt-5.6-luna"]) expect(MODEL_CATALOG["codex-cli"]?.find((model) => model.modelId === modelId)?.limits?.contextTokens, modelId).toBeLessThan(258_400);
     // An API key's choices are arbitra's own: no CLI speaks for it.
     expect(offeredCatalog("openai-responses", OFFERED)).toBe(MODEL_CATALOG["openai-responses"]);
   });

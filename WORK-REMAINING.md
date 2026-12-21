@@ -296,6 +296,11 @@ real runs' Summary and every other place measured 0 px at 390 px. It owns:
 
 ## Need design
 
+- **Dollar limits count only a call's last answer** (found December 21 by reading the code): a call's tries share one
+  dollar hold, settled on the last answer (`packages/providers/src/runtime.ts`, `model-routes.ts`), so an API answer
+  that breaks off and is sent again, or one stopped with `schema_enforcement_failed` (only the run helper asks for a
+  schema today), is billed and not counted. The token budget keeps each failed try's reservation. Next: a failing test
+  with a stream cut after its first usage, then the usage carried on `TransportError` and charged for each try.
 - **Depths and steps (owner's design, October 25; presets, effort words and the critic switch built the same day):** Gemini, when chosen, runs at
   high at every depth, since many people have it at little cost and unused while Opus and Sol must be used
   sparingly, but only on optional work (the third finder, the variant search), never a core role: the owner does not

@@ -1,7 +1,7 @@
-import { useState, type ReactElement } from "react";
+import { useRef, useState, type ReactElement } from "react";
 import { modelName, modelProfiles, PLACEHOLDER_PREFIX, roleEffort, type ModelProfileSummary } from "../run/models.js";
 import { getIn, roleSlots, type Draft, type Edit, type RoleSlot } from "./draft.js";
-import { choiceName, MODEL_CATALOG, modelSettings, notListed, offeredCatalog, recommendedModel, type CatalogModel, type OfferedModels } from "./model-catalog.js";
+import { choiceName, MODEL_CATALOG, modelSettings, notListed, offeredCatalog, recommendedModel, typedLimits, type CatalogModel, type OfferedModels } from "./model-catalog.js";
 import { fallbackAliases } from "./routes.js";
 
 /** Where a model runs, in words: "Claude Code", or the API it is called through. */
@@ -52,23 +52,28 @@ function ModelChoice({ profile, edit, offered }: { readonly profile: ModelProfil
   // A model arbitra knows and this computer's Codex does not list stays chosen, and says so.
   const left = known !== undefined && notListed(profile.transport, known.modelId, offered) ? known : undefined;
   const unset = profile.modelId.startsWith(PLACEHOLDER_PREFIX);
-  const [otherChosen, setOtherChosen] = useState(false);
-  const typed = catalog === undefined || (known === undefined && (!unset || otherChosen));
-  const typedId = (value: string): void => {
-    edit(["models", profile.alias, "modelId"], value);
-    const match = entry(value);
-    if (match !== undefined) choose(edit, profile.alias, match);
+  // The ID the typed field is open on; a model chosen elsewhere (a depth card) closes it.
+  const [other, setOther] = useState<string | null>(null);
+  const changed = useRef(false);
+  const typed = catalog === undefined || other === profile.modelId || (known === undefined && !unset);
+  const typedId = (value: string): void => { changed.current = true; setOther(value); edit(["models", profile.alias, "modelId"], value); };
+  // Read once the person leaves the field: a longer ID passes through a shorter model's on its way (`claude-sonnet-5-7`).
+  const settle = (): void => {
+    if (!changed.current) return;
+    changed.current = false;
+    const limits = typedLimits(profile.transport);
+    if (known !== undefined) { setOther(null); choose(edit, profile.alias, known); } else if (limits !== undefined) edit(["models", profile.alias, "limits"], limits);
   };
   return <>
     <td className="model-choice">
       {catalog === undefined ? null : <select aria-label={`model for ${profile.alias}`} className={!typed && unset ? "placeholder" : undefined} value={typed ? OTHER_MODEL : known?.modelId ?? ""}
-        onChange={(event) => { const model = catalog.find(({ modelId }) => modelId === event.target.value); setOtherChosen(model === undefined); if (model !== undefined) choose(edit, profile.alias, model); }}>
+        onChange={(event) => { const model = catalog.find(({ modelId }) => modelId === event.target.value); setOther(model === undefined ? profile.modelId : null); if (model !== undefined) choose(edit, profile.alias, model); }}>
         <option disabled value="">choose a model</option>
         {left === undefined ? null : <option value={left.modelId}>{choiceName(left)} · {runsThrough(profile.transport)} does not offer it</option>}
         {catalog.map((model) => <option key={model.modelId} value={model.modelId}>{choiceText(model, recommended)}</option>)}
         <option value={OTHER_MODEL}>another model ID…</option>
       </select>}
-      {typed ? <input aria-label={`model ID for ${profile.alias}`} className={unset ? "placeholder" : undefined} value={profile.modelId} onChange={(event) => typedId(event.target.value)} /> : null}
+      {typed ? <input aria-label={`model ID for ${profile.alias}`} className={unset ? "placeholder" : undefined} value={profile.modelId} onBlur={settle} onChange={(event) => typedId(event.target.value)} /> : null}
     </td>
     <td>{typed ? <input aria-label={`family for ${profile.alias}`} className={profile.family.startsWith(PLACEHOLDER_PREFIX) ? "placeholder" : undefined} value={profile.family} onChange={(event) => edit(["models", profile.alias, "family"], event.target.value)} /> : profile.family}</td>
   </>;

@@ -40,12 +40,12 @@ const OPENAI: readonly CatalogModel[] = [
   // Codex lists the same windows for both Sols (500,000 tokens, 872,000 at most), so 6.2 takes 6.1's measured limits.
   // It stays second: the measured runs used 6.1.
   { modelId: "gpt-6.2-sol", family: "gpt", tier: "frontier", note: "newest Sol", limits: { contextTokens: 312_000, maxOutputTokens: 64_000 }, efforts: CLI_EFFORTS },
-  // The Astras' window is smaller than Sol's: Codex 0.179.0's own catalogue gives both 272,000 tokens and uses 95% of
-  // it, 258,400. 240,000 leaves room for what Codex adds to a prompt and for a prompt estimated a little short.
+  // The Astras' and Lunas' window is smaller than Sol's: Codex 0.179.0's own catalogue gives each 272,000 tokens and uses
+  // 95% of it, 258,400. 240,000 leaves room for what Codex adds to a prompt and for a prompt estimated a little short.
   { modelId: "gpt-6.3-astra", family: "gpt", tier: "frontier", note: "most capable, heaviest on usage", limits: { contextTokens: 240_000, maxOutputTokens: 64_000 }, efforts: CLI_EFFORTS },
   { modelId: "gpt-6.2-astra", family: "gpt", tier: "frontier", note: "previous Astra", limits: { contextTokens: 240_000, maxOutputTokens: 64_000 }, efforts: CLI_EFFORTS },
-  { modelId: "gpt-6-luna", family: "gpt", tier: "balanced", note: "faster, lighter on usage", efforts: CLI_EFFORTS },
-  { modelId: "gpt-5.6-luna", family: "gpt", tier: "balanced", note: "previous Luna" },
+  { modelId: "gpt-6-luna", family: "gpt", tier: "balanced", note: "faster, lighter on usage", limits: { contextTokens: 240_000, maxOutputTokens: 64_000 }, efforts: CLI_EFFORTS },
+  { modelId: "gpt-5.6-luna", family: "gpt", tier: "balanced", note: "previous Luna", limits: { contextTokens: 240_000, maxOutputTokens: 64_000 } },
 ];
 const GEMINI_LIMITS = { contextTokens: 240_000, maxOutputTokens: 65_536 } as const;
 const GEMINI_CLI: readonly CatalogModel[] = [
@@ -109,6 +109,9 @@ const CLI_LISTS: Readonly<Record<string, { readonly family: string; readonly who
   "claude-code-cli": { family: "claude", whole: false, limits: { contextTokens: 180_000, maxOutputTokens: 64_000 } },
   "codex-cli": { family: "gpt", whole: true, limits: { contextTokens: 240_000, maxOutputTokens: 64_000 } },
 };
+
+/** The limits for a model ID typed for a CLI and not known here, so it does not keep the larger window of the model it replaces. */
+export const typedLimits = (transport: string): CatalogModel["limits"] => CLI_LISTS[transport]?.limits;
 
 /** Whether this machine's CLI gave its whole list and the model is not in it. */
 export function notListed(transport: string, modelId: string, offered: OfferedModels): boolean {

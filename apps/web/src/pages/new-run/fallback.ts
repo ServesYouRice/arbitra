@@ -1,4 +1,4 @@
-import { modelName, record } from "../run/models.js";
+import { modelName, PLACEHOLDER_PREFIX, record } from "../run/models.js";
 import { getIn, setIn, type Draft } from "./draft.js";
 import { antigravityModel, notListed, otherLimitModel, usageGroup, type OfferedModels } from "./model-catalog.js";
 import { equivalentModel, fallbackAliases, profileFor, vendorOf, withEndpoint, withoutUnboundEndpoints, type Route } from "./routes.js";
@@ -98,6 +98,16 @@ export function fallbackChoices(draft: Draft, offered: OfferedModels = {}): read
     const paidFallback = !paid ? null : { cappable: vendor.provider === "anthropic", capUsd: vendor.provider === "anthropic" && typeof fallbackCap === "number" ? fallbackCap : null };
     return [{ alias, model: modelName(modelId), route, transport, other, sameRoute: target === undefined ? null : { modelId: target, model: modelName(target) }, fallback, kind,
       optional: optionalFinder(draft, alias), cappable, capUsd: cappable && typeof cap === "number" ? cap : null, paidFallback }];
+  });
+}
+
+/** The lineup's models with no other route and no other usage limit arbitra knows (one newer than its own list), and whether the run goes on without each. */
+export function modelsWithNoWayOn(draft: Draft, offered: OfferedModels = {}): readonly { readonly alias: string; readonly model: string; readonly optional: boolean }[] {
+  const choices = fallbackChoices(draft, offered); const extra = fallbackAliases(draft);
+  return Object.entries(record(draft["models"])).flatMap(([alias, value]) => {
+    const { transport, modelId } = record(value);
+    if (extra.has(alias) || vendorOf(transport) === undefined || typeof modelId !== "string" || modelId === "" || modelId.startsWith(PLACEHOLDER_PREFIX) || choices.some((choice) => choice.alias === alias)) return [];
+    return [{ alias, model: modelName(modelId), optional: optionalFinder(draft, alias) }];
   });
 }
 

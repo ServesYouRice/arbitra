@@ -1,7 +1,7 @@
 import type { ReactElement } from "react";
 import { runsThrough } from "./ChangeModels.js";
 import type { Draft } from "./draft.js";
-import { fallbackChoices, withCostCap, withFallback, type FallbackKind } from "./fallback.js";
+import { fallbackChoices, modelsWithNoWayOn, withCostCap, withFallback, type FallbackKind } from "./fallback.js";
 import type { OfferedModels } from "./model-catalog.js";
 
 const NONE = "pause";
@@ -16,7 +16,8 @@ const NONE = "pause";
  */
 export function WhenRunOut({ draft, setDraft, offered = {} }: { readonly draft: Draft; readonly setDraft: (next: Draft) => void; readonly offered?: OfferedModels }): ReactElement | null {
   const choices = fallbackChoices(draft, offered);
-  if (choices.length === 0) return null;
+  const stuck = modelsWithNoWayOn(draft, offered);
+  if (choices.length === 0 && stuck.length === 0) return null;
   const sameRoute = choices.some((choice) => choice.sameRoute !== null);
   return <fieldset className="roles when-run-out"><legend className="panel-title">when a model runs out</legend>
     <div className="field-row">{choices.map((choice) => <div className="field" key={choice.alias}>
@@ -37,6 +38,7 @@ export function WhenRunOut({ draft, setDraft, offered = {} }: { readonly draft: 
           onChange={(event) => setDraft(withCostCap(draft, choice.fallback ?? "", event.target.value === "" ? null : Number(event.target.value)))} />
       </label> : <span className="field__hint">Paid through the API key, with no dollar limit: arbitra has no price for this model.</span>}
     </div>)}</div>
+    {stuck.map(({ alias, model, optional }) => <span className="field__hint" key={alias}>{model} ({alias}): arbitra knows no other way to reach it, so when it runs out the run {optional ? "goes on without it" : "pauses"}.</span>)}
     <span className="field__hint">A dollar limit is checked before each call, against the most that call could cost by arbitra's prices; a call that reports no usage counts at that most. It is an estimate, not your provider's bill. An API key runs out when its credit does or at its limit; a CLI when its usage limit resets more than 30 minutes later (a nearer reset is waited for). The work already done is kept, and the run page says when a model switched.{sameRoute ? " Antigravity's limits are per model: Gemini 4 Argon has a weekly limit of its own, the other Gemini models share theirs, so one can go on when the other is out." : ""}</span>
   </fieldset>;
 }

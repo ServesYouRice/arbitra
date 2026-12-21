@@ -832,6 +832,37 @@ describe("the new-run page", () => {
     expect((screen.getByRole("combobox", { name: "writes the plan" }) as HTMLSelectElement).value).toBe("auditor-a");
   });
 
+  it("takes a typed model ID in place of a listed model, and reads it only once the field is left", async () => {
+    stubBrowser();
+    const bodies: Body[] = [];
+    stubControlPlane({ ...BASE_ROUTES, "POST /preflight": ({ body }: { body: Body }) => { bodies.push(body); return READY; } });
+    visit(FORM);
+    render(<App />);
+    const model = await screen.findByRole("combobox", { name: "model for auditor-a" }) as HTMLSelectElement;
+    const field = () => screen.queryByRole("textbox", { name: "model ID for auditor-a" }) as HTMLInputElement | null;
+    const type = (value: string) => fireEvent.change(field() as HTMLInputElement, { target: { value } });
+    expect([model.value, field()]).toEqual(["claude-opus-5-5", null]);
+    fireEvent.change(model, { target: { value: "other" } });
+    expect([model.value, field()?.value]).toEqual(["other", "claude-opus-5-5"]);
+    // Sonnet 5's ID is on the way to a longer one: the field stays open on it, and the lineup keeps what is typed.
+    type("claude-sonnet-5");
+    type("claude-sonnet-5-7");
+    fireEvent.blur(field() as HTMLInputElement);
+    expect(field()?.value).toBe("claude-sonnet-5-7");
+    // Its window is not known, so it does not keep Opus 5.5's.
+    project("/work/fixture");
+    await waitFor(() => expect((bodies.at(-1)?.config["models"] as Record<string, unknown> | undefined)?.["auditor-a"]).toMatchObject({ modelId: "claude-sonnet-5-7", limits: { contextTokens: 180_000, maxOutputTokens: 64_000 } }));
+    expect(screen.getByText("Sonnet 5.7 (auditor-a): arbitra knows no other way to reach it, so when it runs out the run pauses.")).toBeTruthy();
+    // An ID arbitra knows is that model once the field is left, and a depth's model closes the field too.
+    type("claude-opus-5-6");
+    fireEvent.blur(field() as HTMLInputElement);
+    expect([model.value, field()]).toEqual(["claude-opus-5-6", null]);
+    expect(screen.queryByText(/arbitra knows no other way to reach it/u)).toBeNull();
+    fireEvent.change(model, { target: { value: "other" } });
+    fireEvent.click(screen.getByRole("radio", { name: "Cheap" }));
+    await waitFor(() => expect([model.value, field()]).toEqual(["claude-sonnet-5-5", null]));
+  });
+
   it("asks before leaving with unsaved edits, and leaves only when told to discard them", async () => {
     stubBrowser();
     stubControlPlane({ ...BASE_ROUTES, "GET /runs": [] });
