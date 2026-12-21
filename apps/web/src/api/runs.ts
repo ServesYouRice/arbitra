@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { FolderListing, FolderRequest } from "@arbitra/schemas/repository-folders.js";
+import type { FolderListing, FolderPlaces, FolderPlacesRequest, FolderRequest } from "@arbitra/schemas/repository-folders.js";
 import type { RunProgress } from "@arbitra/schemas/run-progress.js";
 import type { RunEvent } from "./sse.js";
 import type { WorkflowJson } from "../graph/layout.js";
@@ -152,6 +152,8 @@ export class RunApi {
   selectedRepository(): Promise<{ readonly repository: string }> { return this.request("/repositories/selected"); }
   /** The folders inside one folder of this computer, for the folder chooser; without a path, those where it opens. */
   folders(request: FolderRequest): Promise<FolderListing> { return this.request("/repositories/folders", { method: "POST", body: JSON.stringify(request) }); }
+  /** Where else the folder chooser can start from: the person's own folder and the drives. */
+  folderPlaces(request: FolderPlacesRequest): Promise<FolderPlaces> { return this.request("/repositories/places", { method: "POST", body: JSON.stringify(request) }); }
   selectRepository(path: string): Promise<unknown> { return this.request("/repositories/select", { method: "POST", body: JSON.stringify({ path }) }); }
   preflight(config: unknown, repository = ""): Promise<PreflightResult> { return this.request("/preflight", { method: "POST", body: JSON.stringify(repository.trim() === "" ? { config } : { config, repository }) }); }
   estimate(configurationId: string, repository = ""): Promise<EstimateResource> { return this.request("/estimate", { method: "POST", body: JSON.stringify(runBody(configurationId, repository)) }); }

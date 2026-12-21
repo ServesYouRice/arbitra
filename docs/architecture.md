@@ -172,14 +172,28 @@ afterwards.
 
 `POST /repositories/folders` lists the folders inside one folder of this computer for New run's
 folder chooser (`apps/server/src/folders.ts`, `apps/web/src/pages/new-run/FolderChooser.tsx`).
-Without a path it starts beside the folder typed so far, else in the person's home folder, and also
-names the places to start from: home and each drive (the root folder where there are no drives). It
-answers with folder names only, at most 500, and says which hold a `.git` and how many it left out.
+Without a path it starts beside the folder typed so far, else in the person's home folder, and says
+which listed folder is the typed one. It answers with folder names only, at most 500, and says which
+hold a `.git`, which it had no time to check, and how many it left out. `POST /repositories/places`
+names the places to start from: home and each drive (the root folder where there are no drives). It is
+a route of its own because Windows takes about a second to name its drives, so the page shows the
+folders without waiting for it, and still has the places when the first folder cannot be listed. The
+names come from .NET's `DriveInfo.GetDrives` through a hidden PowerShell, which asks no drive
+anything; when that fails, the drives of home and of the typed folder are offered.
+
 The chooser is part of the page. The operating system's own dialog, which it replaced in December
 2026, stayed out of sight on the owner's PC (most likely hidden or behind the browser; not
-reproduced), needed zenity on Linux, and gave the server no way to tell. Every wait ends by itself,
-so a drive that sleeps or is disconnected is offered but holds up nothing else. The process
-entrypoints add the route to the core they serve; `buildServer` registers it like the other families.
+reproduced), needed zenity on Linux, and gave the server no way to tell.
+
+A read of a disconnected drive cannot be called back: it keeps one of Node's four file threads until
+the system gives up. So the chooser leaves at most two questions to the disk without an answer, and
+the rest of the server keeps the other two threads. A folder has ten seconds to answer. On Windows,
+where a path names its drive, a drive that has not answered is not asked again until it does, so
+clicking it again takes no second thread. While two dead drives or links hold both, no other folder
+opens either, and the page says so at once.
+
+The process entrypoints add both routes to the core they serve; `buildServer` registers them like the
+other families.
 
 Five workflow routes (`GET /workflows`, `GET /workflows/:id`,
 `GET /workflows/:id/versions/:version`, `POST /workflows/validate`, `POST /workflows`) list,
