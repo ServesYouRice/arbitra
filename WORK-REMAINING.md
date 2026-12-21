@@ -84,6 +84,8 @@ and how the project's own testing runs, the vendors' terms and how to pick the w
    reuses a stopped run (its refusal names `run <config> --incremental <id>`); native-harness and batch-lane calls get
    no sleep handling; stage and run times on the run page still count time asleep; the P20 premise driver does not keep
    the computer awake.
+   Left by the December 21 fixes, which only Linux has run: in the next Windows exe, **Browse…** on a computer with a
+   second drive or OneDrive, and **This computer** naming the models a signed-in Codex offers.
 2. **Measure first** (no model calls, or one cheap run): they decide what to cut before anything is built.
 3. **Small builds before the next real runs** ("Need design", marked *before veritra*).
 4. **The next real runs:** **a property-management app** ran November 21–25 on the subscriptions (see "State") and
@@ -116,6 +118,8 @@ of November 1 (its sources are named in [real runs](docs/qa/real-runs.md#what-th
 - **Balanced and cheap:** neither has a measured run on a real project. A run of each sets their estimates, and tests
   turn limits of 6 and 5, which would have touched at most 9 and 17 of the social web app's 175 confirmed issues.
 - **Cheap's wide pass, then a deep pass,** or the union of repeated cheap runs, for cheap only.
+- **Opus 5.6 and GPT-6.3 Astra as finders:** New run offers both; the depths stay on Opus 5.5 and GPT-6.1 Sol, the
+  models their estimates and "measured" label come from. A measured run of the new pair decides whether deep moves.
 - **Luna as the second finder at deep or balanced:** it costs 1/20 of Sol's Codex credits and Codex's window is the limit.
 - **The index in the system prompt:** about 2.6% of Opus's discovery cost, but it gives repository text the authority of
   a system prompt: the owner's call.
