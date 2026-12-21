@@ -85,6 +85,8 @@ arbitra is a Gemini API key from Google AI Studio. New run shows this beside the
   push it; do not commit it to a public repository until those issues are fixed.
 - The vendor CLIs' own conversation logs: arbitra asks Claude Code for no saved session and Codex for an ephemeral
   one unless a call needs a follow-up turn, and deletes each Antigravity conversation after the call.
+- The folder names Browse shows in New run: the page on your computer asks arbitra on your computer for them. Only the
+  folder you choose is kept, as the project.
 - The run report you can copy for support holds no source code and no model output, and is masked like the rest.
 
 ## Reporting a problem

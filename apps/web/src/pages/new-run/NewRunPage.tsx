@@ -15,6 +15,7 @@ import { alsoReadOf, getIn, instructionsSent, modeOf, placeholders, setIn, sugge
 import { DEFAULT_START, SCRIPTED_AUDIT, TEMPLATES } from "./templates.js";
 import { isDepthLineup } from "./depth.js";
 import { knownFiles, leftOut, reading, withPath, withTests } from "./reading.js";
+import { FolderChooser } from "./FolderChooser.js";
 import { chosenTokens, HowThorough, PlanScope, StepsList } from "./HowThorough.js";
 import { AlsoRead, OverLimit, SendInstructions, WhatToRead } from "./WhatToRead.js";
 import { JustGo } from "./JustGo.js";
@@ -75,8 +76,8 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
   const [environment, setEnvironment] = useState<DetectedEnvironment | null>(null);
   const [environmentFailure, setEnvironmentFailure] = useState<string | null>(null);
   const [windows, setWindows] = useState<WindowsState>("loading");
-  const [picking, setPicking] = useState(false);
-  const [pickFailure, setPickFailure] = useState<string | null>(null);
+  const [choosing, setChoosing] = useState(false);
+  const browseButton = useRef<HTMLButtonElement>(null);
   const [naming, setNaming] = useState<string | null>(null);
   // Suggested leave-outs the person ticked back in: a later check does not leave them out again.
   const readAnyway = useRef(new Set<string>());
@@ -285,12 +286,8 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
     } catch (cause) { setFailure(message(cause).split("\n")); }
     finally { setBusy(null); }
   };
-  const browse = async (): Promise<void> => {
-    setPicking(true); setPickFailure(null);
-    try { const { path } = await apis.runs.pickRepository(); if (path !== null) setRepository(path); }
-    catch (cause) { setPickFailure(`The folder window could not open (${message(cause)}). Paste the folder's path instead.`); }
-    finally { setPicking(false); }
-  };
+  // Not left to what had the focus before: WebKit gives a button none when it is clicked.
+  const closeChooser = (): void => { setChoosing(false); browseButton.current?.focus(); };
   const importFile = async (file: File): Promise<void> => {
     try {
       const value: unknown = JSON.parse(await file.text());
@@ -334,13 +331,13 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
     <Section {...justGo ? { id: "project", title: "Project" } : part("project")}>
       <div className="repository-row">
         <input aria-label="project folder" className="project-input" list="recent-projects" placeholder="the project's folder" spellCheck={false} value={repository} onChange={(event) => setRepository(event.target.value)} />
-        <button className="button" disabled={picking} type="button" onClick={() => { void browse(); }}>{picking ? "choose the folder in the window that opened" : "Browse…"}</button>
+        <button aria-haspopup="dialog" className="button" ref={browseButton} type="button" onClick={() => setChoosing(true)}>Browse…</button>
       </div>
       <datalist id="recent-projects">{recentRepositories().map((path) => <option key={path} value={path} />)}</datalist>
       {recentRepositories().length === 0 ? null : <div className="recent"><span className="note">Recent</span>{recentRepositories().map((path) => <button className="button" key={path} title={path} type="button" onClick={() => setRepository(path)}>{projectName(path)}</button>)}</div>}
       <ProjectLine project={project} checking={checking && !fresh} error={checkError} result={result} read={read} sourceOnly={alsoReadOf(draft).length === 0} onLeaveOut={(path) => onSuggestion(path, true)} />
-      {pickFailure === null ? null : <p className="state" data-state="degraded" role="alert">{pickFailure}</p>}
     </Section>
+    {choosing ? <FolderChooser typed={repository} onChoose={(path) => { setRepository(path); closeChooser(); }} onClose={closeChooser} /> : null}
 
     {justGo ? <Section title="Just go" id="chosen">
       {project === "" ? <p className="note">Choose the project first: the choices are made once it is read.</p>

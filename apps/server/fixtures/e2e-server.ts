@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { controlPlaneCore } from "@arbitra/runtime/control-plane-core.js";
+import { LocalFolders } from "../src/folders.js";
 import { registerHandoffRoutes } from "../src/handoff.js";
 import { registerSettingsRoutes } from "../src/settings.js";
 import { registerShortSummaryRoutes } from "../src/short-summary.js";
@@ -21,7 +22,7 @@ const port = Number(process.env["E2E_PORT"] ?? 4179);
 const webRoot = resolve(process.env["E2E_WEB_DIST"] ?? join(process.cwd(), "dist"));
 const root = await mkdtemp(join(tmpdir(), "arbitra-e2e-"));
 const runtime = scriptedRuntime(root);
-const app = buildServer(controlPlaneCore(runtime.orchestrator));
+const app = buildServer({ ...controlPlaneCore(runtime.orchestrator), folders: new LocalFolders() });
 
 app.post<{ Params: { scenario: string } }>("/__fixture/runs/:scenario", async (request, reply) => {
   const scenario = request.params.scenario;

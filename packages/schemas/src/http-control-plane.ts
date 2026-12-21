@@ -53,6 +53,8 @@ export const HTTP_ROUTE_SCHEMAS = Object.freeze({
   "GET /configurations/:id/export": { params: idParams, response: jsonResponse },
   "POST /repositories/select": { body: { type: "object", additionalProperties: false, required: ["path"], properties: { path: { type: "string", minLength: 1 } } }, response: jsonResponse },
   "GET /repositories/selected": { response: jsonResponse },
+  // The folders inside one folder of this computer (`FolderListing` in repository-folders.ts); a POST so that another website's page cannot ask.
+  "POST /repositories/folders": { body: { type: "object", additionalProperties: false, properties: { path: { type: "string", minLength: 1, maxLength: 4096 }, near: { type: "string", maxLength: 4096 } } }, response: jsonResponse },
   "POST /estimate": { body: runBody, response: jsonResponse },
   // The configuration is deliberately not schema-checked here: preflight reports schema problems itself.
   "POST /preflight": { body: { type: "object", additionalProperties: false, required: ["config"], properties: { config: { type: "object" }, repository: { type: "string", minLength: 1 } } }, response: jsonResponse },

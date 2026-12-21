@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
+import type { FolderListing, FolderRequest } from "@arbitra/schemas/repository-folders.js";
 import type { RunProgress } from "@arbitra/schemas/run-progress.js";
 import type { RunEvent } from "./sse.js";
 import type { WorkflowJson } from "../graph/layout.js";
 
+export type { FolderListing, FolderPlace, FolderRequest } from "@arbitra/schemas/repository-folders.js";
 export type { RunProgress } from "@arbitra/schemas/run-progress.js";
 /** What a plan's premise check found when it was saved: the things its prompts name, how many the code lacked, and in how many prompts. */
 export interface PremiseSummary { readonly named: number; readonly notFound: number; readonly prompts: number }
@@ -148,8 +150,8 @@ export class RunApi {
   writeShortSummary(runId: string): Promise<{ readonly status: "writing" }> { return this.request(`/helper/runs/${encodeURIComponent(runId)}/short-summary`, { method: "POST" }); }
   planResults(runId: string): Promise<{ readonly results: PlanResultRecord | null }> { return this.request(`/handoff/runs/${encodeURIComponent(runId)}/results`); }
   selectedRepository(): Promise<{ readonly repository: string }> { return this.request("/repositories/selected"); }
-  /** Opens the system's folder dialog on this machine (the control plane's); null when it was cancelled. */
-  pickRepository(): Promise<{ readonly path: string | null }> { return this.request("/repositories/pick", { method: "POST", body: "{}" }); }
+  /** The folders inside one folder of this computer, for the folder chooser; without a path, those where it opens. */
+  folders(request: FolderRequest): Promise<FolderListing> { return this.request("/repositories/folders", { method: "POST", body: JSON.stringify(request) }); }
   selectRepository(path: string): Promise<unknown> { return this.request("/repositories/select", { method: "POST", body: JSON.stringify({ path }) }); }
   preflight(config: unknown, repository = ""): Promise<PreflightResult> { return this.request("/preflight", { method: "POST", body: JSON.stringify(repository.trim() === "" ? { config } : { config, repository }) }); }
   estimate(configurationId: string, repository = ""): Promise<EstimateResource> { return this.request("/estimate", { method: "POST", body: JSON.stringify(runBody(configurationId, repository)) }); }

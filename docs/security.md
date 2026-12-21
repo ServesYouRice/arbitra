@@ -263,11 +263,29 @@ Three independent barriers, none of which relies on the others:
    back.
 3. **Egress.** `assertNoSecretEgress` in `apps/server/src/routes/control-plane.ts` is the
    outbound pattern set for every route registered through the control plane, including the
-   evaluation routes; it fails the request rather than emitting a match. The five routes the
+   evaluation routes; it fails the request rather than emitting a match. The routes the
    local app adds in `apps/server/src/server-main.ts` sit outside it: the run report
    (`/diagnostics/runs/:runId`) and its short form (`/summary`) redact their text through `redactSecrets`, and the others return
-   the CLIs found on the machine, the location of an exported plan and a chosen folder. The CLI
+   the CLIs found on the machine and the location of an exported plan. The CLI
    `report` command redacts through `redactSecrets` and fails closed if anything survives.
+
+## This computer's folder names
+
+New run's folder chooser asks the server for the folders inside one folder (`POST
+/repositories/folders`, `apps/server/src/folders.ts`). Any folder of this computer that the person
+can open can be listed, so the route is for the page alone:
+
+- A request whose `Host` or `Origin` is not a loopback address is refused before the disk is touched
+  (`buildServer` in `apps/server/src/main.ts`). The route is a POST that takes only JSON because a
+  browser names the page behind every POST and asks the server before it sends JSON across sites; a
+  link or an image on another website could send a GET with neither, and on Windows a path naming that
+  site's own server would then make this computer sign in to it.
+- It answers with folder names, whether each holds a `.git`, and the drives: never a file's name or
+  anything a file holds. Folders whose names start with a dot, `node_modules` and Windows' own system
+  folders are left out.
+- It passes `assertNoSecretEgress` like the control plane. A folder whose name reads as a secret is
+  left out first, so it does not stop the others beside it from being listed.
+- It only reads: it stores nothing and sends nothing to a model.
 
 ## Evidence bounds
 
