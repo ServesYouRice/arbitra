@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../src/app/App.js";
 import { ISSUES_NEW } from "../../src/pages/run/SendReport.js";
-import { stubBrowser, stubControlPlane, visit } from "../support.js";
+import { pressable, stubBrowser, stubControlPlane, visit } from "../support.js";
 import { artifactRoutes, finishedProgress, metrics, overview, resource } from "./fixtures.js";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); visit(""); localStorage.clear(); });
@@ -76,7 +76,7 @@ describe("reporting a problem", () => {
     render(<App />);
     const plan = await screen.findByRole("region", { name: "Draft plan · 1 task for 1 issue" });
     expect(within(plan).queryByRole("checkbox")).toBeNull();
-    fireEvent.click(await within(plan).findByRole("button", { name: "Save the plan into the project" }));
+    fireEvent.click(await pressable(plan, "Save the plan into the project"));
     expect(await within(plan).findByText("Saved in the project")).toBeTruthy();
     expect(open).not.toHaveBeenCalled();
     expect(calls.filter((call) => call.includes("/diagnostics/"))).toEqual([]);

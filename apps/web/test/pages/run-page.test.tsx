@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HumanCheckpointResource, PlanQuestionsCheckpointResource } from "../../src/api/runs.js";
 import { App } from "../../src/app/App.js";
 import { ARTIFACT_CONTENT } from "../views/fixtures.js";
-import { address, json, stubBrowser, stubControlPlane, visit } from "../support.js";
+import { address, json, pressable, stubBrowser, stubControlPlane, visit } from "../support.js";
 import { artifactRoutes, BALANCED_WORKFLOW, discoveryProgress, EMPTY_TRACES, FEATURE_WORKFLOW, finishedProgress, metrics, MODEL_CONFIGURATION, modelOverview, overview, resource } from "./fixtures.js";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); visit(""); });
@@ -127,7 +127,7 @@ describe("the run page", () => {
     visit("?run=run-1");
     render(<App />);
     const plan = await screen.findByRole("region", { name: "Draft plan · 1 task for 1 issue" });
-    fireEvent.click(await within(plan).findByRole("button", { name: "Save the plan into the project" }));
+    fireEvent.click(await pressable(plan, "Save the plan into the project"));
     expect(await within(plan).findByText("Saved in the project")).toBeTruthy();
     expect(within(plan).getByText("/work/fixture/.arbitra/plans/2026-10-25-run1")).toBeTruthy();
     expect(within(plan).getByText(/^Next: open the project in Claude Code or Codex and ask it to work through/u).textContent).toContain(".arbitra/plans/2026-10-25-run1/README.md. Answer the 1 question it asks first");
