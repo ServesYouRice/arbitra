@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactElement, type ReactNode } from "react";
 import { DETAILS_OVERLAY_QUERY, useMediaQuery } from "../../app/media.js";
+import { keepTabInside } from "../../controls/modal.js";
 import { ViewBoundary } from "../../controls/ViewBoundary.js";
 
 /** Where the selected item stands in the list it was opened from (`position` counts from 1), and the steps to its neighbours. */
@@ -38,27 +39,8 @@ export function DetailsPanel({ title, onClose, navigation = null, children }: { 
     if (!overlay) return;
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     close.current?.focus();
-    // Tab and Shift+Tab go round the drawer's own controls in order, as in the unsaved-changes dialog, and bring focus
-    // back into it from anywhere else. Every step is the drawer's, so no browser's own order (WebKit skips links) leaves it.
-    const onTab = (event: KeyboardEvent): void => {
-      const root = panel.current;
-      if (event.key !== "Tab" || event.defaultPrevented || root === null) return;
-      event.preventDefault();
-      const controls = focusable(root);
-      const active = document.activeElement;
-      const at = controls.findIndex((control) => control === active);
-      // From outside the drawer, its first control (or last, going back).
-      let to = event.shiftKey ? -1 : 0;
-      if (at >= 0) to = at + (event.shiftKey ? -1 : 1);
-      else if (active !== null && root.contains(active)) {
-        // Inside it but off its controls (after a click on its text): the controls on either side of that point.
-        const next = controls.findIndex((control) => (active.compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
-        to = (next < 0 ? controls.length : next) - (event.shiftKey ? 1 : 0);
-      }
-      if (controls.length > 0) controls[(to % controls.length + controls.length) % controls.length]?.focus();
-    };
-    document.addEventListener("keydown", onTab);
-    return () => { document.removeEventListener("keydown", onTab); previous?.focus(); };
+    const release = keepTabInside(panel);
+    return () => { release(); previous?.focus(); };
   }, [overlay]);
   // A step at either end stays focusable and says it is unavailable, so focus is not lost from the drawer.
   const atFirst = navigation !== null && navigation.position <= 1;
@@ -80,22 +62,6 @@ export function DetailsPanel({ title, onClose, navigation = null, children }: { 
       <div className="details__body"><ViewBoundary resetKey={title} label="this item">{children}</ViewBoundary></div>
     </aside>
   </>;
-}
-
-const FOCUSABLE = "a[href], button:not(:disabled), input:not(:disabled):not([type='hidden']), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex='-1'])";
-
-/**
- * The controls Tab reaches inside `root`, in the page's order: inside a closed `<details>` only its summary takes
- * focus. Each element is matched in turn, since jsdom's `querySelectorAll` lists a selector list's matches by selector.
- */
-function focusable(root: HTMLElement): readonly HTMLElement[] {
-  return [...root.querySelectorAll<HTMLElement>("*")].filter((element) => {
-    if (!element.matches(FOCUSABLE)) return false;
-    for (let fold = element.parentElement?.closest("details") ?? null; fold !== null && root.contains(fold); fold = fold.parentElement?.closest("details") ?? null) {
-      if (!fold.open && fold.querySelector(":scope > summary")?.contains(element) !== true) return false;
-    }
-    return element.closest("[hidden]") === null;
-  });
 }
 
 /** A key typed into a field, or into another modal dialog over the page, is that one's to handle, not a step. */

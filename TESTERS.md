@@ -51,8 +51,9 @@ arbitra. Then go on at [Run an audit](#run-an-audit).
 
 1. Click **New run**. Near the bottom, **This computer** shows each tool arbitra found and whether it is signed in;
    for one that is missing, **how to fix** says what to do.
-2. Under **Project**, click **Browse…** and choose the project folder you want audited (or paste its path). arbitra
-   reads it at once and says how many files and lines it will read. Tests are left out unless you tick them in under
+2. Under **Project**, click **Browse…**. Open folders until you are in the project you want audited, then click
+   **Choose** (or paste its path). The list says which folders are Git projects. arbitra reads the project at once
+   and says how many files and lines it will read. Tests are left out unless you tick them in under
    **What to read**, since they were half of one large project for few of its issues.
 3. Under **How thorough**, pick a depth. Each card names the model and effort of every step:
    - **Deep**, the default: Opus 5.5 and GPT-6.1 Sol find issues at xhigh; Opus checks each issue the plan acts on
