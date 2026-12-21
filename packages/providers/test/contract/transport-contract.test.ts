@@ -183,6 +183,26 @@ describe("native wire formats", () => {
     expect(client.requests[1]?.body).toMatchObject({ messages: [{ role: "user" }, { role: "assistant", content: [thinking, { type: "tool_use", id: "call-1" }] }, { role: "user" }] });
     expect((client.requests[1]?.body as Record<string, unknown>)["thinking"]).toBeUndefined();
   });
+  it("replays a turn that thought between two calls in the order it came, and leaves thinking out once earlier turns were archived", async () => {
+    // Fable 5.2, Opus 5.6 and Sonnet 5.6 answer 400 on every account to a thinking block sent back in a conversation that
+    // is not the one it was written in (Anthropic's documentation, read December 21, 2026).
+    const thinking = (signature: string) => ({ type: "thinking", thinking: "", signature });
+    const call = (id: string) => ({ type: "tool_use", id, name: "lookup", input: { q: id } });
+    const content = [thinking("sig-1"), { type: "text", text: "Two files." }, call("call-1"), thinking("sig-2"), call("call-2")];
+    const client = new ScriptedHttpClient([http(200, { content, stop_reason: "tool_use", usage: {} }), http(200, anthropicBody("success")), http(200, anthropicBody("success"))]);
+    const transport = factory(AnthropicMessagesTransport)(client);
+    const first = await transport.send(request(), signal());
+    expect(first).toMatchObject({ text: "Two files.", toolCalls: [{ id: "call-1", arguments: { q: "call-1" } }, { id: "call-2", arguments: { q: "call-2" } }] });
+    const results = first.toolCalls.map(({ id }) => ({ role: "tool" as const, toolCallId: id, toolName: "lookup", content: "found" }));
+    // History is kept as JSON between turns.
+    const history = JSON.parse(JSON.stringify([{ role: "assistant", content: first.text, toolCalls: first.toolCalls }, ...results])) as TransportRequest["messages"];
+    await transport.send({ ...request(), messages: [{ role: "user", content: "hello" }, ...history] }, signal());
+    const sent = (index: number) => (client.requests[index]?.body as { messages: { content: unknown }[] }).messages;
+    expect(sent(1)[1]?.content).toEqual(content);
+    await transport.send({ ...request(), messages: [{ role: "user", content: "hello" }, { role: "user", content: "archived", standsForEarlier: true }, ...history] }, signal());
+    expect(sent(2)[1]).toEqual({ role: "user", content: "archived" });
+    expect(sent(2)[2]?.content).toEqual([{ type: "text", text: "Two files." }, call("call-1"), call("call-2")]);
+  });
   it("marks the cache at the end of the start every call of a stage shares, the call's own text after it, within four marks", async () => {
     // Observed live (November 11, 2026): with only the request's end marked, none of 98 first discovery calls read the
     // instructions and index they all began with; each wrote them again.

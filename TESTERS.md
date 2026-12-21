@@ -49,8 +49,8 @@ arbitra. Then go on at [Run an audit](#run-an-audit).
 
 ## Run an audit
 
-1. Click **New run**. Near the bottom, **This computer** shows each tool arbitra found and whether it is signed in;
-   for one that is missing, **how to fix** says what to do.
+1. Click **New run**. Near the bottom, **This computer** shows each tool arbitra found, whether it is signed in
+   and the newest models it offers; for one that is missing, **how to fix** says what to do.
 2. Under **Project**, click **Browse…**. Open folders until you are in the project you want audited, then click
    **Choose** (or paste its path). The list says which folders are Git projects. arbitra reads the project at once
    and says how many files and lines it will read. Tests are left out unless you tick them in under

@@ -1,3 +1,4 @@
+import { modelName } from "../run/models.js";
 import { setIn, type Draft } from "./draft.js";
 
 /**
@@ -5,9 +6,12 @@ import { setIn, type Draft } from "./draft.js";
  * one also sets the profile's family, capability tier, limits and effort words. A model not listed can still be named
  * ("another model ID"), and the full configuration stays editable as JSON. The first entry of each list is the
  * recommended one: the model the benchmark runs used, and Gemini at high thinking (the runs used medium only to
- * shorten them). Through Antigravity, the models its CLI lists are ranked in (offeredCatalog).
+ * shorten them). What the CLIs on this computer list is joined to it (offeredCatalog), so a model newer than this list
+ * is a choice too.
  */
 export interface CatalogModel {
+  /** What its CLI calls it, for a model only the CLI's list has. */
+  readonly name?: string;
   readonly modelId: string; readonly family: string; readonly tier: "frontier" | "balanced" | "fast"; readonly note: string;
   readonly limits?: { readonly contextTokens: number; readonly maxOutputTokens: number };
   /** The effort words the model's CLI accepts for it; each level is sent as its own word. None for a model whose
@@ -15,26 +19,31 @@ export interface CatalogModel {
   readonly efforts?: readonly string[];
 }
 
-/** What Claude Code 2.1.310 (`--effort`) and Codex 0.162.1 (`model_reasoning_effort`) accept for these models. Codex
- * also has `minimal` and `ultra`; arbitra uses neither (ultra delegates to sub-agents a tool-less call cannot use). */
+/** What Claude Code 2.1.354 (`--effort`) and Codex 0.179.0 (`model_reasoning_effort`) accept for these models. The CLIs
+ * know more words (`minimal`, `ultra`, `persistent`); arbitra uses none of them (ultra delegates to sub-agents a
+ * tool-less call cannot use, persistent works on far past one answer). */
 const CLI_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 
 const CLAUDE: readonly CatalogModel[] = [
-  { modelId: "claude-opus-5-5", family: "claude", tier: "frontier", note: "strongest, slowest", limits: { contextTokens: 320_000, maxOutputTokens: 128_000 }, efforts: CLI_EFFORTS },
-  // Fable 5.2 takes Opus 5.5's measured window through Claude Code; its API window is 1M, its output 128K.
+  { modelId: "claude-opus-5-5", family: "claude", tier: "frontier", note: "used by the measured runs", limits: { contextTokens: 320_000, maxOutputTokens: 128_000 }, efforts: CLI_EFFORTS },
+  // Opus 5.6, Fable 5.2 and Sonnet 5.6 take Opus 5.5's measured window through Claude Code; their API window is 1M, their output 128K.
+  { modelId: "claude-opus-5-6", family: "claude", tier: "frontier", note: "newest Opus", limits: { contextTokens: 320_000, maxOutputTokens: 128_000 }, efforts: CLI_EFFORTS },
   { modelId: "claude-fable-5-2", family: "claude", tier: "frontier", note: "most capable, heaviest on usage", limits: { contextTokens: 320_000, maxOutputTokens: 128_000 }, efforts: CLI_EFFORTS },
   { modelId: "claude-sonnet-5-5", family: "claude", tier: "balanced", note: "balanced", efforts: CLI_EFFORTS },
+  { modelId: "claude-sonnet-5-6", family: "claude", tier: "balanced", note: "newest Sonnet", limits: { contextTokens: 320_000, maxOutputTokens: 128_000 }, efforts: CLI_EFFORTS },
   { modelId: "claude-haiku-5-5", family: "claude", tier: "fast", note: "fast, light on usage", efforts: CLI_EFFORTS },
-  { modelId: "claude-sonnet-5", family: "claude", tier: "balanced", note: "previous Sonnet" },
+  { modelId: "claude-sonnet-5", family: "claude", tier: "balanced", note: "older Sonnet" },
   { modelId: "claude-haiku-4-5-20251001", family: "claude", tier: "fast", note: "previous Haiku" },
 ];
 const OPENAI: readonly CatalogModel[] = [
-  { modelId: "gpt-6.1-sol", family: "gpt", tier: "frontier", note: "strongest", limits: { contextTokens: 312_000, maxOutputTokens: 64_000 }, efforts: CLI_EFFORTS },
+  { modelId: "gpt-6.1-sol", family: "gpt", tier: "frontier", note: "used by the measured runs", limits: { contextTokens: 312_000, maxOutputTokens: 64_000 }, efforts: CLI_EFFORTS },
   // Codex lists the same windows for both Sols (500,000 tokens, 872,000 at most), so 6.2 takes 6.1's measured limits.
-  // It stays second: the npm Codex (0.162.1, November 21, 2026) does not serve it yet.
-  { modelId: "gpt-6.2-sol", family: "gpt", tier: "frontier", note: "newest, needs Codex 0.171 or later", limits: { contextTokens: 312_000, maxOutputTokens: 64_000 }, efforts: CLI_EFFORTS },
-  // Codex 0.167 serves 6.2 Astra beside Sol and gives no window for either, so it takes Sol's.
-  { modelId: "gpt-6.2-astra", family: "gpt", tier: "frontier", note: "most capable, heaviest on usage", limits: { contextTokens: 312_000, maxOutputTokens: 64_000 }, efforts: CLI_EFFORTS },
+  // It stays second: the measured runs used 6.1.
+  { modelId: "gpt-6.2-sol", family: "gpt", tier: "frontier", note: "newest Sol", limits: { contextTokens: 312_000, maxOutputTokens: 64_000 }, efforts: CLI_EFFORTS },
+  // The Astras' window is smaller than Sol's: Codex 0.179.0's own catalogue gives both 272,000 tokens and uses 95% of
+  // it, 258,400. 240,000 leaves room for what Codex adds to a prompt and for a prompt estimated a little short.
+  { modelId: "gpt-6.3-astra", family: "gpt", tier: "frontier", note: "most capable, heaviest on usage", limits: { contextTokens: 240_000, maxOutputTokens: 64_000 }, efforts: CLI_EFFORTS },
+  { modelId: "gpt-6.2-astra", family: "gpt", tier: "frontier", note: "previous Astra", limits: { contextTokens: 240_000, maxOutputTokens: 64_000 }, efforts: CLI_EFFORTS },
   { modelId: "gpt-6-luna", family: "gpt", tier: "balanced", note: "faster, lighter on usage", efforts: CLI_EFFORTS },
   { modelId: "gpt-5.6-luna", family: "gpt", tier: "balanced", note: "previous Luna" },
 ];
@@ -57,8 +66,10 @@ export const MODEL_CATALOG: Readonly<Record<string, readonly CatalogModel[]>> = 
   "antigravity-cli": GEMINI_CLI, "gemini-native": GEMINI_API,
 };
 
-/** Models a CLI on this machine says the account can use, by transport (only Antigravity lists them). */
-export type OfferedModels = Readonly<Record<string, readonly { readonly id: string; readonly name: string }[]>>;
+/** A model a CLI on this machine lists; Claude Code and Codex also say what it is and which efforts it takes. */
+export interface OfferedModel { readonly id: string; readonly name: string; readonly description?: string; readonly efforts?: readonly string[] }
+/** The models the CLIs on this machine say they offer, by transport; none for a CLI that gave no list. */
+export type OfferedModels = Readonly<Record<string, readonly OfferedModel[]>>;
 const ORCHESTRATOR = /orchestrator/iu;
 const THINKING = ["low", "medium", "high", "xhigh"] as const;
 /** A model ID's thinking level by its last word (`-high`), higher first when sorted; an ID without one ranks lowest. */
@@ -89,19 +100,85 @@ export function antigravityModel(modelId: string): CatalogModel {
 }
 
 /**
- * A transport's choices with the models its CLI offers added. For Antigravity only Gemini models are added: it also
- * serves other vendors' models, whose findings would not be independent of the Claude and GPT auditors. They are ranked
- * by family (Carbon, Neon, Argon, Hydrogen, Flash) and each at its highest thinking first, so the first, Neon where it
- * is offered, is the recommended choice.
+ * How Claude Code's and Codex's lists are read. Codex's is its whole picker, so a model missing there is one it does not
+ * offer. Claude Code's is its `/model` menu, which names the newest model of each line and leaves out earlier ones it
+ * still answers with (Opus 5.5, December 21, 2026), so it only adds. The limits are for a model arbitra does not know:
+ * the smallest window known of the vendor's current models, less what the CLI itself puts in it.
+ */
+const CLI_LISTS: Readonly<Record<string, { readonly family: string; readonly whole: boolean; readonly limits: NonNullable<CatalogModel["limits"]> }>> = {
+  "claude-code-cli": { family: "claude", whole: false, limits: { contextTokens: 180_000, maxOutputTokens: 64_000 } },
+  "codex-cli": { family: "gpt", whole: true, limits: { contextTokens: 240_000, maxOutputTokens: 64_000 } },
+};
+
+/** Whether this machine's CLI gave its whole list and the model is not in it. */
+export function notListed(transport: string, modelId: string, offered: OfferedModels): boolean {
+  return CLI_LISTS[transport]?.whole === true && offered[transport]?.some(({ id }) => id === modelId) === false;
+}
+
+/** A Claude or GPT model's line and version (`claude-opus-5-6`: opus, 5.6), or null for an ID named another way. */
+function versionOf(modelId: string): { readonly line: string; readonly version: number } | null {
+  const [, claude, major, minor] = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/u.exec(modelId) ?? [];
+  if (claude !== undefined) return { line: claude, version: Number(major) * 100 + Number(minor ?? 0) };
+  const [, whole, part, gpt] = /^gpt-(\d+)(?:\.(\d{1,2}))?(?:-([a-z]+))?$/u.exec(modelId) ?? [];
+  return whole === undefined ? null : { line: gpt ?? "", version: Number(whole) * 100 + Number(part ?? 0) };
+}
+
+/** Whether a later version of the same line is among `modelIds`; a GPT model of no line (`gpt-5.5`) is held against every one. */
+function superseded(modelId: string, modelIds: readonly string[]): boolean {
+  const own = versionOf(modelId);
+  return own !== null && modelIds.some((id) => { const other = versionOf(id); return other !== null && (own.line === "" || other.line === own.line) && other.version > own.version; });
+}
+
+/** A CLI's list without the models a later one of the same line replaces: what it offers, in a few names. */
+export const latestOf = (models: readonly OfferedModel[]): readonly OfferedModel[] => models.filter(({ id }) => !superseded(id, models.map((model) => model.id)));
+
+/** A model Claude Code or Codex lists and arbitra does not know, in the CLI's own words, with limits any current model of the vendor holds. */
+function listedModel({ id, name, description, efforts }: OfferedModel, { family, limits }: { readonly family: string; readonly limits: NonNullable<CatalogModel["limits"]> }): CatalogModel {
+  const line = versionOf(id)?.line ?? "";
+  const tier = /^(?:opus|fable|mythos|sol|astra)$/u.test(line) ? "frontier" : line === "haiku" ? "fast" : "balanced";
+  return { modelId: id, name, family, tier, note: (description ?? "").replace(/\.$/u, ""), limits, ...(efforts === undefined ? {} : { efforts }) };
+}
+
+/** What a choice is called: as people say its ID, else what its CLI calls it. */
+export function choiceName({ modelId, name }: Pick<CatalogModel, "modelId" | "name">): string {
+  const said = modelName(modelId);
+  return said === modelId ? name ?? said : said;
+}
+
+/**
+ * A transport's choices with the models its CLI offers added.
+ *
+ * Claude Code's and Codex's: the models arbitra knows first, in its order, then those only the CLI lists, unless a
+ * later one of the same line is offered. A known model Codex does not list is left out.
+ *
+ * Antigravity's: only Gemini models are added, as it also serves other vendors' models, whose findings would not be
+ * independent of the Claude and GPT auditors. They are ranked by family (Carbon, Neon, Argon, Hydrogen, Flash) and each
+ * at its highest thinking first, so the first, Neon where it is offered, is the recommended choice.
  */
 export function offeredCatalog(transport: string, offered: OfferedModels): readonly CatalogModel[] | undefined {
   const base = MODEL_CATALOG[transport];
   const listed = offered[transport];
-  if (base === undefined || transport !== "antigravity-cli" || listed === undefined) return base;
+  if (base === undefined || listed === undefined) return base;
+  const list = CLI_LISTS[transport];
+  if (list !== undefined) {
+    const known = base.filter(({ modelId }) => !notListed(transport, modelId, offered));
+    const every = [...known.map(({ modelId }) => modelId), ...listed.map(({ id }) => id)];
+    return [...known, ...listed.filter(({ id }) => !base.some(({ modelId }) => modelId === id) && !superseded(id, every)).map((model) => listedModel(model, list))];
+  }
+  if (transport !== "antigravity-cli") return base;
   // An orchestrator ("Orchestrator (Argon)") hands work to other models, so its findings are not one model's; a model at
   // several thinking levels (`gemini-4-neon-low` to `-xhigh`) is offered at its highest first.
   const extra = listed.filter(({ id }) => /gemini|argon/iu.test(id) && !ORCHESTRATOR.test(id) && !base.some(({ modelId }) => modelId === id)).map(({ id }) => antigravityModel(id));
   return [...extra, ...base].sort((a, b) => familyOf(a.modelId) - familyOf(b.modelId) || thinking(b.modelId) - thinking(a.modelId));
+}
+
+/**
+ * The recommended choice of a transport: the first Antigravity offers, and for any other the catalog's first, the model
+ * the measured runs used; undefined when the CLI does not offer that one, since no other was measured.
+ */
+export function recommendedModel(transport: string, offered: OfferedModels): CatalogModel | undefined {
+  const choices = offeredCatalog(transport, offered);
+  return transport === "antigravity-cli" ? choices?.[0] : choices?.find(({ modelId }) => modelId === MODEL_CATALOG[transport]?.[0]?.modelId);
 }
 
 /**
@@ -137,14 +214,21 @@ export function withStrongestOffered(config: Draft, offered: OfferedModels): Dra
   return result;
 }
 
+/** The level a model runs at when asked for one it does not take: the highest it takes below it, else its lowest. */
+function collapsed(efforts: readonly string[]): Readonly<Record<string, string>> {
+  const taken = CLI_EFFORTS.filter((level) => efforts.includes(level));
+  return Object.fromEntries(CLI_EFFORTS.filter((level) => !efforts.includes(level)).flatMap((level) => { const below = taken.filter((other) => CLI_EFFORTS.indexOf(other) < CLI_EFFORTS.indexOf(level)).at(-1) ?? taken[0]; return below === undefined ? [] : [[level, below]]; }));
+}
+
 /**
  * What choosing a model writes into its profile. A model with known effort words supports each of them and sends each
- * as itself, so a stage at "high" reaches the CLI as `high`. A model without known limits or effort words resets them:
+ * as itself, so a stage at "high" reaches the CLI as `high`; a level it does not take (a CLI may list fewer) is sent as
+ * the nearest it does. A model without known limits or effort words resets them:
  * it keeps the levels the profile declares and sends no effort (preflight warns that the CLI's default applies).
  */
 export function modelSettings(model: CatalogModel): readonly (readonly [readonly string[], unknown])[] {
   const effort: readonly [readonly string[], unknown] = model.efforts === undefined ? [["effort", "params"], {}]
-    : [["effort"], { supported: [...model.efforts], collapse: {}, params: Object.fromEntries(model.efforts.map((word) => [word, { effort: word }])) }];
+    : [["effort"], { supported: [...model.efforts], collapse: collapsed(model.efforts), params: Object.fromEntries(model.efforts.map((word) => [word, { effort: word }])) }];
   return [[["modelId"], model.modelId], [["family"], model.family], [["capabilityTier"], model.tier],
     [["limits"], model.limits ?? { contextTokens: null, maxOutputTokens: null }], effort];
 }

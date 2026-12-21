@@ -90,7 +90,8 @@
 
 /* A seat: the model and its effort, chosen in place. */
 .seat { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--s1); min-width: 0; }
-.seat select { min-height: 0; max-width: 100%; padding: var(--s1) var(--s2); font: 400 var(--t-micro)/var(--lh-tight) var(--font-data); color: var(--ink); }
+/* A closed list is as wide as its longest option: a CLI's own words for a model do not push the effort to a line of its own. */
+.seat select { min-height: 0; max-width: min(100%, 26rem); padding: var(--s1) var(--s2); font: 400 var(--t-micro)/var(--lh-tight) var(--font-data); color: var(--ink); }
 .seat .note { font-family: var(--font-data); }
 /* A model the person names: the endpoint's address, the model and the key variable, under the seat. */
 .add-model { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: var(--s2) var(--s3); flex-basis: 100%; padding: var(--s3); border: var(--hairline) solid var(--line); background: var(--sunken); }
@@ -166,6 +167,7 @@
 input.placeholder, select.placeholder { border-inline-start: var(--stripe) solid var(--refuted); }
 tr[data-placeholder="true"] td:first-child { font-weight: 600; color: var(--ink); }
 .change-models .table input, .change-models .table select { min-width: 12rem; }
+.change-models .table select { max-width: 26rem; }
 .model-choice { display: grid; gap: var(--s1); }
 
 /* Just go: what was chosen, one row each in a hairline box: the choice's name, what it is and why, and a link to change it. */

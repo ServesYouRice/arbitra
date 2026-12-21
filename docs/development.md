@@ -63,7 +63,13 @@ evidence.
    them under This computer. Claude Code's appear only in a model call (`rate_limit_event`), so New run says "not read".
    What a window held on the plans measured is in `PLAN_WINDOWS` (`apps/web/src/pages/new-run/usage.ts`), the one place to
    update them.
-8. **A release.** `pnpm release <version>` on a clean checkout runs the full check, builds the Windows app
+8. **Newer models.** New run and Settings offer what the CLIs on the computer list, so a new model needs no release to
+   be chosen. To give it measured or documented limits, a note and a place, add it to
+   `apps/web/src/pages/new-run/model-catalog.ts`; a Claude model's API price to `packages/providers/src/pricing.ts`, with
+   `PRICES_AS_OF`; and the oldest Codex that serves it, where that is known, to `modelMinimumVersions` in
+   `packages/providers/src/transports/cli/support.ts`. The depths' models (`DEPTHS` in `depth.ts`) are the measured ones
+   and change only with a measurement.
+9. **A release.** `pnpm release <version>` on a clean checkout runs the full check, builds the Windows app
    (`tooling/package/build.mjs`, on an official Node whose download must match the SHA-256 pinned in
    `tooling/package/node-download.mjs`), writes `dist-release/v<version>/arbitra-<version>-windows.exe` and its
    `.sha256`, and prints the tag and upload commands. It runs none of them: the owner tags and uploads. The macOS app

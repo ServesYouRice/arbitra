@@ -1,7 +1,7 @@
 import { useState, type ReactElement } from "react";
 import { modelName, modelProfiles, PLACEHOLDER_PREFIX, roleEffort, type ModelProfileSummary } from "../run/models.js";
 import { getIn, roleSlots, type Draft, type Edit, type RoleSlot } from "./draft.js";
-import { modelSettings, offeredCatalog, type CatalogModel, type OfferedModels } from "./model-catalog.js";
+import { choiceName, MODEL_CATALOG, modelSettings, notListed, offeredCatalog, recommendedModel, type CatalogModel, type OfferedModels } from "./model-catalog.js";
 import { fallbackAliases } from "./routes.js";
 
 /** Where a model runs, in words: "Claude Code", or the API it is called through. */
@@ -12,43 +12,51 @@ export const runsThrough = (transport: string): string => RUNS_THROUGH[transport
 /**
  * Change models: one row per model of the lineup, chosen from the models known to work through its CLI or API, so an
  * ID cannot be mistyped, and which step each one does. "Another model ID" opens a typed ID and family for a model not
- * listed; an endpoint with no list (an OpenAI-compatible one) is typed.
+ * listed; an endpoint with no list (an OpenAI-compatible one) is typed. A model the lineup has that Codex here does not
+ * offer stays chosen, and says so.
  */
 export function ChangeModels({ draft, edit, offered }: { readonly draft: Draft; readonly edit: Edit; readonly offered: OfferedModels }): ReactElement {
   // A fallback follows its model (see fallback.ts): it is chosen under "when a model runs out", not here.
   const fallbacks = fallbackAliases(draft);
   const profiles = modelProfiles(draft).filter(({ alias }) => !fallbacks.has(alias));
-  const recommendable = profiles.filter((profile) => profile.placeholder && offeredCatalog(profile.transport, offered) !== undefined);
+  const recommendable = profiles.filter((profile) => profile.placeholder && recommendedModel(profile.transport, offered) !== undefined);
   return <div className="change-models">
-    {recommendable.length === 0 ? null : <p><button className="button" type="button" onClick={() => { for (const profile of recommendable) { const choice = offeredCatalog(profile.transport, offered)?.[0]; if (choice !== undefined) choose(edit, profile.alias, choice); } }}>
-      use the recommended models · {recommendable.map((profile) => modelName(offeredCatalog(profile.transport, offered)?.[0]?.modelId ?? "")).join(", ")}</button></p>}
+    {recommendable.length === 0 ? null : <p><button className="button" type="button" onClick={() => { for (const profile of recommendable) { const choice = recommendedModel(profile.transport, offered); if (choice !== undefined) choose(edit, profile.alias, choice); } }}>
+      use the recommended models · {recommendable.map((profile) => modelName(recommendedModel(profile.transport, offered)?.modelId ?? "")).join(", ")}</button></p>}
     <div className="table-scroll"><table aria-label="models" className="table">
       <thead><tr><th scope="col">runs through</th><th scope="col">model</th><th scope="col">family</th><th scope="col">steps · effort</th></tr></thead>
       <tbody>{profiles.map((profile) => <tr data-placeholder={profile.placeholder} key={profile.alias}>
         <td>{runsThrough(profile.transport)}<span className="field__hint"> {profile.alias}</span></td>
-        <ModelChoice profile={profile} edit={edit} catalog={offeredCatalog(profile.transport, offered)} />
+        <ModelChoice profile={profile} edit={edit} offered={offered} />
         <td>{profile.roles.map(({ label, node, stage }) => { const effort = roleEffort(draft, profile.alias, stage ?? node); return effort === null ? label : `${label} · ${effort}`; }).join(", ") || "none"}</td>
       </tr>)}</tbody>
     </table></div>
-    <p className="field__hint">The first model of each list is the recommended one: the model the measured runs used. Sign-in stays with each CLI, or in the environment variables an API endpoint names.</p>
+    <p className="field__hint">The recommended model of each list is the one the measured runs used. Sign-in stays with each CLI, or in the environment variables an API endpoint names.</p>
     <RoleFields draft={draft} edit={edit} profiles={profiles} />
   </div>;
 }
 
 const OTHER_MODEL = "other";
+/** A model as a list names it: "Opus 5.5 (recommended) · used by the measured runs". */
+export const choiceText = (model: CatalogModel, recommended: CatalogModel | undefined): string => `${choiceName(model)}${model.modelId === recommended?.modelId ? " (recommended)" : ""}${model.note === "" ? "" : ` · ${model.note}`}`;
 
 function choose(edit: Edit, alias: string, model: CatalogModel): void {
   for (const [path, value] of modelSettings(model)) edit(["models", alias, ...path], value);
 }
 
-function ModelChoice({ profile, edit, catalog }: { readonly profile: ModelProfileSummary; readonly edit: Edit; readonly catalog: readonly CatalogModel[] | undefined }): ReactElement {
-  const known = catalog?.find(({ modelId }) => modelId === profile.modelId);
+function ModelChoice({ profile, edit, offered }: { readonly profile: ModelProfileSummary; readonly edit: Edit; readonly offered: OfferedModels }): ReactElement {
+  const catalog = offeredCatalog(profile.transport, offered);
+  const recommended = recommendedModel(profile.transport, offered);
+  const entry = (modelId: string) => catalog?.find((model) => model.modelId === modelId) ?? MODEL_CATALOG[profile.transport]?.find((model) => model.modelId === modelId);
+  const known = entry(profile.modelId);
+  // A model arbitra knows and this computer's Codex does not list stays chosen, and says so.
+  const left = known !== undefined && notListed(profile.transport, known.modelId, offered) ? known : undefined;
   const unset = profile.modelId.startsWith(PLACEHOLDER_PREFIX);
   const [otherChosen, setOtherChosen] = useState(false);
   const typed = catalog === undefined || (known === undefined && (!unset || otherChosen));
   const typedId = (value: string): void => {
     edit(["models", profile.alias, "modelId"], value);
-    const match = catalog?.find(({ modelId }) => modelId === value);
+    const match = entry(value);
     if (match !== undefined) choose(edit, profile.alias, match);
   };
   return <>
@@ -56,7 +64,8 @@ function ModelChoice({ profile, edit, catalog }: { readonly profile: ModelProfil
       {catalog === undefined ? null : <select aria-label={`model for ${profile.alias}`} className={!typed && unset ? "placeholder" : undefined} value={typed ? OTHER_MODEL : known?.modelId ?? ""}
         onChange={(event) => { const model = catalog.find(({ modelId }) => modelId === event.target.value); setOtherChosen(model === undefined); if (model !== undefined) choose(edit, profile.alias, model); }}>
         <option disabled value="">choose a model</option>
-        {catalog.map((model, index) => <option key={model.modelId} value={model.modelId}>{modelName(model.modelId)}{index === 0 ? " (recommended)" : ""}{model.note === "" ? "" : ` · ${model.note}`}</option>)}
+        {left === undefined ? null : <option value={left.modelId}>{choiceName(left)} · {runsThrough(profile.transport)} does not offer it</option>}
+        {catalog.map((model) => <option key={model.modelId} value={model.modelId}>{choiceText(model, recommended)}</option>)}
         <option value={OTHER_MODEL}>another model ID…</option>
       </select>}
       {typed ? <input aria-label={`model ID for ${profile.alias}`} className={unset ? "placeholder" : undefined} value={profile.modelId} onChange={(event) => typedId(event.target.value)} /> : null}

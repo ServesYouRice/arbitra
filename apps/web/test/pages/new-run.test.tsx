@@ -571,7 +571,7 @@ describe("the new-run page", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "add a third finder" }));
     const third = screen.getByRole("combobox", { name: "model: third finder" }) as HTMLSelectElement;
     expect(third.value).toBe("t:antigravity-cli|gemini-3.8-flash");
-    expect([...third.options].map(({ textContent }) => textContent).slice(0, 3)).toEqual(["Gemini 4 Argon (earlier frontier, its own weekly limit, not measured)", "Gemini 3.8 Flash", "Opus 5.5 (strongest, slowest)"]);
+    expect([...third.options].map(({ textContent }) => textContent).slice(0, 3)).toEqual(["Gemini 4 Argon (earlier frontier, its own weekly limit, not measured)", "Gemini 3.8 Flash", "Opus 5.5 (used by the measured runs)"]);
     expect([...third.options].at(-1)?.textContent).toBe("another model: an OpenAI-compatible endpoint…");
     fireEvent.change(third, { target: { value: "t:antigravity-cli|gemini-4-argon" } });
     expect(screen.getByText(/this model as a third finder is not measured/u)).toBeTruthy();
@@ -579,6 +579,40 @@ describe("the new-run page", () => {
     project("/work/fixture");
     await waitFor(() => expect(bodies).toHaveLength(1), AFTER_CHECK);
     expect([getIn(bodies[0]?.config ?? {}, ["models", "auditor-c", "modelId"]), getIn(bodies[0]?.config ?? {}, ["workflow", "preset"])]).toEqual(["gemini-4-argon", "audit-three-finders"]);
+  });
+
+  // The owner could not choose GPT-6.3 Astra or Opus 5.6 (December 21, 2026): arbitra knew only its own list.
+  it("offers what Claude Code and Codex list here, and keeps a model Codex does not list where the lineup has it", async () => {
+    stubBrowser();
+    const bodies: Body[] = [];
+    const [claude, codex, agy] = ENVIRONMENT.clis;
+    const efforts = ["low", "high"];
+    const clis = [{ ...claude, state: "ready", models: [{ id: "claude-opus-5-6", name: "Opus 5.6", description: "For complex work", efforts }, { id: "claude-opus-6", name: "Opus 6", description: "Newest and largest", efforts }] },
+      { ...codex, state: "ready", models: [{ id: "gpt-6.3-astra", name: "GPT-6.3-Astra", efforts }, { id: "gpt-6-astra", name: "GPT-6-Astra", efforts }, { id: "gpt-6-luna", name: "GPT-6-Luna", efforts }] }, agy];
+    stubControlPlane({ ...BASE_ROUTES, "GET /diagnostics/environment": { ...ENVIRONMENT, clis }, "POST /preflight": ({ body }: { body: Body }) => { bodies.push(body); return READY; } });
+    visit(FORM);
+    render(<App />);
+    const table = await screen.findByRole("table", { name: "CLIs on this computer" });
+    expect(within(table).getByRole("cell", { name: "offers Opus 6" })).toBeTruthy();
+    expect(within(table).getByRole("cell", { name: "offers GPT-6.3 Astra, GPT-6 Luna" })).toBeTruthy();
+    const names = (select: HTMLElement) => [...(select as HTMLSelectElement).options].map(({ textContent }) => textContent);
+    const second = screen.getByRole("combobox", { name: "model: finder 2" }) as HTMLSelectElement;
+    expect([second.selectedOptions[0]?.textContent, ...names(second).slice(1)]).toEqual(["GPT-6.1 Sol (Codex does not offer it)", "GPT-6.3 Astra (most capable, heaviest on usage)", "GPT-6 Luna (faster, lighter on usage)"]);
+    expect(names(screen.getByRole("combobox", { name: "model: finder 1" }))).toEqual(expect.arrayContaining(["Opus 5.5 (used by the measured runs)", "Opus 5.6 (newest Opus)", "Opus 6 (Newest and largest, not measured)"]));
+    const change = screen.getByRole("combobox", { name: "model for auditor-b" }) as HTMLSelectElement;
+    expect([change.selectedOptions[0]?.textContent, screen.queryByRole("textbox", { name: "model ID for auditor-b" })]).toEqual(["GPT-6.1 Sol · Codex does not offer it", null]);
+    // The list does not touch the lineup: it is still the template's, unchanged.
+    expect(screen.getByRole("radio", { name: "Deep" }).closest(".lineup-card")?.textContent).not.toContain("changed");
+    fireEvent.change(screen.getByRole("combobox", { name: "model: finder 1" }), { target: { value: "t:claude-code-cli|claude-opus-6" } });
+    fireEvent.change(change, { target: { value: "gpt-6.3-astra" } });
+    expect(names(change)).not.toContain("GPT-6.1 Sol · Codex does not offer it");
+    // Deep asks finder 1 for xhigh, which this model does not take: the page names the effort it will run at.
+    expect((screen.getByRole("combobox", { name: "effort: finder 1" }) as HTMLSelectElement).value).toBe("high");
+    expect(screen.getByRole("radio", { name: "Deep" }).closest(".lineup-card")?.textContent).toContain("Opus 6 · high");
+    project("/work/fixture");
+    await waitFor(() => expect(bodies).toHaveLength(1), AFTER_CHECK);
+    expect(getIn(bodies[0]?.config ?? {}, ["models", "auditor-a"])).toMatchObject({ transport: "claude-code-cli", modelId: "claude-opus-6", limits: { contextTokens: 180_000 }, effort: { supported: efforts } });
+    expect(getIn(bodies[0]?.config ?? {}, ["models", "auditor-b"])).toMatchObject({ transport: "codex-cli", modelId: "gpt-6.3-astra", limits: { contextTokens: 240_000 } });
   });
 
   it("takes a model the person names as the third finder: Kimi through Moonshot's OpenAI-compatible endpoint", async () => {

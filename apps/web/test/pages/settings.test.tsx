@@ -38,7 +38,7 @@ describe("the Settings page", () => {
     // The lists are the ones a lineup's profiles choose from, grouped by the route that reaches them.
     expect([...model.querySelectorAll("optgroup")].map(({ label }) => label)).toEqual(["through Claude Code", "through Anthropic API", "through Codex", "through OpenAI API", "through Antigravity", "through Gemini API"]);
     const claudeCode = model.querySelector("optgroup");
-    expect(claudeCode === null ? [] : within(claudeCode).getAllByRole("option").map(({ textContent }) => textContent)).toEqual(["Opus 5.5 (recommended) · strongest, slowest", "Fable 5.2 · most capable, heaviest on usage", "Sonnet 5.5 · balanced", "Haiku 5.5 · fast, light on usage", "Sonnet 5 · previous Sonnet", "Haiku 4.5 · previous Haiku"]);
+    expect(claudeCode === null ? [] : within(claudeCode).getAllByRole("option").map(({ textContent }) => textContent)).toEqual(["Opus 5.5 (recommended) · used by the measured runs", "Opus 5.6 · newest Opus", "Fable 5.2 · most capable, heaviest on usage", "Sonnet 5.5 · balanced", "Sonnet 5.6 · newest Sonnet", "Haiku 5.5 · fast, light on usage", "Sonnet 5 · older Sonnet", "Haiku 4.5 · previous Haiku"]);
 
     fireEvent.click(resume);
     expect(await screen.findByRole("status")).toHaveProperty("textContent", "saved");
@@ -52,6 +52,21 @@ describe("the Settings page", () => {
     expect(server.saved[1]).toEqual({ helper: { model: { transport: "antigravity-cli", modelId: "gemini-4-argon" } } });
     await waitFor(() => { expect((model as HTMLSelectElement).value).toBe("antigravity-cli|gemini-4-argon"); });
     expect((resume as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("lists what Claude Code and Codex offer here, and says when Codex does not offer the model chosen", async () => {
+    stubBrowser();
+    const cli = (transport: string, name: string, models: readonly unknown[]) => ({ transport, name, state: "ready", version: "1.0.0", note: "", fix: null, models });
+    stubControlPlane({ "GET /settings": { helper: { autoResume: true, model: { transport: "codex-cli", modelId: "gpt-6.1-sol" } } },
+      "GET /diagnostics/environment": { ...ENVIRONMENT, clis: [cli("claude-code-cli", "Claude Code", [{ id: "claude-opus-6", name: "Opus 6", description: "For complex work", efforts: ["high"] }]), cli("codex-cli", "Codex", [{ id: "gpt-6.3-astra", name: "GPT-6.3-Astra", description: "Our most capable model." }])] } });
+    visit("?page=settings");
+    render(<App />);
+    const model = await screen.findByRole("combobox", { name: "helper's model" });
+    expect(await within(model).findByRole("option", { name: "Opus 6 · For complex work" })).toBeTruthy();
+    const group = (label: string) => [...model.querySelectorAll(`optgroup[label="${label}"] option`)].map(({ textContent }) => textContent);
+    expect(group("through Codex")).toEqual(["GPT-6.3 Astra · most capable, heaviest on usage"]);
+    expect(group("through OpenAI API")).toHaveLength(6);
+    expect((model as HTMLSelectElement).selectedOptions[0]?.textContent).toBe("GPT-6.1 Sol through Codex, which does not offer it (as settings.json names it)");
   });
 
   it("keeps a model no list has as its own choice, and says why a change was not saved", async () => {

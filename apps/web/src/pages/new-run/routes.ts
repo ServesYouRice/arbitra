@@ -71,11 +71,15 @@ export function equivalentModel(modelId: string, transport: string, level = "hig
     ?? catalog.find((model) => model.modelId === `${modelId}-${level}`);
 }
 
-/** A profile for a model on a transport, from the template's profile for it with the model's settings written in. */
+/**
+ * A profile for a model on a transport, from the template's profile for it with the model's settings written in. A model
+ * the transport is not known to offer keeps what its own profile says of it: a newer one only its CLI has listed goes to
+ * an API key and back with its limits and efforts.
+ */
 export function profileFor(transport: string, model: CatalogModel | undefined, fallback: Draft): Draft {
   let profile = template(transport)?.profile ?? fallback;
   if (model !== undefined) for (const [path, value] of modelSettings(model)) profile = setIn(profile, path, value);
-  else profile = setIn(setIn(profile, ["modelId"], fallback["modelId"]), ["family"], fallback["family"]);
+  else for (const key of ["modelId", "family", "capabilityTier", "limits", "effort"]) if (fallback[key] !== undefined) profile = setIn(profile, [key], fallback[key]);
   return profile;
 }
 

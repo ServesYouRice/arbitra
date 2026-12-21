@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runNativeProcess, type NativeProcessPort, type NativeProcessResult } from "../../process.js";
+import { runNativeProcess, type NativeProcessInput, type NativeProcessPort, type NativeProcessResult } from "../../process.js";
 import { compareVersions, versionInRange } from "../../semver.js";
 import { leftProcessesRunning, noUsage, PROCESS_TREE_NOT_TERMINATED, TransportError, withStreamTrace, type ProviderTransport, type TransportConfiguration, type TransportId, type TransportRequest, type TransportResponse, type TransportToolCall } from "../../transport-contract.js";
 import { resetTime } from "./classify.js";
@@ -42,6 +42,8 @@ interface CliResolution { readonly executable: CliExecutable; readonly version: 
 
 /** Host variables a CLI may need to find its login, locale and user identity. Nothing else crosses. */
 const PASSTHROUGH = ["USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE"] as const;
+/** Where a CLI keeps its login when the operator moved it; a call through its dialect passes the same, so a probe asks about the login the calls use. */
+const LOGIN_HOMES = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"] as const;
 const WINDOWS_PASSTHROUGH = ["SystemRoot", "SYSTEMROOT", "APPDATA", "LOCALAPPDATA", "PATHEXT", "HOMEDRIVE", "HOMEPATH", "USERNAME", "USERPROFILE", "ProgramData"] as const;
 
 /**
@@ -298,8 +300,8 @@ export interface CliCommandOptions {
   readonly nodeExecutable?: string | undefined;
   readonly temporaryDirectory?: string | undefined;
   readonly extraEnvironment?: Readonly<Record<string, string>>;
-  /** A short conversation with a CLI server: `stdin` is written and the input kept open, each line it prints goes to `onLine` (which ends it by throwing), and it is ended at `timeoutMs`. */
-  readonly session?: { readonly stdin: string; readonly timeoutMs: number; readonly onLine: (line: string) => void };
+  /** A short conversation with a CLI: `stdin` is written and the input kept open, each line it prints goes to `onLine` with that input (closing it ends the CLI), and it is ended at `timeoutMs`. */
+  readonly session?: { readonly stdin: string; readonly timeoutMs: number; readonly onLine: (line: string, input: NativeProcessInput) => void };
 }
 
 /** Runs a short, model-free CLI command (version, auth status) in an empty directory with the sanitized environment. */
@@ -308,9 +310,13 @@ export async function runCliCommand(executable: CliExecutable, commandArguments:
   try {
     const platform = options.platform ?? process.platform;
     const environment = { ...cliBaseEnvironment(executable, root, { lookup: options.lookup, platform, nodeExecutable: options.nodeExecutable ?? hostNodeExecutable(),
-      home: options.lookup(platform === "win32" ? "USERPROFILE" : "HOME") ?? options.lookup("HOME") }), ...options.extraEnvironment };
+      home: options.lookup(platform === "win32" ? "USERPROFILE" : "HOME") ?? options.lookup("HOME") }),
+      ...Object.fromEntries(LOGIN_HOMES.flatMap((name) => { const value = options.lookup(name); return value === undefined || value === "" ? [] : [[name, value]]; })), ...options.extraEnvironment };
+    const { session } = options;
+    let input: NativeProcessInput = { write: () => undefined, end: () => undefined };
     return await (options.process ?? { run: runNativeProcess }).run({ executable: executable.command, arguments: [...executable.prefixArguments, ...commandArguments], cwd: root,
-      environment, ...(options.session === undefined ? { stdin: "", timeoutMs: PROBE_TIMEOUT_MS } : { stdin: options.session.stdin, keepStdinOpen: true, timeoutMs: options.session.timeoutMs, onLine: options.session.onLine }),
+      environment, ...(session === undefined ? { stdin: "", timeoutMs: PROBE_TIMEOUT_MS }
+        : { stdin: session.stdin, keepStdinOpen: true, onInput: (opened: NativeProcessInput) => { input = opened; }, timeoutMs: session.timeoutMs, onLine: (line: string) => session.onLine(line, input) }),
       maximumOutputBytes: 256 * 1024, signal: new AbortController().signal });
   } finally { await rm(root, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined); }
 }

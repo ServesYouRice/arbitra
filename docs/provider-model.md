@@ -35,6 +35,25 @@ the subscription templates start with each CLI's recommended model filled in
 (`apps/web/src/pages/new-run/templates.ts`). The values are still declarations, checked by
 preflight like any other.
 
+The catalogue is joined with what the CLIs on this computer list, so a model newer than arbitra is
+a choice without a release. `detectEnvironment` asks each signed-in CLI, with no model call and no
+prompt (`packages/providers/src/transports/cli/models.ts`): Claude Code for its `/model` menu (the
+`initialize` control request, started with the isolation of every call), Codex through
+`codex app-server` (`model/list`), Antigravity with `agy models`. Of Claude Code's answer only the
+models are read; the operator's account, commands and agents in it are not kept. A CLI that is
+missing, old, slow or answers oddly gives no list, and the choices are the catalogue's. With one:
+
+- a model the catalogue has keeps its notes, limits and place;
+- a model only Claude Code or Codex lists comes after them, in the CLI's words and at its efforts
+  (`low` to `max`; never `ultra` or `persistent`), with limits any current model of that vendor
+  holds, marked not measured; one that a later version of the same line replaces is left out;
+- a model Codex does not list is left out, unless the lineup has it: its place then says that Codex
+  does not offer it. Claude Code's menu names only the newest model of each line and it still
+  answers with earlier ones (observed on 2.1.354: Opus 5.5 is not in it), so its list only adds;
+- of Antigravity's models only Gemini's are offered.
+
+No list changes what the depths, the templates or the run helper use by default.
+
 Every capability field is therefore an operator declaration with the operator's
 documentation as its provenance. Runtime preflight
 (`packages/runtime/src/preflight.ts`) checks the declarations against what each
@@ -195,6 +214,13 @@ the [OpenAI function-calling guide](https://developers.openai.com/api/docs/guide
 [OpenAI structured-output guide](https://developers.openai.com/api/docs/guides/structured-outputs),
 [Gemini GenerateContent reference](https://ai.google.dev/api/generate-content), and
 [Anthropic structured-output guide](https://platform.claude.com/docs/en/build-with-claude/structured-outputs).
+
+Claude's thinking blocks go back unchanged and in their order when a turn that called tools is
+replayed, since Fable 5.2, Opus 5.6 and Sonnet 5.6 refuse a changed history with a 400. Once
+earlier exchanges have been archived to fit the context, the history is no longer the one they
+were signed in, so they are left out of the request; the calls and results stay. A reply those
+models stop with `schema_enforcement_failed` is discarded, its tool calls with it, and the call
+is sent again within `maximumRetries` (`MALFORMED_RESPONSE`).
 
 Effort parameters are transport-specific: Responses uses `{ "effort": "high" }`,
 Chat Completions uses `{ "reasoning_effort": "high" }` (or the `effort` alias),

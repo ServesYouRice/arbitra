@@ -5,12 +5,12 @@ import type { TransportUsage } from "./transport-contract.js";
  * CLI is paid for by its plan, whatever a call reads. Update the table and its date together when a vendor changes its
  * prices; a model not listed is unpriced, and a dollar cap on it is refused rather than left unenforced.
  *
- * Source: Anthropic's first-party API prices as the claude-api skill lists them (cached November 3, 2026), read
- * November 11, 2026. Cache writes are the 5-minute writes arbitra makes (`cache_control: ephemeral`), 1.25 times the
+ * Source: Anthropic's first-party API prices as the claude-api skill lists them (cached December 10, 2026), read
+ * December 21, 2026. Cache writes are the 5-minute writes arbitra makes (`cache_control: ephemeral`), 1.25 times the
  * input price; cache reads are as each model lists them. Observed live (memoria, November 10, 2026): cache writes
  * were most of an Opus run's cost, so they are priced apart from plain input.
  */
-export const PRICES_AS_OF = "2026-11-11";
+export const PRICES_AS_OF = "2026-12-21";
 
 export interface TokenPrice {
   readonly inputUsdPerMillion: number;
@@ -30,11 +30,13 @@ export const TOKEN_PRICES: Readonly<Record<string, TokenPrice>> = Object.freeze(
   "claude-mythos-5-1": price(10, 50, 0.25),
   "claude-fable-5": price(10, 50, 1),
   "claude-mythos-5": price(10, 50, 1),
+  "claude-opus-5-6": price(4, 20, 0.2),
   "claude-opus-5-5": price(4, 20, 0.2),
   "claude-opus-5": price(5, 25, 0.5),
   "claude-opus-4-8": price(5, 25, 0.5),
   "claude-opus-4-7": price(5, 25, 0.5),
   "claude-opus-4-6": price(5, 25, 0.5),
+  "claude-sonnet-5-6": price(2, 10, 0.1),
   "claude-sonnet-5-5": price(2, 10, 0.1),
   "claude-sonnet-5": price(2, 10, 0.2),
   "claude-sonnet-4-6": price(3, 15, 0.3),

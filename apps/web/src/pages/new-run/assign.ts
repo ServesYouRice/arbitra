@@ -1,9 +1,9 @@
 import auditCompatibleChat from "../../../../../examples/model-backed/audit-compatible-chat.json" with { type: "json" };
-import { modelName, record } from "../run/models.js";
+import { record } from "../run/models.js";
 import { findersOf, withFinders, withoutUnusedProfiles } from "./depth.js";
 import { getIn, setIn, type Draft } from "./draft.js";
 import { withFallback, withUsageLimitFallbacks } from "./fallback.js";
-import { MODEL_CATALOG, modelSettings, offeredCatalog, type CatalogModel, type OfferedModels } from "./model-catalog.js";
+import { choiceName, MODEL_CATALOG, modelSettings, offeredCatalog, type CatalogModel, type OfferedModels } from "./model-catalog.js";
 import { COMPATIBLE_TRANSPORT, profileFor, routeOf, transportFor, vendorOf, withEndpoint, withoutUnboundEndpoints } from "./routes.js";
 
 /**
@@ -99,11 +99,11 @@ export function seatValue(draft: Draft, alias: string): string {
 /**
  * A model's name in a list, with what the catalog says of it. Gemini through Antigravity is listed without its
  * thinking level, which is its effort, and without the catalog's words for that level; a model its CLI offers keeps
- * the words for its family ("frontier, Google's recommended"). A model arbitra has no list entry for (one a CLI
- * offers, or one named on an endpoint) says it is not measured.
+ * the words for its family ("frontier, Google's recommended"), and one only Claude Code or Codex lists has the CLI's
+ * words. A model arbitra has no list entry for (one a CLI offers, or one named on an endpoint) says it is not measured.
  */
 export function optionName(transport: string, model: CatalogModel): string {
-  const name = modelName(baseModel(transport, model.modelId));
+  const name = choiceName({ ...model, modelId: baseModel(transport, model.modelId) });
   const known = (MODEL_CATALOG[transport] ?? []).some(({ modelId }) => modelId === model.modelId);
   const notes = [geminiLevels(transport, model.modelId) && known ? "" : model.note, known ? "" : "not measured"].filter((note) => note !== "");
   return notes.length === 0 ? name : `${name} (${notes.join(", ")})`;
