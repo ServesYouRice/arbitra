@@ -3,12 +3,12 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
-import { processStartedAt, RunLeases, thisComputer } from "../src/run-lease.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { LeaseComputer, RunLeases, type LeaseSystem } from "../src/run-lease.js";
 
 const leaseModule = new URL("../src/run-lease.ts", import.meta.url).href;
 const directories: string[] = [];
-afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }); });
+afterEach(() => { vi.useRealTimers(); for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }); });
 
 /** A pid no process holds now: a child that has ended. */
 const endedPid = (): number => Number(execFileSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" }));
@@ -53,15 +53,18 @@ describe("run leases across processes", () => {
     const state = mkdtempSync(join(tmpdir(), "arbitra-lease-identity-"));
     directories.push(state);
     mkdirSync(join(state, "run-owners"));
-    const { machine, boot } = thisComputer();
+    const here = new LeaseComputer();
+    const { machine, boot } = here.identity();
     const write = (runId: string, owner: object) => writeFileSync(join(state, "run-owners", `${runId}.json`), JSON.stringify({ since: "2026-12-20T00:00:00.000Z", token: runId, ...owner }));
-    const started = processStartedAt(process.pid);
+    const started = here.startedAt(process.pid);
     // The computer was renamed: the same machine, its process ended.
     write("renamed", { pid: endedPid(), host: `${hostname()}-before`, machine, boot, started });
+    // Another reading of the same kind. Windows gives neither reading: what frees a lease there is tested below.
+    const another = (reading: string): string => reading.replace(/:.*$/su, ":another");
     // The pid is this test's own, but the process that wrote it started at another time.
-    write("reused", { pid: process.pid, host: hostname(), machine, boot, started: "another start" });
+    if (started !== null) write("reused", { pid: process.pid, host: hostname(), machine, boot, started: another(started) });
     // Written before the computer last started.
-    write("rebooted", { pid: process.pid, host: hostname(), machine, boot: "an earlier boot", started });
+    if (boot !== null) write("rebooted", { pid: process.pid, host: hostname(), machine, boot: another(boot), started });
     // Another computer, on a shared folder: its process cannot be looked at from here.
     write("elsewhere", { pid: endedPid(), host: "laptop", machine: "another machine", boot: "its boot", started: "its start" });
     // A live process of this computer, as it is now.
@@ -72,5 +75,137 @@ describe("run leases across processes", () => {
     expect(() => leases.claim("elsewhere")).toThrow("RUN_OWNED_ELSEWHERE:elsewhere: the run is open in arbitra on laptop");
     expect(leases.holder("live")).toMatchObject({ pid: process.pid, computer: "this" });
     expect(() => leases.claim("live")).toThrow("RUN_OWNED_ELSEWHERE:live");
+  });
+});
+
+/** A computer as a lease sees it, with what a test changes of it. */
+interface StandIn extends LeaseSystem {
+  /** The time zone its programs run in. */
+  zone: string;
+  /** How far its clock was set forward since it started, in milliseconds. */
+  clock: number;
+  /** An ID of its current start, and the seconds since. */
+  session: string;
+  up: number;
+  /** When each of its processes started, by pid. */
+  readonly processes: Map<number, number>;
+  /** The folders its programs are looked for in when they are named without one. */
+  path: readonly string[];
+}
+
+const MORNING = Date.parse("2026-12-20T08:00:00.000Z");
+const MAC_ID = "4C4C4544-0042-3610-8052-B7C04F4D3232";
+const WINDOWS_ID = "2f1c7a52-6f0e-4d3e-9a55-0d6a4a1b7c11";
+
+/** A Mac's or a Windows PC's answers, as its own programs give them. */
+function standIn(platform: "darwin" | "win32"): StandIn {
+  const programs: Readonly<Record<string, (args: readonly string[], zone: string) => string | null>> = platform === "win32"
+    ? { "C:\\Windows\\System32\\reg.exe": () => `HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography\n    MachineGuid    REG_SZ    ${WINDOWS_ID}` }
+    : {
+      "/usr/sbin/ioreg": () => `  | {\n  |   "IOPlatformUUID" = "${MAC_ID}"\n  | }`,
+      // The start time the kernel gives moves with the clock; the session's ID does not.
+      "/usr/sbin/sysctl": (args) => args.at(-1) === "kern.boottime" ? `{ sec = ${(MORNING + computer.clock) / 1000}, usec = 0 }` : args.at(-1) === "kern.bootsessionuuid" ? computer.session : null,
+      "/bin/ps": (args, zone) => {
+        const started = computer.processes.get(Number(args.at(-1)));
+        return started === undefined ? null : new Intl.DateTimeFormat("en-US", { timeZone: zone, dateStyle: "full", timeStyle: "medium" }).format(started);
+      },
+    };
+  const computer: StandIn = {
+    platform, zone: "Europe/Berlin", clock: 0, session: "11111111-1111-4111-8111-111111111111", up: 40_000,
+    processes: new Map([[process.pid, MORNING + 60_000]]),
+    path: platform === "win32" ? ["C:\\Windows\\System32\\"] : ["/usr/bin/", "/bin/", "/usr/sbin/", "/sbin/"],
+    hostname: () => "studio",
+    uptime: () => computer.up,
+    read: () => null,
+    run: (command, args, env) => {
+      const found = /[\\/]/u.test(command) ? command : computer.path.map((folder) => `${folder}${command}${platform === "win32" ? ".exe" : ""}`).find((path) => path in programs);
+      return programs[found?.replace(/^C:\\[^\\]+/iu, "C:\\Windows") ?? ""]?.(args, env?.["TZ"] ?? computer.zone) ?? null;
+    },
+    lives: (pid) => computer.processes.has(pid),
+  };
+  return computer;
+}
+
+/** A state folder, one arbitra on the computer that holds `run` in it, and what a second one there says of that run. */
+function ownedOn(computer: StandIn): { readonly state: string; readonly second: () => RunLeases } {
+  const state = mkdtempSync(join(tmpdir(), "arbitra-lease-stand-in-"));
+  directories.push(state);
+  new RunLeases(state, new LeaseComputer(computer)).claim("run");
+  return { state, second: () => new RunLeases(state, new LeaseComputer(computer)) };
+}
+
+// Second check, December 21, 2026: a run at work was read as ended when the computer's start or its process's start read
+// differently. On a Mac the first moves with the clock and the second with the time zone, on Windows the first with the
+// clock, so a second arbitra could take a live run over and pay for its calls again.
+describe("a live run when the clock or the time zone changes", () => {
+  const refused = (second: RunLeases): void => {
+    expect(second.holder("run")).toMatchObject({ pid: process.pid, computer: "this" });
+    expect(() => second.claim("run")).toThrow("RUN_OWNED_ELSEWHERE:run");
+  };
+  const freed = (second: RunLeases): void => { expect(second.holder("run")).toBeNull(); second.claim("run"); expect(second.holds("run")).toBe(true); };
+
+  it("stays owned on a Mac taken to another time zone", () => {
+    const mac = standIn("darwin");
+    const { second } = ownedOn(mac);
+    mac.zone = "America/New_York";
+    refused(second());
+  });
+
+  it("stays owned on a Mac whose clock is corrected", () => {
+    const mac = standIn("darwin");
+    const { second } = ownedOn(mac);
+    mac.clock = 2 * 3_600_000;
+    refused(second());
+  });
+
+  it("stays owned on Windows when the clock is set forward or back", () => {
+    for (const change of [2 * 3_600_000, -2 * 3_600_000]) {
+      vi.useFakeTimers({ toFake: ["Date"], now: MORNING });
+      const { second } = ownedOn(standIn("win32"));
+      vi.setSystemTime(MORNING + change);
+      refused(second());
+    }
+  });
+
+  it("is freed on a Mac once its process ended, its pid was used again or the Mac restarted", () => {
+    for (const end of [
+      (mac: StandIn) => { mac.processes.delete(process.pid); },
+      (mac: StandIn) => { mac.processes.set(process.pid, MORNING + 7_200_000); },
+      (mac: StandIn) => { mac.session = "22222222-2222-4222-8222-222222222222"; },
+    ]) {
+      const mac = standIn("darwin");
+      const { second } = ownedOn(mac);
+      end(mac);
+      freed(second());
+    }
+  });
+
+  it("is freed on Windows once its process ended, or Windows has been up for less time than when it was taken", () => {
+    for (const end of [
+      (windows: StandIn) => { windows.processes.delete(process.pid); },
+      (windows: StandIn) => { windows.up = 90; },
+    ]) {
+      const windows = standIn("win32");
+      const { second } = ownedOn(windows);
+      end(windows);
+      freed(second());
+    }
+  });
+
+  it("reads a lease of the build before: a process that ended frees it, a live one keeps it whatever the clock says", () => {
+    const before = {
+      darwin: { machine: `darwin:${MAC_ID}`, boot: `darwin:${MORNING / 1000 - 3_600}`, started: "Sunday, December 20, 2026 at 9:01:00 AM" },
+      win32: { machine: `win32:${WINDOWS_ID}`, boot: `uptime:${MORNING - 3_600_000}` },
+    };
+    for (const platform of ["darwin", "win32"] as const) {
+      const computer = standIn(platform);
+      const { state, second } = ownedOn(computer);
+      computer.zone = "America/New_York";
+      // The name it had then is another: the machine's ID says it is this computer.
+      writeFileSync(join(state, "run-owners", "run.json"), JSON.stringify({ pid: process.pid, host: "studio-before", since: "2026-12-20T09:00:00.000Z", token: "before", ...before[platform] }));
+      refused(second());
+      computer.processes.delete(process.pid);
+      freed(second());
+    }
   });
 });

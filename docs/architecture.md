@@ -172,7 +172,9 @@ why Resume is missing, while the run can still be read. A lease records the comp
 that outlasts a change of its name, the computer's current start, and its process's start time.
 A lease of this computer is taken over once its process has ended, the computer has started
 again, or its pid belongs to another process now; age never frees one, since a laptop sleeps
-through long runs. Of two processes that find the same ended lease, only the one whose rename
+through long runs. Neither does a change of the clock or the time zone: a start is compared by
+the ID Linux and macOS draw at each start, and on Windows, which keeps none, a lease is freed
+only by its process's end or by an uptime shorter than when it was taken. Of two processes that find the same ended lease, only the one whose rename
 moves it aside takes the run. A lease another computer left on a shared state directory is never
 taken: delete its file once that computer runs no arbitra. Taking a run over by hand from the
 page is a decision left to the owner. A run whose records cannot be read is listed
