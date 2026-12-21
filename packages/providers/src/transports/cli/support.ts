@@ -70,7 +70,11 @@ export const CLI_TRANSPORT_SUPPORT: readonly CliTransportSupport[] = Object.free
     // served it on the same account; so did the CLI at 0.162.1 (Windows, every Sol call of October 25) and 0.164.0.
     // GPT-6.2 Sol (November 21, 2026, Windows, one ChatGPT account): the npm CLI at 0.162.1, the newest on npm then,
     // answered it with model_not_found; the VS Code extension's 0.171.0-alpha.13 served it. Versions between are untried.
-    modelMinimumVersions: Object.freeze({ "gpt-6.1-sol": "0.162.0", "gpt-6.2-sol": "0.171.0" }),
+    // GPT-6.3 Astra has not been called through arbitra. Codex's own catalogue gives 0.177.0 as the oldest client it is
+    // served to (`minimal_client_version`, read in 0.177.3, 0.177.4 and 0.179.0 on December 21, 2026; 0.177.1 does not
+    // list the model yet). It is a floor: for 6.1 Sol and 6.2 Sol the same field names older versions than those that
+    // answered above.
+    modelMinimumVersions: Object.freeze({ "gpt-6.1-sol": "0.162.0", "gpt-6.2-sol": "0.171.0", "gpt-6.3-astra": "0.177.0" }),
   }),
   Object.freeze({
     transport: "gemini-cli", vendor: "gemini", displayName: "Gemini CLI", endpoint: "cli://gemini",

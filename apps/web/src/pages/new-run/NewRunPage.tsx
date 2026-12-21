@@ -60,7 +60,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [draft, setStoredDraft] = useState<Draft>(SCRIPTED_AUDIT);
-  // The Gemini models this machine's Antigravity lists, once read: a Gemini model's fallback is one of them.
+  // The models this machine's CLIs list, once read: a Gemini model's fallback is one of Antigravity's.
   const offeredRef = useRef<OfferedModels>({});
   // Every change goes through here, so a model's fallback follows the depth, model or effort chosen for it.
   const setDraft = useMemo(() => (next: SetStateAction<Draft>): void => setStoredDraft((current) => withSyncedFallbacks(typeof next === "function" ? next(current) : next, offeredRef.current)), []);

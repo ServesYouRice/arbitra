@@ -46,6 +46,11 @@ Checked against the code on October 24, 2026.
   held through dispatch even if Settings changes meanwhile. Without that evidence, it is sent only when you
   click Write two sentences for each, which names the model first (`packages/runtime/src/short-summaries.ts`).
 
+Finding the CLIs and their models sends nothing of your project: arbitra asks each CLI on this computer for its
+version, whether it is signed in and which models it lists, with no prompt and no model call. A CLI may contact its
+vendor with your login as it starts, as it does whenever you open it. Claude Code's answer also holds your account and
+your own commands; arbitra reads the models and keeps nothing else (`packages/providers/src/transports/cli/models.ts`).
+
 ## Who receives it
 
 Only the vendors of the models in your run. A run on the default lineup sends source to Anthropic (Claude Code) and

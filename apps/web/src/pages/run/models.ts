@@ -74,15 +74,18 @@ type EffortStage = "discovery" | "clustering" | "peerReview" | "verification" | 
  * The effort a stage asks of a profile, in the vendor's own word: the stage's `stageEffort` (one level, or one per
  * profile), else verification's for the second opinion and the critique check, else the audit depth's (fast low,
  * deep high, otherwise medium), as the profile's `effort.params` sends it (a stored run's profile may send Opus
- * "xhigh" for "high"). A model whose ID carries its effort (`gemini-3.8-flash-medium`) shows the level.
+ * "xhigh" for "high"), or as the level the profile sends for it when the model does not take it (`effort.collapse`). A
+ * model whose ID carries its effort (`gemini-3.8-flash-medium`) shows the level.
  */
 export function effortFor(config: Readonly<Record<string, unknown>>, alias: string, stage: EffortStage): string {
   const depth = config["auditDepth"];
   const byDepth = depth === "fast" ? "low" : depth === "deep" ? "high" : "medium";
   const stages = record(record(record(config["workflow"])["modelExecution"])["stageEffort"]);
   const levelOf = (name: string): string | undefined => { const value = stages[name]; const own = typeof value === "string" ? value : record(value)[alias]; return typeof own === "string" ? own : undefined; };
-  const level = levelOf(stage) ?? (stage === "secondOpinion" || stage === "critiqueCheck" ? levelOf("verification") : undefined) ?? byDepth;
-  const params = record(record(record(record(config["models"])[alias])["effort"])["params"])[level];
+  const asked = levelOf(stage) ?? (stage === "secondOpinion" || stage === "critiqueCheck" ? levelOf("verification") : undefined) ?? byDepth;
+  const effort = record(record(record(config["models"])[alias])["effort"]);
+  const level = Array.isArray(effort["supported"]) && !effort["supported"].includes(asked) ? String(record(effort["collapse"])[asked] ?? asked) : asked;
+  const params = record(effort["params"])[level];
   const vendor = record(params)["effort"] ?? record(params)["reasoning_effort"];
   if (typeof vendor === "string") return vendor;
   const slug = /-(low|medium|high|xhigh|max)$/u.exec(String(record(record(config["models"])[alias])["modelId"] ?? ""))?.[1];

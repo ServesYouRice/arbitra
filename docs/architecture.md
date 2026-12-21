@@ -229,7 +229,8 @@ It also registers seven routes directly. They have no schema entry and do not pa
 `assertNoSecretEgress`; the loopback check and the error handler still apply.
 
 - `GET /diagnostics/environment` returns the build and what `detectEnvironment`
-  (`packages/runtime/src/environment.ts`) found: the subscription CLIs and which API keys are
+  (`packages/runtime/src/environment.ts`) found: the subscription CLIs, the models each signed-in one
+  lists (asked without a model call; see [provider model](provider-model.md)) and which API keys are
   set, never their values. `?refresh=1` checks again.
 - `GET /diagnostics/usage-windows` returns what Codex's five-hour and weekly meters say now, read through
   `codex app-server` (`account/rateLimits/read`; no model call; `packages/runtime/src/usage-windows.ts`). Anything

@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import type { HelperModel, HelperSettings } from "../api/settings.js";
 import { useApis } from "../app/apis.js";
 import { THEMES, useTheme } from "../app/theme.js";
-import { runsThrough } from "./new-run/ChangeModels.js";
-import { MODEL_CATALOG, offeredCatalog, type CatalogModel } from "./new-run/model-catalog.js";
+import { choiceText, runsThrough } from "./new-run/ChangeModels.js";
+import { MODEL_CATALOG, notListed, offeredCatalog, recommendedModel } from "./new-run/model-catalog.js";
 import { offeredModels, type DetectedEnvironment } from "./new-run/ThisComputer.js";
 import { modelName } from "./run/models.js";
 
@@ -24,7 +24,7 @@ export function SettingsPage(): ReactElement {
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   useEffect(() => {
     apis.settings.load().then(({ helper: loaded }) => { if (alive.current) setHelper(loaded); }, (error: unknown) => { if (alive.current) setLoadFailure(message(error)); });
-    // What Antigravity offers on this computer joins its list, as on New run; without it the lists are arbitra's own.
+    // What the CLIs on this computer offer joins their lists, as on New run; without it the lists are arbitra's own.
     fetch("/diagnostics/environment").then(async (response) => response.ok ? await response.json() as DetectedEnvironment : null)
       .then((found) => { if (alive.current) setEnvironment(found); }, () => undefined);
   }, [apis.settings]);
@@ -72,24 +72,22 @@ function Appearance(): ReactElement {
 
 /**
  * The helper's model, chosen as Change models chooses a profile's: from the models known to work through each CLI or
- * API a lineup can use, with what Antigravity offers on this computer. A model the file names that no list has stays
- * as its own choice.
+ * API a lineup can use, with what the CLIs on this computer offer. A model the file names that no list has stays as
+ * its own choice.
  */
 function HelperModelChoice({ model, disabled, environment, onChoose }: { readonly model: HelperModel; readonly disabled: boolean; readonly environment: DetectedEnvironment | null; readonly onChoose: (model: HelperModel) => void }): ReactElement {
-  const groups = useMemo(() => {
-    const offered = offeredModels(environment);
-    return Object.keys(MODEL_CATALOG).map((transport) => ({ transport, models: offeredCatalog(transport, offered) ?? [] }));
-  }, [environment]);
+  const offered = useMemo(() => offeredModels(environment), [environment]);
+  const groups = useMemo(() => Object.keys(MODEL_CATALOG).map((transport) => ({ transport, models: offeredCatalog(transport, offered) ?? [], recommended: recommendedModel(transport, offered) })), [offered]);
   const listed = groups.some(({ transport, models }) => transport === model.transport && models.some(({ modelId }) => modelId === model.modelId));
   const choose = (value: string): void => {
     const split = value.indexOf("|");
     onChoose({ transport: value.slice(0, split), modelId: value.slice(split + 1) });
   };
-  return <><label className="field">helper's model
+  return <><label className="field clips-select">helper's model
     <select disabled={disabled} value={valueOf(model)} onChange={(event) => choose(event.target.value)}>
-      {listed ? null : <option value={valueOf(model)}>{modelName(model.modelId)} through {runsThrough(model.transport)} (as settings.json names it)</option>}
-      {groups.map(({ transport, models }) => <optgroup key={transport} label={`through ${runsThrough(transport)}`}>
-        {models.map((choice, index) => <option key={choice.modelId} value={valueOf({ transport, modelId: choice.modelId })}>{optionText(choice, index)}</option>)}
+      {listed ? null : <option value={valueOf(model)}>{modelName(model.modelId)} through {runsThrough(model.transport)}{notListed(model.transport, model.modelId, offered) ? ", which does not offer it" : ""} (as settings.json names it)</option>}
+      {groups.map(({ transport, models, recommended }) => <optgroup key={transport} label={`through ${runsThrough(transport)}`}>
+        {models.map((choice) => <option key={choice.modelId} value={valueOf({ transport, modelId: choice.modelId })}>{choiceText(choice, recommended)}</option>)}
       </optgroup>)}
     </select></label>
     <p className="field__hint">Writes a finished Audit's short summary, automatically when its vendor already received the project on an official route, or when you ask on the Summary tab. A frontier model is the default.</p>
@@ -97,5 +95,4 @@ function HelperModelChoice({ model, disabled, environment, onChoose }: { readonl
 }
 
 const valueOf = ({ transport, modelId }: HelperModel): string => `${transport}|${modelId}`;
-const optionText = (model: CatalogModel, index: number): string => `${modelName(model.modelId)}${index === 0 ? " (recommended)" : ""}${model.note === "" ? "" : ` · ${model.note}`}`;
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);

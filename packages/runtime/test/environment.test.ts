@@ -13,6 +13,26 @@ describe("the models a machine can run", () => {
     expect(missing.clis.find(({ transport }) => transport === "antigravity-cli")).toMatchObject({ state: "not_installed", caution: ANTIGRAVITY_CAUTION });
   });
 
+  it("asks every ready CLI for its models at once, by the executable it will call, and leaves the list out where one gives none", async () => {
+    const asked: string[] = [];
+    let release = () => undefined as void;
+    const all = new Promise<void>((resolve) => { release = resolve; });
+    const environment = await detectEnvironment((name) => name === "HOME" ? "/home/me" : undefined, ready, async (transport, executable, lookup) => {
+      asked.push(`${transport} ${executable.path} ${lookup("HOME") ?? ""}`);
+      // Each waits for the others, so asked one after another they would never answer.
+      if (asked.length === 3) release();
+      await all;
+      if (transport === "codex-cli") throw new Error("gone");
+      return transport === "claude-code-cli" ? [{ id: "claude-opus-5-6", name: "Opus 5.6", description: "For complex work", efforts: ["low", "high"] }] : null;
+    });
+    expect(asked.sort()).toEqual(["antigravity-cli /bin/cli /home/me", "claude-code-cli /bin/cli /home/me", "codex-cli /bin/cli /home/me"]);
+    expect(environment.clis.map(({ transport, state, models }) => [transport, state, models?.map(({ id }) => id) ?? null]).sort()).toEqual([["antigravity-cli", "ready", null], ["claude-code-cli", "ready", ["claude-opus-5-6"]], ["codex-cli", "ready", null]]);
+    // One that is not ready is not asked.
+    asked.splice(0);
+    await detectEnvironment(() => undefined, (async () => ({ ...await ready("", {} as never), auth: "not_logged_in" })) as unknown as CliProbe, async (transport) => { asked.push(transport); return null; });
+    expect(asked).toEqual([]);
+  });
+
   it("names the other copies of a CLI it found and does not use", async () => {
     // Observed live (October 26, 2026, macOS): the Codex CLI inside the ChatGPT app was older than the npm one, and
     // nothing showed that two were installed.

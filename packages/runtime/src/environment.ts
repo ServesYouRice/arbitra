@@ -1,6 +1,8 @@
 import { execFile, execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { CliExecutable } from "@arbitra/providers/transports/cli/discovery.js";
+import { listCliModels, type CliModel } from "@arbitra/providers/transports/cli/models.js";
 import { probeCliReadiness, type CliProbe } from "@arbitra/providers/transports/cli/probe.js";
 import { CLI_TRANSPORT_SUPPORT } from "@arbitra/providers/transports/cli/support.js";
 
@@ -14,8 +16,8 @@ export interface DetectedCli {
   readonly state: "ready" | "not_installed" | "unsupported_version" | "not_signed_in" | "api_key_login";
   readonly note: string;
   readonly fix: string | null;
-  /** The models the CLI says this account can use, where it can list them (Antigravity's `agy models`). */
-  readonly models?: readonly { readonly id: string; readonly name: string }[];
+  /** The models the CLI itself lists, when it could be asked. Claude Code's list is its menu, which leaves out earlier models it still serves. */
+  readonly models?: readonly CliModel[];
   /** What the vendor's own terms say about driving this CLI from another application, when they restrict it. */
   readonly caution?: string;
   /** The other installations found, which arbitra does not use: it takes the newest supported one. */
@@ -52,11 +54,11 @@ export function arbitraBuild(root: string): string | null {
   }
 }
 
-export type ModelLister = (transport: string, executable: string) => Promise<readonly { readonly id: string; readonly name: string }[] | null>;
+export type ModelLister = (transport: string, executable: CliExecutable, lookup: (name: string) => string | undefined) => Promise<readonly CliModel[] | null>;
 
-/** `agy models` prints one model a line, its ID and name split by a tab; it makes no model call. Other CLIs list none. */
-const cliModels: ModelLister = (transport, executable) => transport !== "antigravity-cli" ? Promise.resolve(null) : new Promise((resolve) => {
-  execFile(executable, ["models"], { encoding: "utf8", windowsHide: true, timeout: 20_000 }, (error, stdout) => {
+/** Asks each CLI for its own list, without a model call. `agy models` prints one model a line, its ID and name split by a tab. */
+const cliModels: ModelLister = (transport, executable, lookup) => transport !== "antigravity-cli" ? listCliModels(transport, executable, { lookup }) : new Promise((resolve) => {
+  execFile(executable.path, ["models"], { encoding: "utf8", windowsHide: true, timeout: 20_000 }, (error, stdout) => {
     if (error !== null) { resolve(null); return; }
     resolve(stdout.split(/\r?\n/u).map((line) => line.split("\t")).filter((parts): parts is [string, string] => parts.length >= 2 && /^[\w.-]+$/u.test(parts[0] ?? ""))
       .map(([id, name]) => ({ id, name: name.trim() })));
@@ -82,7 +84,7 @@ export async function detectEnvironment(lookup: (name: string) => string | undef
     if (readiness.auth === "not_logged_in") return { ...found, version: readiness.version, state: "not_signed_in", note: "not signed in", fix: support.loginInstruction };
     if (readiness.auth === "api_key_login") return { ...found, version: readiness.version, state: "api_key_login", note: "signed in with an API key, which would spend API credit", fix: support.loginInstruction };
     const limit = readiness.usageLimit === null ? "" : ` · usage limit reached recently`;
-    const models = await listModels(support.transport, path).catch(() => null);
+    const models = await listModels(support.transport, readiness.executable.executable, lookup).catch(() => null);
     return { ...found, version: readiness.version, state: "ready", note: `${readiness.auth === "logged_in" ? "signed in" : "sign-in confirmed by the first call"}${readiness.authDetail !== null && readiness.auth === "logged_in" ? ` (${readiness.authDetail})` : ""}${limit}`, fix: null, ...(models === null ? {} : { models }) };
   }));
   return Object.freeze({ checkedAt: new Date().toISOString(), platform: `${process.platform} ${process.arch}`, node: process.version, clis: Object.freeze(clis),

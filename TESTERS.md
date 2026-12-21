@@ -49,8 +49,8 @@ arbitra. Then go on at [Run an audit](#run-an-audit).
 
 ## Run an audit
 
-1. Click **New run**. Near the bottom, **This computer** shows each tool arbitra found and whether it is signed in;
-   for one that is missing, **how to fix** says what to do.
+1. Click **New run**. Near the bottom, **This computer** shows each tool arbitra found, whether it is signed in
+   and the newest models it offers; for one that is missing, **how to fix** says what to do.
 2. Under **Project**, click **Browse…** and choose the project folder you want audited (or paste its path). arbitra
    reads it at once and says how many files and lines it will read. Tests are left out unless you tick them in under
    **What to read**, since they were half of one large project for few of its issues.
