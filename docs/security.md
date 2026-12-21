@@ -272,20 +272,24 @@ Three independent barriers, none of which relies on the others:
 ## This computer's folder names
 
 New run's folder chooser asks the server for the folders inside one folder (`POST
-/repositories/folders`, `apps/server/src/folders.ts`). Any folder of this computer that the person
-can open can be listed, so the route is for the page alone:
+/repositories/folders`, `apps/server/src/folders.ts`), and for home and the drives (`POST
+/repositories/places`). Any folder of this computer that the person can open can be listed, so the
+routes are for the page alone:
 
 - A request whose `Host` or `Origin` is not a loopback address is refused before the disk is touched
-  (`buildServer` in `apps/server/src/main.ts`). The route is a POST that takes only JSON because a
+  (`buildServer` in `apps/server/src/main.ts`). Both routes are POSTs that take only JSON because a
   browser names the page behind every POST and asks the server before it sends JSON across sites; a
   link or an image on another website could send a GET with neither, and on Windows a path naming that
   site's own server would then make this computer sign in to it.
-- It answers with folder names, whether each holds a `.git`, and the drives: never a file's name or
-  anything a file holds. Folders whose names start with a dot, `node_modules` and Windows' own system
-  folders are left out.
-- It passes `assertNoSecretEgress` like the control plane. A folder whose name reads as a secret is
-  left out first, so it does not stop the others beside it from being listed.
-- It only reads: it stores nothing and sends nothing to a model.
+- They answer with folder names, whether each holds a `.git`, and the drives: never a file's name or
+  anything a file holds. Left out are folders whose names start with a dot, `node_modules`, links that
+  do not open and, on Windows, folders whose names start with `$` (such as `$RECYCLE.BIN`) and `System
+  Volume Information`. Windows' other folders, `C:\Windows` and `C:\Program Files` among them, are listed.
+- They pass `assertNoSecretEgress` like the control plane. A folder whose path reads as a secret is
+  left out first and only counted, so it does not stop the others beside it from being listed; asked
+  for itself, it is refused before it is read.
+- They only read: they store nothing and send nothing to a model. The drives' names come from
+  PowerShell, run with one fixed command that takes nothing from the request.
 
 ## Evidence bounds
 

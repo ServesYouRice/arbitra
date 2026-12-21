@@ -24,18 +24,20 @@ function listing(path: string): FolderListing | Response {
   return { path, parent: path.endsWith("\\") ? null : above(path), omitted: 0,
     folders: held.map((name) => ({ name: name.replace("*", ""), path: `${inside}${name.replace("*", "")}`, project: name.endsWith("*") })) };
 }
-function answer({ path, near }: FolderRequest): FolderListing | Response {
-  if (path !== undefined) return listing(path.replaceAll("\"", ""));
-  return { ...listing(near === undefined || near === "" ? HOME : above(near)) as FolderListing, places: PLACES };
+/** The server says which listed folder is the one typed, or the one just left, whatever its case. */
+function answer({ path, near = "" }: FolderRequest): FolderListing | Response {
+  const listed = listing(path?.replaceAll("\"", "") ?? (near === "" ? HOME : above(near)));
+  const on = listed instanceof Response ? undefined : listed.folders.find((folder) => folder.path.toLowerCase() === near.toLowerCase());
+  return on === undefined ? listed : { ...listed as FolderListing, near: on.path };
 }
 
 const field = () => screen.getByRole("combobox", { name: "project folder" }) as HTMLInputElement;
 const path = (dialog: HTMLElement) => within(dialog).getByRole("textbox", { name: "folder path" }) as HTMLInputElement;
 const folders = (dialog: HTMLElement) => [...dialog.querySelectorAll(".chooser__name")].map(({ textContent }) => textContent);
-async function browse(typed = "", reply: (request: FolderRequest) => unknown = answer): Promise<{ readonly dialog: HTMLElement; readonly asked: FolderRequest[] }> {
+async function browse(typed = "", reply: (request: FolderRequest) => unknown = answer, places: unknown = { places: PLACES }): Promise<{ readonly dialog: HTMLElement; readonly asked: FolderRequest[] }> {
   const asked: FolderRequest[] = [];
   stubBrowser();
-  stubControlPlane({ "GET /configurations": [], "GET /workflows": { graphs: [], templates: [] }, "POST /repositories/folders": ({ body }: { body: FolderRequest }) => { asked.push(body); return reply(body); } });
+  stubControlPlane({ "GET /configurations": [], "GET /workflows": { graphs: [], templates: [] }, "POST /repositories/folders": ({ body }: { body: FolderRequest }) => { asked.push(body); return reply(body); }, "POST /repositories/places": () => places });
   visit("?page=new-run");
   render(<App />);
   fireEvent.change(await screen.findByRole("combobox", { name: "project folder" }), { target: { value: typed } });
@@ -60,7 +62,7 @@ describe("the folder chooser", () => {
   });
 
   it("opens beside the folder already in the field, standing on it, and goes up and to another drive", async () => {
-    const { dialog } = await browse(`${HOME}\\Projects\\web app`);
+    const { dialog, asked } = await browse(`${HOME}\\Projects\\WEB app`);
     const own = await within(dialog).findByRole("button", { name: "web app Git project" });
     await waitFor(() => expect(document.activeElement).toBe(own));
     const up = within(dialog).getByRole("button", { name: "Up one folder" });
@@ -79,6 +81,66 @@ describe("the folder chooser", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "D:" }));
     await waitFor(() => expect(folders(dialog)).toEqual(["Backups"]));
     expect(path(dialog).value).toBe("D:\\");
+    expect(asked.slice(0, 2)).toEqual([{ near: `${HOME}\\Projects\\WEB app` }, { path: HOME, near: `${HOME}\\Projects` }]);
+  });
+
+  it("acts once on a double click and on a held Enter, wherever the second click or the repeat lands", async () => {
+    const { dialog, asked } = await browse();
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Projects" }), { detail: 1 });
+    const project = await within(dialog).findByRole("button", { name: "web app Git project" });
+    fireEvent.click(project, { detail: 2 });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Choose “Projects”" }), { detail: 2 });
+    // A key's repeat is stopped before the browser makes a click of it; the first press is not.
+    for (const button of [project, within(dialog).getByRole("button", { name: "Choose “Projects”" }), screen.getByText("Browse…")]) {
+      expect(fireEvent.keyDown(button, { key: "Enter", repeat: true }), button.textContent ?? "").toBe(false);
+      expect(fireEvent.keyDown(button, { key: "Enter" }), button.textContent ?? "").toBe(true);
+    }
+    expect(asked).toEqual([{ near: "" }, { path: `${HOME}\\Projects` }]);
+    expect(path(dialog).value).toBe(`${HOME}\\Projects`);
+    fireEvent.click(project, { detail: 1 });
+    await within(dialog).findByRole("button", { name: "Choose “web app”" });
+  });
+
+  it("says why the first folder did not open, and goes on from Home or a drive", async () => {
+    const { dialog } = await browse("H:\\me\\app", (request) => request.path === undefined ? json({ statusCode: 504, error: "REQUEST_FAILED", message: "FOLDER_NO_ANSWER: The drive did not answer." }, 504) : answer(request));
+    expect((await within(dialog).findByRole("alert")).textContent).toBe("The drive did not answer.");
+    fireEvent.click(await within(dialog).findByRole("button", { name: "D:" }));
+    await waitFor(() => expect(folders(dialog)).toEqual(["Backups"]));
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(path(dialog).value).toBe("D:\\");
+  });
+
+  it("shows the folders while the drives are still being named", async () => {
+    let name: (value: unknown) => void = () => undefined;
+    const { dialog } = await browse("", answer, new Promise((resolve) => { name = resolve; }));
+    await within(dialog).findByRole("button", { name: "Projects" });
+    expect(within(dialog).queryByRole("button", { name: "D:" })).toBeNull();
+    name({ places: PLACES });
+    await within(dialog).findByRole("button", { name: "D:" });
+  });
+
+  it("does not pass off a folder it had no time to check as no Git project", async () => {
+    const { dialog } = await browse("", () => ({ path: "N:\\repos", parent: "N:\\", omitted: 0, folders: ([["a", true], ["b", false], ["c", null], ["d", null]] as const).map(([name, project]) => ({ name, path: `N:\\repos\\${name}`, project })) }));
+    await within(dialog).findByRole("button", { name: "a Git project" });
+    expect(within(dialog).getByRole("button", { name: "b" })).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "c Git not checked" })).toBeTruthy();
+    expect(within(dialog).getByRole("status").textContent).toBe("In “repos”: 4 folders · 1 Git project · 2 not checked for Git");
+  });
+
+  it("keeps the space a listed folder's name ends in, and trims only what is typed", async () => {
+    const own = "/home/me/plain ";
+    const { dialog, asked } = await browse("", (request) => request.path === undefined || request.path === "/home/me" ? { path: "/home/me", parent: "/home", omitted: 0, folders: [{ name: "plain ", path: own, project: true }] } : { path: own, parent: "/home/me", omitted: 0, folders: [] });
+    fireEvent.click(await within(dialog).findByRole("button", { name: /^plain/u }));
+    await waitFor(() => expect(within(dialog).getByRole("status").textContent).toContain("no folders"));
+    expect(asked.at(-1)).toEqual({ path: own });
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Choose “plain/u }));
+    // The separator keeps the space through the trims of the field it goes to.
+    expect(field().value).toBe(`${own}/`);
+    fireEvent.click(screen.getByRole("button", { name: "Browse…" }));
+    const again = await screen.findByRole("dialog", { name: "Choose the project folder" });
+    fireEvent.change(path(again), { target: { value: "  /home/me  " } });
+    fireEvent.submit(path(again));
+    await waitFor(() => expect(asked.at(-1)).toEqual({ path: "/home/me" }));
   });
 
   it("takes a pasted path: Enter opens it, and Choose takes it once it is known to be there", async () => {

@@ -1,7 +1,7 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ShortSummaries } from "@arbitra/runtime/short-summaries.js";
@@ -62,6 +62,11 @@ describe("serve at an address another arbitra holds", () => {
       const windows = await (await fetch(`${started.url}/diagnostics/usage-windows`, { signal: AbortSignal.timeout(5_000) })).json() as { readonly codex: unknown; readonly claude: unknown };
       expect(windows.codex).toEqual({ state: "not_read", reason: "Codex is not installed" });
       expect(windows.claude).toMatchObject({ state: "not_read" });
+      // New run's folder chooser asks this server for the computer's own folders.
+      await mkdir(join(root, "web app", ".git"), { recursive: true });
+      const ask = async (path: string, body: unknown): Promise<unknown> => await (await fetch(`${started.url}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(5_000) })).json();
+      expect(await ask("/repositories/folders", { path: root })).toMatchObject({ path: root, folders: [{ name: "web app", path: join(root, "web app"), project: true }] });
+      expect(await ask("/repositories/places", {})).toMatchObject({ places: [{ name: "Home", path: homedir() }, {}] });
     } finally {
       await started.close();
       expect(summariesClosed).toHaveBeenCalledTimes(1);

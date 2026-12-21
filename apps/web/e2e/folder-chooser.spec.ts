@@ -44,6 +44,44 @@ test.describe("Browse", () => {
     await expect(page.getByRole("region", { name: "Project" }).getByRole("status")).toContainText("1 source file · ");
   });
 
+  test("acts once on a double click and on a held Enter: the folder it was on, nothing deeper", async ({ page, request }) => {
+    const { repository } = await (await request.post("/__fixture/repositories/audit")).json() as { repository: string };
+    // Every folder holds three more, so there is one under the pointer whatever has opened, and one for the focus.
+    const inside = async (folder: string, depth: number): Promise<void> => { for (const name of ["alpha", "beta", "gamma"]) { await mkdir(join(folder, name), { recursive: true }); if (depth > 1) await inside(join(folder, name), depth - 1); } };
+    await inside(join(repository, "work"), 4);
+    await guard(page);
+    await page.goto("/?page=new-run");
+    await page.getByRole("combobox", { name: "project folder" }).fill(join(repository, "work", "alpha"));
+    const path = chooser(page).getByLabel("folder path");
+    const row = (name: string) => chooser(page).getByRole("button", { name, exact: true });
+    for (const gap of [0, 60, 150, 300]) {
+      await browseButton(page).click();
+      await expect(row("alpha")).toBeFocused();
+      const box = await row("beta").boundingBox();
+      if (box === null) throw new Error("beta is not on the page");
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      for (const clickCount of [1, 2]) { await page.mouse.down({ clickCount }); await page.mouse.up({ clickCount }); if (clickCount === 1) await page.waitForTimeout(gap); }
+      // Long enough for a folder that should not have opened to show.
+      await page.waitForTimeout(300);
+      await expect(path, `${gap} ms between the clicks`).toHaveValue(join(repository, "work", "beta"));
+      await expect(chooser(page).getByRole("button", { name: "Choose “beta”" })).toBeVisible();
+      await page.keyboard.press("Escape");
+    }
+    // Held from Browse on: it opens the chooser, and goes no further.
+    await browseButton(page).focus();
+    const hold = async (): Promise<void> => { for (let repeat = 0; repeat < 12; repeat += 1) { await page.keyboard.down("Enter"); await page.waitForTimeout(40); } await page.keyboard.up("Enter"); await page.waitForTimeout(200); };
+    await hold();
+    await expect(path).toHaveValue(join(repository, "work"));
+    await expect(row("alpha")).toBeFocused();
+    await hold();
+    await expect(path).toHaveValue(join(repository, "work", "alpha"));
+    // And from Choose: it closes the chooser, and does not open it again.
+    await chooser(page).getByRole("button", { name: "Choose “alpha”" }).focus();
+    await hold();
+    await expect(chooser(page)).toHaveCount(0);
+    await expect(page.getByRole("combobox", { name: "project folder" })).toHaveValue(join(repository, "work", "alpha"));
+  });
+
   test("takes a pasted path, says when there is no such folder, and closes with Escape and nothing changed", async ({ page, request }) => {
     const { repository } = await (await request.post("/__fixture/repositories/audit")).json() as { repository: string };
     await mkdir(join(repository, "src"), { recursive: true });

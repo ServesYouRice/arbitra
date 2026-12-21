@@ -5,6 +5,7 @@ import type { PreflightResult, ReadFile } from "../../api/runs.js";
 import { useLoaded } from "../../api/runs.js";
 import type { GraphListing } from "../../api/workflows.js";
 import { useApis } from "../../app/apis.js";
+import { ignoreHeldEnter } from "../../controls/modal.js";
 import { recommendedTokenLimit } from "../../app/token-limit.js";
 import { useNavigation } from "../../app/router.js";
 import { counted } from "../../app/words.js";
@@ -331,7 +332,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
     <Section {...justGo ? { id: "project", title: "Project" } : part("project")}>
       <div className="repository-row">
         <input aria-label="project folder" className="project-input" list="recent-projects" placeholder="the project's folder" spellCheck={false} value={repository} onChange={(event) => setRepository(event.target.value)} />
-        <button aria-haspopup="dialog" className="button" ref={browseButton} type="button" onClick={() => setChoosing(true)}>Browse…</button>
+        <button aria-haspopup="dialog" className="button" ref={browseButton} type="button" onClick={() => setChoosing(true)} onKeyDown={ignoreHeldEnter}>Browse…</button>
       </div>
       <datalist id="recent-projects">{recentRepositories().map((path) => <option key={path} value={path} />)}</datalist>
       {recentRepositories().length === 0 ? null : <div className="recent"><span className="note">Recent</span>{recentRepositories().map((path) => <button className="button" key={path} title={path} type="button" onClick={() => setRepository(path)}>{projectName(path)}</button>)}</div>}

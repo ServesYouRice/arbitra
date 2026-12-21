@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
 
 /**
  * Keeps Tab and Shift+Tab inside a modal panel, going round its own controls in order, as in the unsaved-changes
@@ -42,4 +42,9 @@ function focusable(root: HTMLElement): readonly HTMLElement[] {
     }
     return element.closest("[hidden]") === null;
   });
+}
+
+/** A held Enter acts once: what it opens takes the focus, and the key's repeats would go on to act there. */
+export function ignoreHeldEnter(event: ReactKeyboardEvent): void {
+  if (event.key === "Enter" && event.repeat) event.preventDefault();
 }
