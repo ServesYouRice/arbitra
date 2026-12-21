@@ -1,7 +1,7 @@
 import { linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { homedir, hostname, uptime } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 
 /**
@@ -119,11 +119,16 @@ function removeFile(path: string): void {
 export interface LeaseSystem {
   readonly platform: NodeJS.Platform;
   readonly hostname: () => string;
+  /** The home folder, where arbitra keeps an ID of its own for a computer that has none. */
+  readonly home: () => string;
   /** Seconds since the computer started, whatever its clock says. */
   readonly uptime: () => number;
   /** A file's text; null when it cannot be read or holds nothing. */
   readonly read: (path: string) => string | null;
-  /** What a system command prints, with `env` set for it; null when it cannot be run or prints nothing. */
+  /**
+   * What a system command prints, with `env` set for it; null when it cannot be run or prints nothing. The command is
+   * named by its whole path: arbitra can be started without the system's folders on PATH.
+   */
   readonly run: (command: string, args: readonly string[], env?: Readonly<Record<string, string>>) => string | null;
   /** Whether a process has this pid; one another user runs counts. */
   readonly lives: (pid: number) => boolean;
@@ -132,6 +137,7 @@ export interface LeaseSystem {
 const SYSTEM: LeaseSystem = {
   platform: process.platform,
   hostname,
+  home: homedir,
   uptime,
   read: (path) => { try { return readFileSync(path, "utf8").trim() || null; } catch { return null; } },
   run: (command, args, env) => {
@@ -168,7 +174,12 @@ export class LeaseComputer {
 
   /** Whether a lease was written on this computer: by its machine ID, or, from the build before, by its name. */
   wrote(owner: LeaseOwner): boolean {
-    return owner.machine === undefined ? owner.host === this.#system.hostname() : owner.machine === this.identity().machine;
+    if (owner.machine === undefined) return owner.host === this.#system.hostname();
+    if (owner.machine === this.identity().machine) return true;
+    // The build before took arbitra's own ID where it did not find the system's on PATH. A home folder can be shared by
+    // two computers, so the name must be this one's too.
+    const kept = this.#system.read(this.#keptPath());
+    return kept !== null && owner.machine === `arbitra:${kept}` && owner.host === this.#system.hostname();
   }
 
   /**
@@ -194,23 +205,25 @@ export class LeaseComputer {
       const stat = read(`/proc/${pid}/stat`);
       return stat === null ? null : `ticks:${stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? ""}`;
     }
-    if (platform === "darwin") { const started = run("ps", ["-o", "lstart=", "-p", String(pid)], { TZ: "UTC", LC_ALL: "C" }); if (started !== null) return `utc:${started}`; }
+    if (platform === "darwin") { const started = run("/bin/ps", ["-o", "lstart=", "-p", String(pid)], { TZ: "UTC", LC_ALL: "C" }); if (started !== null) return `utc:${started}`; }
     return null;
   }
+
+  #keptPath(): string { return join(this.#system.home(), ".arbitra", "machine-id"); }
 
   #machine(): string {
     const { platform, read, run } = this.#system;
     let id: string | null = null;
     if (platform === "linux") id = read("/etc/machine-id") ?? read("/var/lib/dbus/machine-id");
-    else if (platform === "darwin") id = /"IOPlatformUUID" = "([^"]+)"/u.exec(run("ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"]) ?? "")?.[1] ?? null;
-    else if (platform === "win32") id = /MachineGuid\s+REG_SZ\s+(\S+)/u.exec(run("reg", ["query", "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid"]) ?? "")?.[1] ?? null;
+    else if (platform === "darwin") id = /"IOPlatformUUID" = "([^"]+)"/u.exec(run("/usr/sbin/ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"]) ?? "")?.[1] ?? null;
+    else if (platform === "win32") id = /MachineGuid\s+REG_SZ\s+(\S+)/u.exec(run(`${process.env["SystemRoot"] ?? "C:\\Windows"}\\System32\\reg.exe`, ["query", "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid"]) ?? "")?.[1] ?? null;
     if (id !== null) return `${platform}:${id}`;
     // No ID the system keeps: one of arbitra's own, kept in the home folder.
-    const path = join(homedir(), ".arbitra", "machine-id");
+    const path = this.#keptPath();
     const kept = read(path);
     if (kept !== null) return `arbitra:${kept}`;
     const made = randomUUID();
-    try { mkdirSync(join(homedir(), ".arbitra"), { recursive: true }); writeFileSync(path, made, { encoding: "utf8", flag: "wx" }); }
+    try { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, made, { encoding: "utf8", flag: "wx" }); }
     catch { return `arbitra:${read(path) ?? made}`; }
     return `arbitra:${made}`;
   }
@@ -218,7 +231,7 @@ export class LeaseComputer {
   /** An ID the system draws at each start. The start's time is no such ID: it moves when the clock is corrected. */
   #boot(): string | null {
     const { platform, read, run } = this.#system;
-    const id = platform === "linux" ? read("/proc/sys/kernel/random/boot_id") : platform === "darwin" ? run("sysctl", ["-n", "kern.bootsessionuuid"]) : null;
+    const id = platform === "linux" ? read("/proc/sys/kernel/random/boot_id") : platform === "darwin" ? run("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"]) : null;
     return id === null ? null : platform === "linux" ? `linux:${id}` : `session:${id}`;
   }
 }

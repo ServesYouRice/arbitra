@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -110,13 +110,16 @@ function standIn(platform: "darwin" | "win32"): StandIn {
         return started === undefined ? null : new Intl.DateTimeFormat("en-US", { timeZone: zone, dateStyle: "full", timeStyle: "medium" }).format(started);
       },
     };
+  const home = mkdtempSync(join(tmpdir(), "arbitra-lease-home-"));
+  directories.push(home);
   const computer: StandIn = {
     platform, zone: "Europe/Berlin", clock: 0, session: "11111111-1111-4111-8111-111111111111", up: 40_000,
     processes: new Map([[process.pid, MORNING + 60_000]]),
     path: platform === "win32" ? ["C:\\Windows\\System32\\"] : ["/usr/bin/", "/bin/", "/usr/sbin/", "/sbin/"],
     hostname: () => "studio",
+    home: () => home,
     uptime: () => computer.up,
-    read: () => null,
+    read: (path) => path.startsWith(home) && existsSync(path) ? readFileSync(path, "utf8") : null,
     run: (command, args, env) => {
       const found = /[\\/]/u.test(command) ? command : computer.path.map((folder) => `${folder}${command}${platform === "win32" ? ".exe" : ""}`).find((path) => path in programs);
       return programs[found?.replace(/^C:\\[^\\]+/iu, "C:\\Windows") ?? ""]?.(args, env?.["TZ"] ?? computer.zone) ?? null;
@@ -190,6 +193,34 @@ describe("a live run when the clock or the time zone changes", () => {
       end(windows);
       freed(second());
     }
+  });
+
+  // Second check, December 21, 2026: the programs that give a computer's ID were looked for on PATH. A run started without
+  // their folder on it was written down under another ID, and once it was killed no arbitra could take it over.
+  it("is freed once its process ended, though it was started without the system's folders on PATH", () => {
+    for (const platform of ["darwin", "win32"] as const) {
+      const computer = standIn(platform);
+      const whole = computer.path;
+      computer.path = ["/usr/bin/", "/bin/"];
+      const { second } = ownedOn(computer);
+      computer.path = whole;
+      refused(second());
+      computer.processes.delete(process.pid);
+      freed(second());
+    }
+  });
+
+  it("frees such a run of the build before by arbitra's own ID and the computer's name, since a home folder can be shared", () => {
+    const mac = standIn("darwin");
+    const { state, second } = ownedOn(mac);
+    mkdirSync(join(mac.home(), ".arbitra"));
+    writeFileSync(join(mac.home(), ".arbitra", "machine-id"), "kept-id");
+    mac.processes.delete(process.pid);
+    const write = (host: string): void => writeFileSync(join(state, "run-owners", "run.json"), JSON.stringify({ pid: process.pid, host, since: "2026-12-20T09:00:00.000Z", token: "before", machine: "arbitra:kept-id", boot: `darwin:${MORNING / 1000}`, started: null }));
+    write("laptop");
+    expect(second().holder("run")).toMatchObject({ host: "laptop", computer: "another" });
+    write("studio");
+    freed(second());
   });
 
   it("reads a lease of the build before: a process that ended frees it, a live one keeps it whatever the clock says", () => {
