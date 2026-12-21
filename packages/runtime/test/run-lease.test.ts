@@ -142,7 +142,7 @@ describe("a live run when the clock or the time zone changes", () => {
     expect(second.holder("run")).toMatchObject({ pid: process.pid, computer: "this" });
     expect(() => second.claim("run")).toThrow("RUN_OWNED_ELSEWHERE:run");
   };
-  const freed = (second: RunLeases): void => { expect(second.holder("run")).toBeNull(); second.claim("run"); expect(second.holds("run")).toBe(true); };
+  const freed = (second: RunLeases): void => { expect(second.holder("run")).toBeNull(); expect(() => second.claim("run")).not.toThrow(); };
 
   it("stays owned on a Mac taken to another time zone", () => {
     const mac = standIn("darwin");

@@ -1,9 +1,11 @@
 import { execFile } from "node:child_process";
-import { mkdir, readdir, writeFile } from "node:fs/promises";
-import { hostname } from "node:os";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
+import { Orchestrator } from "../src/orchestrator.js";
+import { featureFixture } from "./feature-fixture.js";
 import { incrementalFixture, moduleSource } from "./incremental-fixture.js";
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -66,5 +68,53 @@ describe("one owner per run across orchestrators", () => {
     await mkdir(join(f.root, ".runs", "run-owners"), { recursive: true });
     await writeFile(join(f.root, ".runs", "run-owners", `${failed.runId}.json`), JSON.stringify({ pid: 1, host: `${hostname()}-elsewhere`, since: new Date().toISOString(), token: "elsewhere" }));
     await expect(f.orchestrator().resume(failed.runId)).rejects.toThrow(`RUN_OWNED_ELSEWHERE:${failed.runId}: the run is open in arbitra on ${hostname()}-elsewhere (1)`);
+  });
+});
+
+// Second check, December 21, 2026: a new run was claimed only after it had begun. Where the claim failed (a full disk, no
+// write access) Start gave an error and Cancel was refused, yet the run went on to its end and its calls were paid for.
+describe("a new run that cannot be claimed", () => {
+  const NEW_RUN = "run-new";
+  /** A lease already at the new run's place, so its claim is refused whatever this test's user may write. */
+  const taken = async (root: string): Promise<void> => {
+    await mkdir(join(root, ".runs", "run-owners"), { recursive: true });
+    await writeFile(join(root, ".runs", "run-owners", `${NEW_RUN}.json`), JSON.stringify({ pid: 1, host: `${hostname()}-elsewhere`, since: new Date().toISOString(), token: "elsewhere" }));
+  };
+  /** What a run that began anyway would have done by now: its calls, and its folder. */
+  const begun = async (root: string, calls: readonly unknown[], before: number): Promise<{ readonly calls: number; readonly folder: boolean }> => {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return { calls: calls.length - before, folder: (await readdir(join(root, ".runs", "runs")).catch((): string[] => [])).includes(NEW_RUN) };
+  };
+
+  it("does not begin where its lease cannot be written", async () => {
+    const f = await incrementalFixture(tree); cleanups.push(f.cleanup);
+    await mkdir(join(f.root, ".runs"));
+    await writeFile(join(f.root, ".runs", "run-owners"), "a file where the folder should be");
+    await expect(f.orchestrator({ newRunId: () => NEW_RUN }).start(f.config)).rejects.toThrow("EEXIST");
+    expect(await begun(f.root, f.calls, 0)).toEqual({ calls: 0, folder: false });
+  });
+
+  it("does not begin as a replay of an audit", async () => {
+    const f = await incrementalFixture(tree); cleanups.push(f.cleanup);
+    const source = await f.orchestrator().run(f.config);
+    expect(source.state).toBe("COMPLETED");
+    const before = f.calls.length;
+    await taken(f.root);
+    await expect(f.orchestrator({ newRunId: () => NEW_RUN }).startReplay(source.runId, { mode: "audit", consensusPolicy: "risk_weighted", maximumRounds: 1 })).rejects.toThrow(`RUN_OWNED_ELSEWHERE:${NEW_RUN}`);
+    expect(await begun(f.root, f.calls, before)).toEqual({ calls: 0, folder: false });
+  });
+
+  it("does not begin as a replay of a feature run", async () => {
+    const root = await mkdtemp(join(tmpdir(), "arbitra-unclaimed-replay-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    const f = await featureFixture(root);
+    const source = await f.orchestrator().run(f.config);
+    expect(source.state).toBe("COMPLETED");
+    const before = f.calls.length;
+    await taken(root);
+    // Another way to plan, so the replay has a call to make.
+    const configuration = { ...f.config, promptOverrides: { planner: { before: "Prefer the smallest coherent change." } } };
+    await expect(new Orchestrator({ repository: root, providerOptions: f.providerOptions, newRunId: () => NEW_RUN }).startReplay(source.runId, { mode: "feature", configuration })).rejects.toThrow(`RUN_OWNED_ELSEWHERE:${NEW_RUN}`);
+    expect(await begun(root, f.calls, before)).toEqual({ calls: 0, folder: false });
   });
 });

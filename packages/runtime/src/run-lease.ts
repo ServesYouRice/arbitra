@@ -44,8 +44,8 @@ export class RunLeases {
     const owner: LeaseOwner = { ...this.#computer.owner(process.pid), since: new Date().toISOString(), token: randomUUID() };
     // Written whole beside it, then linked into place: the link fails if a lease exists, so no reader sees half of one.
     const temporary = `${this.#path(runId)}.${owner.token}.tmp`;
-    writeFileSync(temporary, JSON.stringify(owner), { encoding: "utf8", flag: "wx" });
     try {
+      writeFileSync(temporary, JSON.stringify(owner), { encoding: "utf8", flag: "wx" });
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
           linkSync(temporary, this.#path(runId));
@@ -81,9 +81,6 @@ export class RunLeases {
     this.#held.delete(runId);
     if (readOwner(this.#path(runId))?.token === token) removeFile(this.#path(runId));
   }
-
-  /** Whether this process holds the run. */
-  holds(runId: string): boolean { return this.#held.has(runId); }
 
   /** The live process that holds the run, other than this lease set; null when none does. */
   holder(runId: string): RunOwner | null {

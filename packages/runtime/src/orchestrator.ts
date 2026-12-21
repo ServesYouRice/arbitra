@@ -388,27 +388,30 @@ export class Orchestrator {
       basePin: async (id) => await storedProtocolPin(base.store, id) ?? registryProtocolPin(modelConfiguration.protocols, id, AUDIT_PROTOCOL_DEFAULTS),
     });
     if (runId === contract?.baseRunId) throw new Error("INCREMENTAL_MUST_CREATE_NEW_RUN");
-    await store.saveContext(storedContext);
-    await store.publish(SNAPSHOT_IDENTITY_KIND, identity);
-    if (contract !== undefined) await store.publish(INCREMENTAL_CONTRACT_KIND, contract);
-    await this.#recordVersions(store, cliVersions);
-    // Plans name the project's own test and check commands; they are read once, with the snapshot.
-    if (modelConfiguration !== undefined && (validated.mode === "audit" || validated.mode === "feature")) await store.publish(PROJECT_COMMANDS_KIND, { commands: await projectCommands(snapshot) });
-    const units: AuditUnitOptions | undefined = modelConfiguration?.mode !== "audit" ? undefined : { identity, ...(contract === undefined || base === undefined ? {} : { seed: new IncrementalSeed(base.store, store, contract) }) };
-    const context: AuditContext = Object.freeze({
-      snapshot,
-      store,
-      auditors: auditorsFor(graph, modelConfiguration),
-      auditorKind: modelConfiguration === undefined ? "scripted_auditors" : "model_auditors",
-      policy: Object.freeze({ name: storedContext.consensusPolicy, quorum: 2, minimumIndependentGroupsForHighRisk: 2 }),
-      maximumRounds: storedContext.maximumRounds,
-      criticEnabled: storedContext.criticEnabled,
-      variantSearchEnabled: graph.nodes.some(({ id }) => id === VARIANT_SEARCH_NODE_ID),
-    });
-    const { runner, close } = this.#runner(store, context, undefined, modelConfiguration, checkpointPolicy, undefined, units);
-    const handle = runner.start(graph, { runId });
-    this.#track(store, handle, close);
-    return Object.freeze({ runId, state: handle.state, resumable: true, checkpoints: Object.freeze([]), preservedArtifacts: 0 });
+    this.#claimNew(runId);
+    try {
+      await store.saveContext(storedContext);
+      await store.publish(SNAPSHOT_IDENTITY_KIND, identity);
+      if (contract !== undefined) await store.publish(INCREMENTAL_CONTRACT_KIND, contract);
+      await this.#recordVersions(store, cliVersions);
+      // Plans name the project's own test and check commands; they are read once, with the snapshot.
+      if (modelConfiguration !== undefined && (validated.mode === "audit" || validated.mode === "feature")) await store.publish(PROJECT_COMMANDS_KIND, { commands: await projectCommands(snapshot) });
+      const units: AuditUnitOptions | undefined = modelConfiguration?.mode !== "audit" ? undefined : { identity, ...(contract === undefined || base === undefined ? {} : { seed: new IncrementalSeed(base.store, store, contract) }) };
+      const context: AuditContext = Object.freeze({
+        snapshot,
+        store,
+        auditors: auditorsFor(graph, modelConfiguration),
+        auditorKind: modelConfiguration === undefined ? "scripted_auditors" : "model_auditors",
+        policy: Object.freeze({ name: storedContext.consensusPolicy, quorum: 2, minimumIndependentGroupsForHighRisk: 2 }),
+        maximumRounds: storedContext.maximumRounds,
+        criticEnabled: storedContext.criticEnabled,
+        variantSearchEnabled: graph.nodes.some(({ id }) => id === VARIANT_SEARCH_NODE_ID),
+      });
+      const { runner, close } = this.#runner(store, context, undefined, modelConfiguration, checkpointPolicy, undefined, units);
+      const handle = runner.start(graph, { runId });
+      this.#track(store, handle, close);
+      return Object.freeze({ runId, state: handle.state, resumable: true, checkpoints: Object.freeze([]), preservedArtifacts: 0 });
+    } finally { this.#unclaim(runId); }
   }
 
   /** The graph a base run executed, or null when its stored definition is unavailable. */
@@ -532,25 +535,28 @@ export class Orchestrator {
     const runId = this.#newRunId();
     if (runId === sourceRunId) throw new Error("REPLAY_MUST_CREATE_NEW_RUN");
     const store = new RunStore(this.#runsDirectory, runId);
-    await store.saveContext({ repository: original.repository, repositoryDigest, snapshotRules: SNAPSHOT_RULES, scope: config.scope, replaySourceRunId: sourceRunId, consensusPolicy: config.consensusPolicy,
-      maximumRounds: config.maxConsensusRounds, criticEnabled: graph.nodes.some(({ id }) => id === "critic"), modelConfiguration: config, ...(checkpointPolicy === undefined ? {} : { checkpointPolicy }) });
-    await store.publish(SNAPSHOT_IDENTITY_KIND, await captureSnapshotIdentity(snapshot, repositoryDigest, defaultGit));
-    await this.#recordVersions(store, cliVersions);
-    // Pin the exact protocol bytes the decisions were made against into the new run.
-    const protocols = new ModelProtocols(store, config.protocols, undefined, protocolDefaults);
-    for (const [id, pin] of targetPins) {
-      const pinned = await protocols.resolve(id);
-      if (pinned.protocolVersion !== pin.protocolVersion || pinned.protocolHash !== pin.protocolHash) throw new Error(`REPLAY_PROTOCOL_PIN_CHANGED:${id}`);
-    }
-    const contract: ReplayContract = Object.freeze({ schemaVersion: 1, sourceRunId, mode, sourceRepositoryDigest: original.repositoryDigest, repositoryDigest, stages, execution, requirements });
-    await store.publish(REPLAY_CONTRACT_KIND, contract);
-    if (approved !== undefined) await approved.copyTo(store);
-    const seed = new ReplaySeed(source, store, contract);
-    const context: AuditContext = Object.freeze({ snapshot, store, auditors: [], auditorKind: "model_auditors", policy: Object.freeze({ name: config.consensusPolicy, quorum: 2, minimumIndependentGroupsForHighRisk: 2 }), maximumRounds: config.maxConsensusRounds, criticEnabled: false });
-    const { runner, close } = this.#runner(store, context, undefined, config, checkpointPolicy, seed);
-    const handle = runner.start(graph, { runId });
-    this.#track(store, handle, close);
-    return Object.freeze({ runId, sourceRunId, mode, state: handle.state, stages, execution });
+    this.#claimNew(runId);
+    try {
+      await store.saveContext({ repository: original.repository, repositoryDigest, snapshotRules: SNAPSHOT_RULES, scope: config.scope, replaySourceRunId: sourceRunId, consensusPolicy: config.consensusPolicy,
+        maximumRounds: config.maxConsensusRounds, criticEnabled: graph.nodes.some(({ id }) => id === "critic"), modelConfiguration: config, ...(checkpointPolicy === undefined ? {} : { checkpointPolicy }) });
+      await store.publish(SNAPSHOT_IDENTITY_KIND, await captureSnapshotIdentity(snapshot, repositoryDigest, defaultGit));
+      await this.#recordVersions(store, cliVersions);
+      // Pin the exact protocol bytes the decisions were made against into the new run.
+      const protocols = new ModelProtocols(store, config.protocols, undefined, protocolDefaults);
+      for (const [id, pin] of targetPins) {
+        const pinned = await protocols.resolve(id);
+        if (pinned.protocolVersion !== pin.protocolVersion || pinned.protocolHash !== pin.protocolHash) throw new Error(`REPLAY_PROTOCOL_PIN_CHANGED:${id}`);
+      }
+      const contract: ReplayContract = Object.freeze({ schemaVersion: 1, sourceRunId, mode, sourceRepositoryDigest: original.repositoryDigest, repositoryDigest, stages, execution, requirements });
+      await store.publish(REPLAY_CONTRACT_KIND, contract);
+      if (approved !== undefined) await approved.copyTo(store);
+      const seed = new ReplaySeed(source, store, contract);
+      const context: AuditContext = Object.freeze({ snapshot, store, auditors: [], auditorKind: "model_auditors", policy: Object.freeze({ name: config.consensusPolicy, quorum: 2, minimumIndependentGroupsForHighRisk: 2 }), maximumRounds: config.maxConsensusRounds, criticEnabled: false });
+      const { runner, close } = this.#runner(store, context, undefined, config, checkpointPolicy, seed);
+      const handle = runner.start(graph, { runId });
+      this.#track(store, handle, close);
+      return Object.freeze({ runId, sourceRunId, mode, state: handle.state, stages, execution });
+    } finally { this.#unclaim(runId); }
   }
 
   async #startAuditReplay(sourceRunId: string, source: RunStore, sourceContext: StoredRunContext, requested: AuditReplayOverrides, changes: { readonly configuration?: RunConfig; readonly repository?: string } = {}): Promise<ReplayResource> {
@@ -576,25 +582,28 @@ export class Orchestrator {
     const runId = this.#newRunId();
     if (runId === sourceRunId) throw new Error("REPLAY_MUST_CREATE_NEW_RUN");
     const store = new RunStore(this.#runsDirectory, runId);
-    await store.saveContext({ ...original, replaySourceRunId: sourceRunId, consensusPolicy: overrides.consensusPolicy, maximumRounds: overrides.maximumRounds, criticEnabled: overrides.criticEnabled });
-    await store.publish(SNAPSHOT_IDENTITY_KIND, await captureSnapshotIdentity(snapshot, sourceContext.repositoryDigest, defaultGit));
-    await this.#recordVersions(store, new Map());
-    await store.publish("replay-source", { sourceRunId, overrides, ...(changes.configuration === undefined ? {} : { configurationReplaced: true }), ...(changes.repository === undefined ? {} : { repository }), reusedArtifacts: (await source.listArtifacts()).filter(({ kind }) => auditors.some(({ auditorId }) => kind === `findings-${auditorId}`)).map(({ artifactId, ref }) => ({ artifactId, hash: ref.hash })) });
-    if (original.modelConfiguration !== undefined) {
-      for (const artifact of (await source.listArtifacts()).filter(({ kind }) => kind.startsWith("model-protocol-"))) {
-        await store.publish(artifact.kind, JSON.parse((await source.readArtifact(artifact.artifactId)).content));
+    this.#claimNew(runId);
+    try {
+      await store.saveContext({ ...original, replaySourceRunId: sourceRunId, consensusPolicy: overrides.consensusPolicy, maximumRounds: overrides.maximumRounds, criticEnabled: overrides.criticEnabled });
+      await store.publish(SNAPSHOT_IDENTITY_KIND, await captureSnapshotIdentity(snapshot, sourceContext.repositoryDigest, defaultGit));
+      await this.#recordVersions(store, new Map());
+      await store.publish("replay-source", { sourceRunId, overrides, ...(changes.configuration === undefined ? {} : { configurationReplaced: true }), ...(changes.repository === undefined ? {} : { repository }), reusedArtifacts: (await source.listArtifacts()).filter(({ kind }) => auditors.some(({ auditorId }) => kind === `findings-${auditorId}`)).map(({ artifactId, ref }) => ({ artifactId, hash: ref.hash })) });
+      if (original.modelConfiguration !== undefined) {
+        for (const artifact of (await source.listArtifacts()).filter(({ kind }) => kind.startsWith("model-protocol-"))) {
+          await store.publish(artifact.kind, JSON.parse((await source.readArtifact(artifact.artifactId)).content));
+        }
+        for (const { auditorId } of auditors) await store.publish(`discovery-validation-${auditorId}`, await readStage(source, `discovery-validation-${auditorId}`), auditorId);
+        // A replay plans with the commands its source read, so the two plans differ only by what the replay changed.
+        const commands = (await source.listArtifacts()).findLast(({ kind }) => kind === PROJECT_COMMANDS_KIND);
+        if (commands !== undefined) await store.publish(PROJECT_COMMANDS_KIND, JSON.parse((await source.readArtifact(commands.artifactId)).content));
       }
-      for (const { auditorId } of auditors) await store.publish(`discovery-validation-${auditorId}`, await readStage(source, `discovery-validation-${auditorId}`), auditorId);
-      // A replay plans with the commands its source read, so the two plans differ only by what the replay changed.
-      const commands = (await source.listArtifacts()).findLast(({ kind }) => kind === PROJECT_COMMANDS_KIND);
-      if (commands !== undefined) await store.publish(PROJECT_COMMANDS_KIND, JSON.parse((await source.readArtifact(commands.artifactId)).content));
-    }
-    const context: AuditContext = Object.freeze({ snapshot, store, auditors, auditorKind: original.modelConfiguration === undefined ? "scripted_auditors" : "model_auditors", policy: Object.freeze({ name: overrides.consensusPolicy, quorum: 2, minimumIndependentGroupsForHighRisk: 2 }), maximumRounds: overrides.maximumRounds, criticEnabled: overrides.criticEnabled,
-      variantSearchEnabled: replayGraph.nodes.some(({ id }) => id === VARIANT_SEARCH_NODE_ID) });
-    const { runner, close } = this.#runner(store, context, findings, original.modelConfiguration, original.checkpointPolicy);
-    const handle = runner.start(replayGraph, { ...definition.config, runId });
-    this.#track(store, handle, close);
-    return Object.freeze({ runId, sourceRunId, mode: "audit" as const, state: handle.state });
+      const context: AuditContext = Object.freeze({ snapshot, store, auditors, auditorKind: original.modelConfiguration === undefined ? "scripted_auditors" : "model_auditors", policy: Object.freeze({ name: overrides.consensusPolicy, quorum: 2, minimumIndependentGroupsForHighRisk: 2 }), maximumRounds: overrides.maximumRounds, criticEnabled: overrides.criticEnabled,
+        variantSearchEnabled: replayGraph.nodes.some(({ id }) => id === VARIANT_SEARCH_NODE_ID) });
+      const { runner, close } = this.#runner(store, context, findings, original.modelConfiguration, original.checkpointPolicy);
+      const handle = runner.start(replayGraph, { ...definition.config, runId });
+      this.#track(store, handle, close);
+      return Object.freeze({ runId, sourceRunId, mode: "audit" as const, state: handle.state });
+    } finally { this.#unclaim(runId); }
   }
 
   /**
@@ -1114,6 +1123,12 @@ export class Orchestrator {
     this.#resuming.add(runId);
   }
 
+  /**
+   * Takes a run about to be made, before anything of it is written: one that cannot be claimed (a full disk, no write
+   * access) never begins (second check, December 21, 2026: it went on, and was paid for, behind a Start that had failed).
+   */
+  #claimNew(runId: string): void { this.#claim(runId, () => new Error(`RUN_ALREADY_LIVE:${runId}`)); }
+
   /** Ends a change `#claim` began; the run stays owned while it is live here. */
   #unclaim(runId: string): void {
     this.#resuming.delete(runId);
@@ -1433,8 +1448,7 @@ export class Orchestrator {
 
   #track(store: RunStore, handle: RunHandle, close: () => Promise<void>): void {
     const runId = store.runId;
-    // A new run is owned from here; a resumed one was claimed before its resume began.
-    if (!this.#leases.holds(runId)) this.#leases.claim(runId);
+    // Its lease was taken before it began, by whoever started or resumed it, and is held until it settles.
     this.#live.set(runId, handle);
     // The computer stays awake until the run settles, and each sleep it lives through goes into its events (run-host.ts),
     // through the store its runner appends to.
