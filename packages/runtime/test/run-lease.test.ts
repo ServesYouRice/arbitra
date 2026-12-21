@@ -1,5 +1,6 @@
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -15,7 +16,7 @@ const endedPid = (): number => Number(execFileSync(process.execPath, ["-e", "pro
 
 /**
  * Claims each run in turn from a process of its own, and prints the runs it took. It stays alive until `release` exists:
- * a lease whose process ended may rightly be taken over, so neither ends before both have tried every run.
+ * a lease whose process ended may rightly be taken over, so none ends before all have tried every run.
  */
 const claimer = (state: string, runs: number, name: string): Promise<string> => promisify(execFile)(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", `
   const { existsSync, writeFileSync } = await import("node:fs");
@@ -30,7 +31,8 @@ const claimer = (state: string, runs: number, name: string): Promise<string> => 
 
 describe("run leases across processes", () => {
   // Second reading, December 20, 2026: two processes that found the same ended owner could both take the run over, the
-  // second deleting the lease the first had just written (2 double owners in 3,000 rounds).
+  // second deleting the lease the first had just written (2 double owners in 3,000 rounds). Second check, December 21,
+  // 2026: a third process at once could still take a lease while it was moved aside to be looked at (387 in 20,000).
   it("lets one process only take over a lease whose process has ended", async () => {
     const state = mkdtempSync(join(tmpdir(), "arbitra-lease-race-"));
     directories.push(state);
@@ -38,14 +40,47 @@ describe("run leases across processes", () => {
     mkdirSync(join(state, "run-owners"));
     const ended = endedPid();
     for (let index = 0; index < runs; index += 1) writeFileSync(join(state, "run-owners", `run-${index}.json`), JSON.stringify({ pid: ended, host: hostname(), since: "2026-12-20T00:00:00.000Z", token: `ended-${index}` }));
-    const claimed = Promise.all([claimer(state, runs, "first"), claimer(state, runs, "second")]);
-    while (!existsSync(join(state, "done-first")) || !existsSync(join(state, "done-second"))) await new Promise((resolve) => setTimeout(resolve, 20));
+    const names = ["first", "second", "third"];
+    const claimed = Promise.all(names.map((name) => claimer(state, runs, name)));
+    while (!names.every((name) => existsSync(join(state, `done-${name}`)))) await new Promise((resolve) => setTimeout(resolve, 20));
     writeFileSync(join(state, "release"), "");
-    const [first, second] = (await claimed).map((taken) => new Set(taken === "" ? [] : taken.split(",")));
-    const both = [...first ?? []].filter((run) => second?.has(run));
-    expect(both).toEqual([]);
-    expect((first?.size ?? 0) + (second?.size ?? 0)).toBe(runs);
+    const taken = (await claimed).flatMap((runs) => runs === "" ? [] : runs.split(","));
+    // Each run is taken, and none twice.
+    expect(taken.length - new Set(taken).size).toBe(0);
+    expect(new Set(taken).size).toBe(runs);
+    // Nothing of the takeovers is left beside the leases.
+    expect(readdirSync(join(state, "run-owners")).filter((name) => !/^run-\d+\.json$/u.test(name))).toEqual([]);
   }, 120_000);
+
+  it("goes on with a takeover whose process ended in the middle of it, and leaves one a living process is at", () => {
+    const state = mkdtempSync(join(tmpdir(), "arbitra-lease-takeover-"));
+    directories.push(state);
+    const owners = join(state, "run-owners");
+    mkdirSync(owners);
+    const write = (name: string, pid: number, token: string): void => writeFileSync(join(owners, name), JSON.stringify({ pid, host: hostname(), since: "2026-12-20T00:00:00.000Z", token }));
+    /** The takeover of the file `name` that holds `token`. */
+    const takeover = (runId: string, name: string, token: string): string => `${runId}.json.${createHash("sha256").update(`${name}\n${token}`).digest("hex").slice(0, 32)}.takeover`;
+    const ended = endedPid();
+    const leases = new RunLeases(state);
+    // The owner ended, then the process taking its run over, then the one taking that takeover over.
+    write("dropped.json", ended, "owner");
+    const first = takeover("dropped", "dropped.json", "owner");
+    write(first, ended, "next");
+    write(takeover("dropped", first, "next"), ended, "after");
+    leases.claim("dropped");
+    expect(readdirSync(owners)).toEqual(["dropped.json"]);
+    leases.release("dropped");
+    write("moving.json", ended, "owner");
+    const moving = takeover("moving", "moving.json", "owner");
+    write(moving, process.pid, "next");
+    expect(() => leases.claim("moving")).toThrow(`RUN_OWNED_ELSEWHERE:moving: the run is open in another arbitra process (${process.pid})`);
+    expect(readdirSync(owners).sort()).toEqual(["moving.json", moving].sort());
+    // Files cut short by a power failure name nobody: they are taken over too.
+    writeFileSync(join(owners, "cut.json"), "");
+    writeFileSync(join(owners, takeover("cut", "cut.json", "")), "");
+    leases.claim("cut");
+    expect(JSON.parse(readFileSync(join(owners, "cut.json"), "utf8"))).toMatchObject({ pid: process.pid });
+  });
 
   // Second reading, December 20, 2026: a lease was freed only when its host was today's computer name and its pid was
   // gone, so a renamed computer, or a pid another process took after a crash or a reboot, kept a run owned for ever.

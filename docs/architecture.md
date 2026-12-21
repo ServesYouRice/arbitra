@@ -168,18 +168,19 @@ the CLI) is executing the run or it was interrupted. A process that runs, resume
 run holds `<state>/run-owners/<runId>.json` (`packages/runtime/src/run-lease.ts`), so a second
 process is refused (`RUN_OWNED_ELSEWHERE`, 409). Its status names the owner (`owner`: process,
 computer, since when) and shows the run as not resumable, and the run page says who owns it and
-why Resume is missing, while the run can still be read. A lease records the computer by a hash of an ID
-that outlasts a change of its name, the computer's current start, and its process's start time.
-A lease of this computer is taken over once its process has ended, the computer has started
-again, or its pid belongs to another process now; age never frees one, since a laptop sleeps
-through long runs. Neither does a change of the clock or the time zone: a start is compared by
-the ID Linux and macOS draw at each start, and on Windows, which keeps none, a lease is freed
-only by its process's end or by an uptime shorter than when it was taken. Of two processes that find the same ended lease, only the one whose rename
-moves it aside takes the run. A lease another computer left on a shared state directory is never
-taken: delete its file once that computer runs no arbitra. Taking a run over by hand from the
-page is a decision left to the owner. A run whose records cannot be read is listed
-with the reason rather than dropped. An entry is recomputed only when the run's context,
-event log, artifact index or liveness changes, and at most eight runs are read at once. `GET /runs/:id/overview`
+why Resume is missing, while the run can still be read. A lease records the computer by a hash
+of an ID that outlasts a change of its name, the computer's current start, and its process's
+start time. A lease of this computer is taken over once its process has ended, the computer has
+started again, or its pid belongs to another process now; age never frees one, since a laptop
+sleeps through long runs. Neither does a change of the clock or the time zone: a start is
+compared by the ID Linux and macOS draw at each start, and on Windows, which keeps none, a
+lease is freed only by its process's end or by an uptime shorter than when it was taken. Of any
+number of processes that find the same ended lease, only the one that holds its takeover, a
+second file beside it, moves it out of the way. A lease another computer left on a shared state
+directory is never taken: delete its file once that computer runs no arbitra. Taking a run over
+by hand from the page is a decision left to the owner. A run whose records cannot be read is
+listed with the reason rather than dropped. An entry is recomputed only when the run's
+context, event log, artifact index or liveness changes, and at most eight runs are read at once. `GET /runs/:id/overview`
 adds the settings the run was created with from its stored context: scope, peer review policy
 and rounds, critic, checkpoint mode, saved graph, and the configuration of a model-backed run.
 `GET /repositories/selected` names the repository a run reads when it names none.

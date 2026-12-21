@@ -1,8 +1,8 @@
 import { linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { homedir, hostname, uptime } from "node:os";
-import { dirname, join } from "node:path";
-import { createHmac, randomUUID } from "node:crypto";
+import { basename, dirname, join } from "node:path";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 
 /**
  * Who holds a run: the process, on which computer, since when. `machine` names the computer by the hash of an ID that
@@ -46,31 +46,39 @@ export class RunLeases {
     const temporary = `${this.#path(runId)}.${owner.token}.tmp`;
     try {
       writeFileSync(temporary, JSON.stringify(owner), { encoding: "utf8", flag: "wx" });
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        try {
-          linkSync(temporary, this.#path(runId));
-          this.#held.set(runId, owner.token);
-          return;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        }
-        const stale = readOwner(this.#path(runId));
-        const holder = this.holder(runId);
-        if (holder !== null) throw ownedElsewhere(runId, holder);
-        // Its process ended. The lease is moved aside under a name of this process's own: a rename is atomic, so of two
-        // processes that found it ended only one moves it (second reading, December 20, 2026: deleting it let a process
-        // delete the lease another had just taken over, and both owned the run).
-        const aside = `${this.#path(runId)}.${owner.token}.ended`;
-        try { renameSync(this.#path(runId), aside); }
-        catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
-        const moved = readOwner(aside);
-        if (moved?.token === stale?.token) { removeFile(aside); continue; }
-        // What was moved is a lease another process took over meanwhile: it is put back, and that process owns the run.
-        try { linkSync(aside, this.#path(runId)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-        removeFile(aside);
-        throw ownedElsewhere(runId, moved);
-      }
+      this.#take(runId, this.#path(runId), temporary);
+      this.#held.set(runId, owner.token);
     } finally { removeFile(temporary); }
+  }
+
+  /**
+   * Links this claim's file to `path`, or refuses (409) while a living process has one there.
+   *
+   * A file whose process ended is moved out of the way first, only by the process that holds that file's takeover: a
+   * second file, named by the first, which one process at a time can link. It looks at the first again once it holds the
+   * takeover, so what it moves is that ended file and never one another process has linked since (second check,
+   * December 21, 2026: of three processes at once, one could take the run while a second had moved a third's new lease
+   * aside to look at it). A takeover is a claim like any other: one its own process ended in is taken over the same way.
+   */
+  #take(runId: string, path: string, temporary: string): void {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try { linkSync(temporary, path); return; }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+      const found = readOwner(path);
+      if (found === undefined) continue;
+      const holder = this.#living(found);
+      if (holder !== null) throw ownedElsewhere(runId, holder);
+      // Named by the file and by what it holds, so a takeover's own takeover is another file even where both were cut short.
+      const takeover = `${this.#path(runId)}.${createHash("sha256").update(`${basename(path)}\n${found?.token ?? ""}`).digest("hex").slice(0, 32)}.takeover`;
+      this.#take(runId, takeover, temporary);
+      try {
+        const now = readOwner(path);
+        if (now === undefined || now?.token !== found?.token) continue;
+        // Renamed before it is deleted: on Windows a file another process is reading keeps its name until it is closed.
+        renameSync(path, `${temporary}.ended`);
+        removeFile(`${temporary}.ended`);
+      } finally { removeFile(takeover); }
+    }
     throw ownedElsewhere(runId, null);
   }
 
@@ -85,8 +93,12 @@ export class RunLeases {
   /** The live process that holds the run, other than this lease set; null when none does. */
   holder(runId: string): RunOwner | null {
     if (this.#held.has(runId)) return null;
-    const owner = readOwner(this.#path(runId));
-    if (owner === null) return null;
+    return this.#living(readOwner(this.#path(runId)));
+  }
+
+  /** The process a lease names, unless it has ended on this computer. */
+  #living(owner: LeaseOwner | null | undefined): RunOwner | null {
+    if (owner === null || owner === undefined) return null;
     const computer = this.#computer.wrote(owner) ? "this" : "another";
     if (computer === "this" && !this.#computer.lives(owner)) return null;
     return { pid: owner.pid, host: owner.host, since: owner.since, computer };
@@ -95,10 +107,11 @@ export class RunLeases {
   #path(runId: string): string { return join(this.#directory, `${runId}.json`); }
 }
 
-function readOwner(path: string): LeaseOwner | null {
+/** Whose lease is at `path`: undefined where there is none, null where what is there cannot be read as one. */
+function readOwner(path: string): LeaseOwner | null | undefined {
   let text: string;
   try { text = readFileSync(path, "utf8"); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
   try {
     const value = JSON.parse(text) as Partial<LeaseOwner>;
     if (typeof value.pid === "number" && typeof value.host === "string" && typeof value.token === "string") {
