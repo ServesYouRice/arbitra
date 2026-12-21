@@ -28,7 +28,8 @@ The first two ran with a peer-review round between the auditors, which later ver
 **Proven, not only confirmed:** on nextra, the plan's prompts for its critical issue (any viewer with the public link
 could get the host's operator rights) and for a high one (one malformed message from a viewer stopped the server) each
 led to a test that failed on the unchanged code and passed after the fix
-([nextra 2.1.6](https://github.com/ServesYouRice/nextra/commit/40a7e0a)). The other issues have not been carried out yet.
+([nextra 2.1.6](https://github.com/ServesYouRice/nextra/commit/40a7e0a)). The rest of the plan was carried out after that: all 126 confirmed issues were
+real, 118 of them shown by a failing test.
 
 **What it costs and what it is not:** a project of 39,000 lines used about a third of a Claude Max five-hour window,
 and the largest above ran through more than one window, so start with a small project. A confirmed issue is a model's reading of the code, not a test, until a plan is carried out. Gemini is
@@ -67,7 +68,8 @@ Claude, ChatGPT or Google AI subscription ([setup](docs/setup.md#subscription-cl
 web UI passes browser acceptance on Chromium, Firefox and WebKit. Every public workflow
 has also run live on subscription models, Gemini has run on its API, Docker acceptance ran
 on a real engine, and the native Claude Code adapter passed conformance against the real
-CLI. The OpenAI and Anthropic API protocols and the batch drivers have not run live; that
+CLI. The Anthropic API ran one whole audit live in November, without its conformance run; the
+OpenAI API protocol and the batch drivers have not run live. That
 work is [deferred](#deferred-to-a-later-phase-the-paid-api-bundle). See the
 [verification evidence](docs/qa/README.md) for what was measured, and
 [remaining work](WORK-REMAINING.md) for what remains.

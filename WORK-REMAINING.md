@@ -1,6 +1,6 @@
 # Remaining work
 
-Updated December 12, 2026, on `main`. This file lists open work only, each item with its next step and its place in
+Updated December 21, 2026, on `main`. This file lists open work only, each item with its next step and its place in
 the order below; an item is deleted once it is done, and Git keeps its history. Run records and measurements are in
 [real-project runs](docs/qa/real-runs.md), phase status in the [completion plan](docs/completion-plan.md), the design
 review in the [design audit](docs/design-audit.md), the research behind the pipeline in [research](docs/research.md),
@@ -67,6 +67,14 @@ and how the project's own testing runs, the vendors' terms and how to pick the w
   held; `results.json` was left half empty. Built from it on November 21: the unsure reports as part of the work with
   both measured rates, `check-results.mjs` in every plan folder, and suggested answers to the plan's questions.
 
+- **The review of December 12** (on the branch `codex/architecture-security-ux-review`, `docs/review-2026-12-12.md`):
+  its plans, budgets and screens parts were merged on December 20. Its **run safety part is built but not on `main`**
+  (`claude/review-run-safety`, 16 commits, no pull request): a project whose files Git cannot list is refused instead
+  of read whole, one process owns a run at a time, a refused resume keeps its old limits, changed project instructions
+  are asked again, only the server's own origin is served, and artifact publications are appended to a log instead of
+  rewriting the index. Next: the owner decides on merging it. Still open from the review: New run's estimate, which
+  counts 1,290 to 1,330 tokens a line where the two newest runs took 1,482 and 1,892.
+
 ## Order of work
 
 1. **Testers' reports:** a defect is shown by a failing test, fixed on `main` and released as a patch; a
@@ -86,7 +94,7 @@ and how the project's own testing runs, the vendors' terms and how to pick the w
    a newer build, with "Measure on the next runs". The owner would rather not run earlier projects again.
 5. **UI phase**: built on the `ui` branch, merged into `main` and released in 0.3.0; the owner's review and the
    testers' reports go on. The next round, the [UI and UX plan](docs/ui-ux-plan.md), was built on December 11;
-   what is still open from it is at the top of that file.
+   nothing is open from it, and where the build departs from it is at the top of that file.
 6. **Improvements the measurements support** (the rest of "Need design"). The run helper's steps 1 and 2 are built;
    steps 3 and 4 wait for their measurements.
 7. **P21**, the completion report and the docs reconciled with the final build, then a release.
@@ -303,8 +311,7 @@ real runs' Summary and every other place measured 0 px at 390 px. It owns:
   OpenAI model, an effort for finding on its own, `workflow.critic` (off by default) in place of the depth rule,
   `roles.mediumVerifier` and `roles.merger`, depth presets in New run that write models and efforts, finder
   presets named by count, and the variant search (`workflow.variantSearch`, off; Gemini searches when it is a
-  finder, else Sonnet 5.5 · high). Left: the measured runs that set the defaults; the renamed presets' browser tests
-  have not run.
+  finder, else Sonnet 5.5 · high). Left: the measured runs that set the defaults.
 - **Which read tools finders get** (owner's proposal, issue #7, October 27; the symbol lookup and limits by depth were
   built November 1, without raising deep's limit). Next, in order: Git history behind a switch, off by default
   (`repo.gitLog`, `repo.gitDiff`, blame, pinned to the snapshot's commit; emails redacted; `docs/privacy.md` says that
@@ -497,7 +504,8 @@ is needed, and code everywhere else.
    version, system, the error and the stage, from `SendReport.tsx`'s report. No code, prompts or paths by default; a
    local secret scan must pass before the draft is shown (5,881 real secrets were found in public GitHub issues); the
    same stop seen before (a signature from error and stage) links the earlier issue instead of a new one. The person
-   reads it and sends it through the pre-filled `issues/new` link, as today. Nothing is sent by itself.
+   reads it, copies it and pastes it into the empty issue form beside it, as today (no part of a report goes in an
+   address). Nothing is sent by itself.
 
 ## Parked
 
