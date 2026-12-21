@@ -119,8 +119,8 @@ interface StandIn extends LeaseSystem {
   zone: string;
   /** How far its clock was set forward since it started, in milliseconds. */
   clock: number;
-  /** An ID of its current start, and the seconds since. */
-  session: string;
+  /** An ID of its current start, null where it keeps none, and the seconds since. */
+  session: string | null;
   up: number;
   /** When each of its processes started, by pid. */
   readonly processes: Map<number, number>;
@@ -194,6 +194,18 @@ describe("a live run when the clock or the time zone changes", () => {
     const { second } = ownedOn(mac);
     mac.clock = 2 * 3_600_000;
     refused(second());
+  });
+
+  it("goes by the process's start on a Mac that gives no ID of its own start", () => {
+    const mac = standIn("darwin");
+    mac.session = null;
+    const { second } = ownedOn(mac);
+    mac.clock = 2 * 3_600_000;
+    mac.zone = "America/New_York";
+    mac.up = 90;
+    refused(second());
+    mac.processes.set(process.pid, MORNING + 7_200_000);
+    freed(second());
   });
 
   it("stays owned on Windows when the clock is set forward or back", () => {
