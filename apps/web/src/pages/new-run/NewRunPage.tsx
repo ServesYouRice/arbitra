@@ -36,7 +36,11 @@ const START: Readonly<Record<Mode, string>> = Object.freeze({ audit: "Start audi
 /** The lineups the depth cards stand for: one choice there, not two entries in the list. */
 const CARD_LINEUPS = new Set(["template:subscription-audit", "template:subscription-audit-gemini"]);
 
-interface Loaded { readonly draft: Draft; readonly name: string; readonly savedId: string | null; readonly source: string; readonly repository?: string }
+/**
+ * The lineup the page started from. `draft` follows what a check sets, so an unedited page stays unedited; `saved` is the
+ * lineup as the server keeps it, which a check does not change.
+ */
+interface Loaded { readonly draft: Draft; readonly name: string; readonly saved: { readonly id: string; readonly draft: Draft } | null; readonly source: string; readonly repository?: string }
 /** A check of one lineup against one project; `key` is what it checked, so the page knows when to check again. */
 interface Checked { readonly result: PreflightResult; readonly key: string; readonly repository: string; readonly draft: Draft; readonly files: readonly ReadFile[] | null }
 
@@ -270,10 +274,10 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
     finally { setBusy(null); }
   };
   const saveLineup = async (name: string): Promise<void> => {
-    const update = loaded?.savedId != null && name === loaded.name ? loaded.savedId : null;
+    const update = loaded?.saved != null && name === loaded.name ? loaded.saved.id : null;
     const id = await save(name, draft, update);
     if (id === null) return;
-    setLoaded({ draft, name, savedId: id, source: `saved lineup ${name}` });
+    setLoaded({ draft, name, saved: { id, draft }, source: `saved lineup ${name}` });
     setNaming(null);
     setNotice(`saved as the lineup “${name}”`);
   };
@@ -297,11 +301,12 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
       setFailure([`The files this run reads changed since the page last read the project: ${changes.slice(0, CHANGES_NAMED).join(", ")}${changes.length > CHANGES_NAMED ? ` and ${changes.length - CHANGES_NAMED} more` : ""}. The page now shows them. Press ${START[mode]} again to go on.`]);
       return;
     }
-    // A run starts from a saved lineup: the one loaded when it is unchanged, else this project's last start.
-    const unchanged = loaded?.savedId != null && stableJson(checked.draft) === stableJson(loaded.draft);
+    // A run starts from a saved lineup: the one loaded when what the page shows is what it holds, else this project's last
+    // start. A check, or a change of project, may have changed the page without an edit by the person.
+    const saved = loaded?.saved ?? null;
     const lastStart = `last start · ${projectName(checked.repository)}`;
-    const id = unchanged ? loaded.savedId : await save(lastStart, checked.draft, configurations.find(({ name }) => name === lastStart)?.id ?? null);
-    if (id === null || id === undefined) return;
+    const id = saved !== null && stableJson(checked.draft) === stableJson(saved.draft) ? saved.id : await save(lastStart, checked.draft, configurations.find(({ name }) => name === lastStart)?.id ?? null);
+    if (id === null) return;
     setBusy("starting");
     try {
       const run = await apis.runs.start(id, checked.repository, selection ?? undefined);
@@ -440,7 +445,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
         {visiblyBlocked ? <button className="button button--primary" disabled={busy !== null} type="button" onClick={recheck}>Check again</button>
           : <button className="button button--primary" disabled={busy !== null || project === "" || justGo && (chosenDepth === null || draft["auditDepth"] !== chosenDepth.depth)} type="button" onClick={() => { void start(); }}>{busy === "starting" ? "starting" : busy === "saving" && naming === null ? "saving" : START[mode]}</button>}
         {justGo ? <button className="button" disabled={busy !== null} type="button" onClick={() => setQuick(false)}>Change these choices</button>
-        : naming === null ? <button className="button" disabled={busy !== null} type="button" onClick={() => setNaming(loaded?.savedId != null ? loaded.name : `${project === "" ? "" : `${projectName(project)} · `}${String(draft["auditDepth"] ?? mode)}`)}>{loaded?.savedId != null ? `Save changes to “${loaded.name}”` : "Save as a lineup"}</button>
+        : naming === null ? <button className="button" disabled={busy !== null} type="button" onClick={() => setNaming(loaded.saved !== null ? loaded.name : `${project === "" ? "" : `${projectName(project)} · `}${String(draft["auditDepth"] ?? mode)}`)}>{loaded.saved !== null ? `Save changes to “${loaded.name}”` : "Save as a lineup"}</button>
           : <span className="save-as">
             <label className="field">lineup name<input aria-label="lineup name" value={naming} onChange={(event) => setNaming(event.target.value)} /></label>
             <button className="button" disabled={busy !== null || naming.trim() === ""} type="button" onClick={() => { void saveLineup(naming.trim()); }}>save</button>
@@ -644,7 +649,7 @@ function LineupChoice({ startKey, graph, loaded, configurations, onChoose }: { r
 async function startingPoint(from: string | null, graph: string | null, apis: ReturnType<typeof useApis>): Promise<Loaded> {
   if (from?.startsWith("config:") === true) {
     const stored = await apis.configurations.load<Draft>(from.slice("config:".length));
-    return { draft: stored.config, name: stored.name, savedId: stored.id, source: `saved lineup ${stored.name}` };
+    return { draft: stored.config, name: stored.name, saved: { id: stored.id, draft: stored.config }, source: `saved lineup ${stored.name}` };
   }
   if (from?.startsWith("run:") === true) {
     const runId = from.slice("run:".length);
@@ -653,17 +658,17 @@ async function startingPoint(from: string | null, graph: string | null, apis: Re
     const draft = overview.configuration ?? { ...SCRIPTED_AUDIT, scope: overview.scope, consensusPolicy: overview.consensusPolicy, maxConsensusRounds: overview.maximumRounds,
       workflow: overview.workflowGraph === null ? { preset: overview.workflowId ?? "audit-three-finders" } : { graph: overview.workflowGraph, ...(overview.checkpointMode === null ? {} : { checkpoints: { mode: overview.checkpointMode } }) } };
     // A rerun reads the project its run read.
-    return { draft, name: `rerun of ${runId.slice(0, 12)}`, savedId: null, source: `the settings run ${runId} was created with`, ...(overview.repository === null ? {} : { repository: overview.repository }) };
+    return { draft, name: `rerun of ${runId.slice(0, 12)}`, saved: null, source: `the settings run ${runId} was created with`, ...(overview.repository === null ? {} : { repository: overview.repository }) };
   }
   if (from === null && graph !== null) {
     const [id, version] = graph.split("@");
     if (id === undefined || version === undefined || id === "" || version === "") throw new Error(`GRAPH_REFERENCE_INVALID:${graph}`);
     const draft = withGraph(setIn(SCRIPTED_AUDIT, ["workflow", "checkpoints"], { mode: "interactive" }), { id, version });
-    return { draft, name: suggestedName("graph", draft), savedId: null, source: `the saved graph ${id} @ ${version}` };
+    return { draft, name: suggestedName("graph", draft), saved: null, source: `the saved graph ${id} @ ${version}` };
   }
   const template = TEMPLATES.find(({ id }) => `template:${id}` === (from ?? DEFAULT_START)) ?? TEMPLATES[0];
   if (template === undefined) throw new Error("NO_TEMPLATES");
-  return { draft: template.config, name: suggestedName(template.id, template.config), savedId: null, source: template.label };
+  return { draft: template.config, name: suggestedName(template.id, template.config), saved: null, source: template.label };
 }
 
 function message(cause: unknown): string { return cause instanceof Error ? cause.message : String(cause); }

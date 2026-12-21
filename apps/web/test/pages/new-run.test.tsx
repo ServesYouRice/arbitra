@@ -782,6 +782,34 @@ describe("the new-run page", () => {
     expect(runs).toEqual([]);
   });
 
+  // Second check, December 21, 2026: a saved lineup that reads the ignored files too was still started by its ID after the
+  // project changed, so the page showed that reading off while the lineup it started had it on, and the server refused it.
+  it("starts a saved lineup by its ID while the page shows what it holds, and else what the page shows", async () => {
+    stubBrowser();
+    const plain = { ...SCRIPTED_AUDIT, scope: { kind: "repository", plainFolder: true } };
+    for (const { config, starts } of [{ config: SCRIPTED_AUDIT, starts: "cfg-7" }, { config: plain, starts: "cfg-9" }]) {
+      const saved: Body[] = [];
+      const started: unknown[] = [];
+      stubControlPlane({ ...BASE_ROUTES, "GET /configurations": [{ id: "cfg-7", name: "Nightly" }], "GET /configurations/cfg-7": { id: "cfg-7", name: "Nightly", config }, "POST /preflight": READY,
+        "POST /configurations": ({ body }: { body: { name: string; config: Record<string, unknown> } }) => { saved.push(body); return { id: "cfg-9", name: body.name, config: body.config }; },
+        "POST /runs": ({ body }: { body: { configurationId: string } }) => { started.push(body.configurationId); return resource({ runId: "run-new", state: "CREATED" }); },
+        "GET /runs/run-new": resource({ runId: "run-new" }), "GET /runs/run-new/overview": overview({ runId: "run-new" }), ...artifactRoutes("run-new") });
+      visit("?page=new-run&from=config:cfg-7");
+      render(<App />);
+      await screen.findByText("Scripted detectors");
+      project("/work/plain");
+      await screen.findByText(/^Ready to start\./u, {}, AFTER_CHECK);
+      project("/work/fixture");
+      await waitFor(() => expect(screen.queryByText(/^Ready to start\./u)).toBeNull());
+      await screen.findByText(/^Ready to start\./u, {}, AFTER_CHECK);
+      fireEvent.click(screen.getByRole("button", { name: "Start audit" }));
+      await screen.findByRole("heading", { level: 1, name: "fixture · audit" });
+      expect(started).toEqual([starts]);
+      expect(saved.map((lineup) => lineup.config["scope"])).toEqual(starts === "cfg-7" ? [] : [{ kind: "repository" }]);
+      cleanup();
+    }
+  });
+
   it("updates this project's last start rather than saving another", async () => {
     stubBrowser();
     const calls = stubControlPlane({ ...BASE_ROUTES, "GET /configurations": [{ id: "cfg-9", name: "last start · fixture" }], "POST /preflight": READY,
