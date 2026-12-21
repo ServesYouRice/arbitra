@@ -168,7 +168,7 @@ the CLI) is executing the run or it was interrupted. A process that runs, resume
 run holds `<state>/run-owners/<runId>.json` (`packages/runtime/src/run-lease.ts`), so a second
 process is refused (`RUN_OWNED_ELSEWHERE`, 409). Its status names the owner (`owner`: process,
 computer, since when) and shows the run as not resumable, and the run page says who owns it and
-why Resume is missing, while the run can still be read. A lease records the computer by an ID
+why Resume is missing, while the run can still be read. A lease records the computer by a hash of an ID
 that outlasts a change of its name, the computer's current start, and its process's start time.
 A lease of this computer is taken over once its process has ended, the computer has started
 again, or its pid belongs to another process now; age never frees one, since a laptop sleeps

@@ -223,6 +223,17 @@ describe("a live run when the clock or the time zone changes", () => {
     freed(second());
   });
 
+  // Second check, December 21, 2026: the lease held the computer's hardware ID as it is, in a folder that may be shared.
+  it("names the computer without writing its hardware ID down", () => {
+    for (const { platform, id } of [{ platform: "darwin", id: MAC_ID }, { platform: "win32", id: WINDOWS_ID }] as const) {
+      const { state, second } = ownedOn(standIn(platform));
+      const written = readFileSync(join(state, "run-owners", "run.json"), "utf8");
+      expect(written.toLowerCase()).not.toContain(id.toLowerCase());
+      expect((JSON.parse(written) as { machine: string }).machine).toMatch(/^sha256:[0-9a-f]{64}$/u);
+      refused(second());
+    }
+  });
+
   it("reads a lease of the build before: a process that ended frees it, a live one keeps it whatever the clock says", () => {
     const before = {
       darwin: { machine: `darwin:${MAC_ID}`, boot: `darwin:${MORNING / 1000 - 3_600}`, started: "Sunday, December 20, 2026 at 9:01:00 AM" },

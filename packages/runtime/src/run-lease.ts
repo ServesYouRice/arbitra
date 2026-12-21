@@ -2,14 +2,14 @@ import { linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSyn
 import { execFileSync } from "node:child_process";
 import { homedir, hostname, uptime } from "node:os";
 import { dirname, join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 
 /**
- * Who holds a run: the process, on which computer, since when. `machine` names the computer by an ID that outlasts a
- * change of its name, `boot` the computer's start, and `started` the process's own start, so a pid another process
- * took since (after a crash, or a reboot) is not read as the owner. `uptime` stands in for `boot` where the computer
- * keeps no ID of its start: the seconds it had been up when the lease was taken. A lease without them comes from the
- * build before.
+ * Who holds a run: the process, on which computer, since when. `machine` names the computer by the hash of an ID that
+ * outlasts a change of its name, `boot` the computer's start, and `started` the process's own start, so a pid another
+ * process took since (after a crash, or a reboot) is not read as the owner. `uptime` stands in for `boot` where the
+ * computer keeps no ID of its start: the seconds it had been up when the lease was taken. A lease without them comes
+ * from the build before.
  */
 interface LeaseOwner {
   readonly pid: number; readonly host: string; readonly since: string; readonly token: string;
@@ -166,20 +166,22 @@ export class LeaseComputer {
     return { pid, host: this.#system.hostname(), machine, ...start, started: this.startedAt(pid) };
   }
 
-  /** This computer's ID, which outlasts a change of its name, and an ID of its current start, null where it keeps none. Read once. */
+  /** This computer's ID, hashed, which outlasts a change of its name, and an ID of its current start, null where it keeps none. Read once. */
   identity(): { readonly machine: string; readonly boot: string | null } {
-    this.#identity ??= { machine: this.#machine(), boot: this.#boot() };
+    this.#identity ??= { machine: hashed(this.#machine()), boot: this.#boot() };
     return this.#identity;
   }
 
   /** Whether a lease was written on this computer: by its machine ID, or, from the build before, by its name. */
   wrote(owner: LeaseOwner): boolean {
     if (owner.machine === undefined) return owner.host === this.#system.hostname();
-    if (owner.machine === this.identity().machine) return true;
+    // The build before wrote the ID itself down.
+    const machine = owner.machine.startsWith(HASHED) ? owner.machine : hashed(owner.machine);
+    if (machine === this.identity().machine) return true;
     // The build before took arbitra's own ID where it did not find the system's on PATH. A home folder can be shared by
     // two computers, so the name must be this one's too.
     const kept = this.#system.read(this.#keptPath());
-    return kept !== null && owner.machine === `arbitra:${kept}` && owner.host === this.#system.hostname();
+    return kept !== null && machine === hashed(`arbitra:${kept}`) && owner.host === this.#system.hostname();
   }
 
   /**
@@ -235,6 +237,13 @@ export class LeaseComputer {
     return id === null ? null : platform === "linux" ? `linux:${id}` : `session:${id}`;
   }
 }
+
+/**
+ * A computer's ID as a lease holds it: a hash made for this use alone, so a state folder that is shared or backed up does
+ * not give the hardware's own ID away, and the hash matches nothing another program made of that ID.
+ */
+const HASHED = "sha256:";
+function hashed(machine: string): string { return `${HASHED}${createHmac("sha256", machine).update("arbitra run lease").digest("hex")}`; }
 
 /** The computer this process runs on. */
 const HERE = new LeaseComputer();
