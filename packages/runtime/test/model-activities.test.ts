@@ -76,6 +76,24 @@ describe("durable model activities", () => {
     for (const { artifactId } of recorded) expect((await store.readArtifact(artifactId)).content).not.toContain("sharedStart");
   });
 
+  it("sends the mark of a message that stands for archived exchanges, and leaves it out of the identity and the record too", async () => {
+    const { store, config } = await fixture();
+    const execution = config.workflow["modelExecution"] as { endpoints: Record<string, unknown>[] };
+    const claude = runConfigSchema.parse({ ...config, models: { "auditor-a": { ...config.models["auditor-a"], transport: "anthropic-messages", modelId: "claude-opus-5-6" } },
+      workflow: { modelExecution: { ...execution, endpoints: [{ ...execution.endpoints[0], transport: "anthropic-messages" }] } } });
+    const send = vi.fn<HttpClient["send"]>(async () => ({ status: 200, headers: {}, body: { content: [{ type: "text", text: '{"answer":"ok"}' }], stop_reason: "end_turn", usage: { input_tokens: 2, output_tokens: 3 } } }));
+    const create = () => new ModelActivities(store, claude, { client: { send }, credential: () => "fixture-credential" });
+    const conversation = (activityId: string, mark: { standsForEarlier?: true }) => ({ ...request(activityId), messages: [{ role: "user" as const, content: "Return a JSON answer." }, { role: "user" as const, content: "Archived.", ...mark },
+      { role: "assistant" as const, content: "", toolCalls: [{ id: "call-1", name: "lookup", arguments: {}, providerState: { anthropicThinking: [{ type: "thinking", thinking: "", signature: "sig-1" }] } }] }, { role: "tool" as const, content: "found", toolCallId: "call-1", toolName: "lookup" }] });
+    await create().invoke(conversation("auditor-a/unmarked", {}));
+    expect(JSON.stringify(send.mock.calls[0]?.[0].body)).toContain("sig-1");
+    expect(await create().invoke(conversation("auditor-a/unmarked", { standsForEarlier: true }))).toEqual({ answer: "ok" });
+    expect(send).toHaveBeenCalledTimes(1);
+    await create().invoke(conversation("auditor-a/marked", { standsForEarlier: true }));
+    expect(JSON.stringify(send.mock.calls[1]?.[0].body)).not.toContain("sig-1");
+    for (const { kind, artifactId } of await store.listArtifacts()) if (kind.endsWith("-input")) expect((await store.readArtifact(artifactId)).content).not.toContain("standsForEarlier");
+  });
+
   it("says which recorded activity no longer matches, and to resume with the version the run started on or start again", async () => {
     // Observed live (veritra, October 25): a code change altered one sentence every critic batch carries, and the resume
     // failed with the bare code MODEL_ACTIVITY_INPUT_CHANGED.

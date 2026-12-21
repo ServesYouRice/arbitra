@@ -2,16 +2,41 @@ import { TransportError, type HttpClient, type TransportConfiguration, type Tran
 import { JsonProtocolTransport, assertOutputComplete, array, number, object, response, string, type ProtocolCodec } from "./json-transport.js";
 
 /**
- * Thinking blocks a reply carried before its tool calls. Claude's API wants them back unchanged, ahead of the
- * `tool_use` blocks, when that turn is replayed with its tool results; they ride on the first call's
- * `providerState`, which arbitra keeps in history without reading it.
+ * Thinking blocks a reply carried with its tool calls. Claude's API wants them back unchanged when that turn is replayed
+ * with its tool results; they ride on the first call's `providerState`, which arbitra keeps in history without reading
+ * it. Blocks that all came first are kept alone (`anthropicThinking`). The 5.5 and 5.6 models also put one before a
+ * later call, for what they note between two calls, so such a turn keeps its order: `anthropicTurn` holds its blocks as
+ * they came, a call as its ID alone, since the call itself is in history.
  */
-interface AnthropicState { readonly anthropicThinking: readonly unknown[] }
-const isState = (value: unknown): value is AnthropicState => typeof value === "object" && value !== null && Array.isArray((value as Record<string, unknown>)["anthropicThinking"]);
-const thinkingOf = (message: TransportMessage): readonly unknown[] => {
-  const state = message.toolCalls?.[0]?.providerState;
-  return isState(state) ? state.anthropicThinking : [];
+type AnthropicState = { readonly anthropicThinking: readonly unknown[] } | { readonly anthropicTurn: readonly Readonly<Record<string, unknown>>[] };
+const isThinking = (block: Readonly<Record<string, unknown>>) => block["type"] === "thinking" || block["type"] === "redacted_thinking";
+const listIn = (state: unknown, name: "anthropicThinking" | "anthropicTurn"): readonly unknown[] | null => {
+  const value = typeof state === "object" && state !== null ? (state as Record<string, unknown>)[name] : undefined;
+  return Array.isArray(value) ? value : null;
 };
+
+function stateOf(blocks: readonly Readonly<Record<string, unknown>>[]): AnthropicState | undefined {
+  const thinking = blocks.filter(isThinking);
+  if (thinking.length === 0) return undefined;
+  if (blocks.slice(0, thinking.length).every(isThinking)) return { anthropicThinking: thinking };
+  return { anthropicTurn: blocks.flatMap((block) => isThinking(block) || (block["type"] === "text" && block["text"] !== "") ? [block] : block["type"] === "tool_use" ? [{ type: "tool_use", id: block["id"] }] : []) };
+}
+
+/**
+ * The content of an assistant turn that asked for tools. `edited`: turns before it were archived, so its thinking goes
+ * back without the conversation it was signed in, which Fable 5.2, Opus 5.6 and Sonnet 5.6 refuse with a 400 on every
+ * account; a turn without its thinking is always taken.
+ */
+function toolTurnBlocks(message: TransportMessage, edited: boolean): readonly unknown[] {
+  const calls = (message.toolCalls ?? []).map((call) => ({ type: "tool_use", id: call.id, name: call.name, input: call.arguments }));
+  const state = edited ? undefined : message.toolCalls?.[0]?.providerState;
+  const turn = listIn(state, "anthropicTurn") as readonly Readonly<Record<string, unknown>>[] | null;
+  if (turn !== null) {
+    const placed = turn.flatMap((block): unknown[] => block["type"] === "tool_use" ? calls.filter(({ id }) => id === block["id"]) : [block]);
+    return [...placed, ...calls.filter(({ id }) => !turn.some((block) => block["type"] === "tool_use" && block["id"] === id))];
+  }
+  return [...listIn(state, "anthropicThinking") ?? [], ...(message.content === "" ? [] : [{ type: "text", text: message.content }]), ...calls];
+}
 
 /**
  * Effort goes in `output_config.effort` with adaptive thinking; `thinking` takes no effort field (observed live
@@ -51,6 +76,7 @@ export function messageFromEvents(events: readonly unknown[]): Record<string, un
   const blocks: Record<string, unknown>[] = [];
   const json: string[] = [];
   let stopped = false;
+  let unreadable: unknown = null;
   for (const event of events) {
     const entry = object(event, "anthropic stream event");
     switch (entry["type"]) {
@@ -74,7 +100,7 @@ export function messageFromEvents(events: readonly unknown[]): Record<string, un
       case "content_block_stop": {
         const index = number(entry["index"]) ?? -1;
         const block = blocks[index];
-        if (block?.["type"] === "tool_use" && (json[index] ?? "") !== "") block["input"] = JSON.parse(json[index] ?? "") as unknown;
+        if (block?.["type"] === "tool_use" && (json[index] ?? "") !== "") try { block["input"] = JSON.parse(json[index] ?? "") as unknown; } catch (error) { unreadable ??= error; }
         break;
       }
       case "message_delta": {
@@ -91,6 +117,8 @@ export function messageFromEvents(events: readonly unknown[]): Record<string, un
     }
   }
   if (message === null || !stopped) throw new TransportError("HTTP", "anthropic stream ended before message_stop", true);
+  // An answer stopped part-way can end inside a call's input; its stop reason, which comes after, says what happened.
+  if (unreadable !== null && !["max_tokens", "refusal", "schema_enforcement_failed"].includes(string(message["stop_reason"]) ?? "")) throw unreadable;
   return message;
 }
 
@@ -118,17 +146,14 @@ export const anthropicMessagesCodec: ProtocolCodec = {
     // price to write against 1.25 times, and pays only across gaps of five to sixty minutes between calls that share a
     // start: observed live (November 11, 2026), discovery's 755 API calls had no gap over five minutes and checking's
     // 1,097 had one, a 24-minute stop for a restart.
+    const edited = request.messages.some(({ standsForEarlier }) => standsForEarlier === true);
     return { model: request.modelId, system: system === "" ? undefined : [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
       messages: request.messages.filter(({ role }) => role !== "system").map((message, index) => {
         if (message.role === "tool") {
           if (!message.toolCallId) throw new Error("TOOL_CALL_ID_REQUIRED");
           return { role: "user", content: [{ type: "tool_result", tool_use_id: message.toolCallId, content: message.content }] };
         }
-        return { role: message.role, content: message.toolCalls?.length ? [
-          ...thinkingOf(message),
-          ...(message.content === "" ? [] : [{ type: "text", text: message.content }]),
-          ...message.toolCalls.map((call) => ({ type: "tool_use", id: call.id, name: call.name, input: call.arguments })),
-        ] : index === 0 ? sharedStartBlocks(message) : message.content };
+        return { role: message.role, content: message.toolCalls?.length ? toolTurnBlocks(message, edited) : index === 0 ? sharedStartBlocks(message) : message.content };
       }),
       max_tokens: request.maximumOutputTokens, tools: request.tools?.map((tool) => ({ name: tool.name, description: tool.description, input_schema: tool.inputSchema })),
       output_config: outputConfig,
@@ -141,15 +166,19 @@ export const anthropicMessagesCodec: ProtocolCodec = {
   parse(body, request, headers) {
     const root = Array.isArray(body) ? messageFromEvents(body) : object(body, "anthropic response");
     assertOutputComplete(root["stop_reason"] === "max_tokens");
+    // Opus 5.6 and Sonnet 5.6 stop so, with HTTP 200, when an answer never matched the schema it was asked for. What it
+    // carries can be empty or cut short, valid JSON included, and its tool calls must not run; the same request can succeed.
+    if (root["stop_reason"] === "schema_enforcement_failed") throw new TransportError("MALFORMED_RESPONSE", "SCHEMA_ENFORCEMENT_FAILED: the model's answer never matched the schema it was asked for, and was discarded", true);
     if (!Array.isArray(root["content"])) throw new Error("anthropic response content must be an array");
-    let text: string | null = null; const calls: { id: string; name: string; arguments: unknown; providerState?: AnthropicState }[] = []; const thinking: unknown[] = [];
+    let text: string | null = null; const calls: { id: string; name: string; arguments: unknown; providerState?: AnthropicState }[] = []; const blocks: Record<string, unknown>[] = [];
     for (const item of array(root["content"])) {
       const part = object(item, "content part");
-      if (part["type"] === "thinking" || part["type"] === "redacted_thinking") thinking.push(part);
+      blocks.push(part);
       if (part["type"] === "text") text = `${text ?? ""}${string(part["text"]) ?? ""}`;
       if (part["type"] === "tool_use") calls.push({ id: string(part["id"]) ?? "", name: string(part["name"]) ?? "", arguments: part["input"] });
     }
-    if (calls[0] !== undefined && thinking.length > 0) calls[0] = { ...calls[0], providerState: { anthropicThinking: thinking } };
+    const state = stateOf(blocks);
+    if (calls[0] !== undefined && state !== undefined) calls[0] = { ...calls[0], providerState: state };
     const usage = object(root["usage"] ?? {}, "usage");
     const input = number(usage["input_tokens"]);
     const cacheRead = number(usage["cache_read_input_tokens"]);
@@ -159,7 +188,9 @@ export const anthropicMessagesCodec: ProtocolCodec = {
     const completeCacheUsage = (usage["cache_read_input_tokens"] === undefined || cacheRead !== null)
       && (usage["cache_creation_input_tokens"] === undefined || cacheWrite !== null);
     const totalInput = input === null || !completeCacheUsage ? null : input + (cacheRead ?? 0) + (cacheWrite ?? 0);
-    return response(request, { text, toolCalls: calls, refusal: root["stop_reason"] === "refusal" ? string(root["refusal"]) ?? "refused" : null,
+    const refusal = root["stop_reason"] === "refusal" ? string(root["refusal"]) ?? "refused" : null;
+    // A refusal can cut a call off part-way through its input, so none of that turn's calls is run.
+    return response(request, { text, toolCalls: refusal === null ? calls : [], refusal,
       usage: { inputTokens: totalInput, outputTokens: number(usage["output_tokens"]),
         cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite },
       requestId: headers["request-id"] ?? null });

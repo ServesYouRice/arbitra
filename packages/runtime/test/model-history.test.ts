@@ -15,6 +15,8 @@ describe("bounded tool history", () => {
     expect(result.messages[0]).toEqual(initial[0]);
     expect(result.messages.slice(-2)).toEqual(recent);
     expect(result.messages[1]?.content).toContain('trust="untrusted"');
+    // The message that stands for them says so, and no other does.
+    expect(result.messages.map((message) => message.standsForEarlier ?? false)).toEqual([false, true, false, false]);
   });
 
   it("can archive the latest complete exchange if needed without dropping the instructions", async () => {
