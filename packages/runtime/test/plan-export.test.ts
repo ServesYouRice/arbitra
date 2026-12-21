@@ -276,9 +276,9 @@ it("writes the plan into the repository as prompts by model tier, in dependency 
     expect(record?.relative).toBe(`.arbitra/plans/${basename(first.directory)}`);
     expect(Number.isNaN(Date.parse(record?.modifiedAt ?? ""))).toBe(false);
     const none = { title: null, severity: null, task: null, test: null, proof: null, checkedEndToEnd: null };
-    expect(record?.issues).toEqual([{ ...none, issue: "C-2", result: "no_change_needed", failedBefore: false, proof: "The caller guards it." },
-      { ...none, issue: "C-1", result: "fixed", failedBefore: true, test: "test/a.test.ts", proof: "expected 1, got 2", checkedEndToEnd: true },
-      { ...none, issue: "C-9", result: "solved", failedBefore: null }]);
+    expect(record?.issues).toEqual([{ ...none, issue: "C-2", result: "no_change_needed", failedBefore: false, proof: "The caller guards it.", counted: true },
+      { ...none, issue: "C-1", result: "fixed", failedBefore: true, test: "test/a.test.ts", proof: "expected 1, got 2", checkedEndToEnd: true, counted: true },
+      { ...none, issue: "C-9", result: "solved", failedBefore: null, counted: false }]);
     expect(record?.foundWhileFixing).toEqual([{ title: "The port search runs past 65535", severity: null, where: null, result: null, failedBefore: true, test: null, proof: null },
       { title: "Untested", severity: null, where: null, result: null, failedBefore: false, test: null, proof: null }]);
     // An entry that breaks the rules the plan's check-results.mjs applies is listed with what is wrong, by the same
@@ -758,6 +758,7 @@ it("leaves an invalid, unplanned or repeated result out of the counts and lists 
     await writeFile(join(directory, "results.json"), JSON.stringify({ issues: [proven, { ...proven, result: "blocked" }, { ...proven, issue: "C-9" }] }));
     const record = await planResultRecord(repository, "run-12345678-abcd");
     expect(record?.summary).toMatchObject({ issues: 1, reported: 1, results: { fixed: 1, blocked: 0 }, provenByFailingTest: 1, invalid: 2 });
+    expect(record?.issues.map(({ issue, result, counted }) => ({ issue, result, counted }))).toEqual([{ issue: "C-1", result: "fixed", counted: true }, { issue: "C-1", result: "blocked", counted: false }, { issue: "C-9", result: "fixed", counted: false }]);
     expect(record?.invalid).toEqual([{ entry: "issues[1] C-1", problems: ["repeats C-1: only its first entry is counted."] }, { entry: "issues[2] C-9", problems: ["names \"C-9\", which is not an issue of this plan."] }]);
   } finally { await rm(repository, { recursive: true, force: true }); }
 });
