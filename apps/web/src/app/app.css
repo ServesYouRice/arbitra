@@ -74,6 +74,9 @@ a.button--primary { background: var(--ink); border-color: var(--ink); color: var
 .disclosure > summary { min-height: var(--row-h); padding-block: var(--s2); cursor: pointer; font: 400 var(--t-micro)/var(--lh-tight) var(--font-data); color: var(--ink); }
 .field { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s1); min-width: 0; color: var(--mute); font: 400 var(--t-micro)/var(--lh-tight) var(--font-data); }
 .field > input, .field > select, .field > textarea { width: 100%; min-width: 0; max-width: 100%; }
+/* WebKit lets a select's chosen option run on past its box into the page's width, and a CLI's own words for a model can be
+   long. What holds the select clips it, with room for its focus ring. */
+.clips-select { padding-inline: var(--s2); margin-inline: calc(-1 * var(--s2)); overflow-x: clip; }
 .field__hint { color: var(--mute); font: 400 var(--t-micro)/var(--lh-body) var(--font-body); }
 /* A checkbox or radio button with its words beside it, a hint under them (New run, Settings). */
 .tick { display: flex; gap: var(--s2); align-items: flex-start; color: var(--ink); font: 400 var(--t-micro)/var(--lh-body) var(--font-body); cursor: pointer; }

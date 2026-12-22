@@ -125,17 +125,19 @@ export interface ActivityReplaySource {
   reject(request: { readonly activityId: string; readonly key: string }, reason: string): Promise<void>;
 }
 
-/** A message without its shared start, as it is identified, recorded and measured. */
-function withoutSharedStart(message: TransportMessage): TransportMessage {
-  const { sharedStart, ...rest } = message;
-  return sharedStart === undefined ? message : rest;
+/** A message without the marks that say how it is sent (its shared start, that it stands for archived exchanges), as it is identified, recorded and measured. */
+function withoutMarks(message: TransportMessage): TransportMessage {
+  const { sharedStart, standsForEarlier, ...rest } = message;
+  return sharedStart === undefined && standsForEarlier === undefined ? message : rest;
 }
 
-/** The messages as sent, with the shared starts the stage marked, where redaction left that start as it was. */
-function withSharedStarts(sent: readonly TransportMessage[], marked: readonly TransportMessage[]): readonly TransportMessage[] {
+/** The messages as sent, with the marks the stage gave them: a shared start only where redaction left that start as it was. */
+function withMarks(sent: readonly TransportMessage[], marked: readonly TransportMessage[]): readonly TransportMessage[] {
   return sent.map((message, index) => {
     const original = marked[index];
-    return original?.sharedStart === undefined || !message.content.startsWith(original.content.slice(0, original.sharedStart)) ? message : { ...message, sharedStart: original.sharedStart };
+    const starts = original?.sharedStart !== undefined && message.content.startsWith(original.content.slice(0, original.sharedStart));
+    return !starts && original?.standsForEarlier === undefined ? message
+      : { ...message, ...(starts ? { sharedStart: original.sharedStart } : {}), ...(original?.standsForEarlier === undefined ? {} : { standsForEarlier: original.standsForEarlier }) };
   });
 }
 
@@ -251,9 +253,9 @@ export class ModelActivities {
     }
     const profile = Object.hasOwn(this.#config.models, input.modelProfileId) ? this.#config.models[input.modelProfileId] : undefined;
     if (profile === undefined) throw new Error(`UNKNOWN_MODEL_PROFILE:${input.modelProfileId}`);
-    // A shared start says how a message is sent, not what: the identity, the recorded request and the estimate leave it
+    // These marks say how a message is sent, not what: the identity, the recorded request and the estimate leave it
     // out, so a run recorded before it was marked resumes and replays, and it is marked again only as the call is sent.
-    const redacted = structuredClone(input.messages).map((message) => ({ ...withoutSharedStart(message), content: redactSecrets(message.content).text }));
+    const redacted = structuredClone(input.messages).map((message) => ({ ...withoutMarks(message), content: redactSecrets(message.content).text }));
     const messages = profile.quirks.systemPromptSupport === "full" ? redacted : redacted.map((message) => message.role === "system" ? { ...message, role: "user" as const } : message);
     // The run's token limit bounds its spending; it is not part of what a call is sent, so a run paused on its budget
     // and resumed with a raised limit keeps its activities. Records made before this carry the limit (`legacy`). Nor
@@ -481,7 +483,7 @@ export class ModelActivities {
     const asked = route === input.modelProfileId;
     const answering = this.#config.models[route];
     if (answering === undefined) throw new Error(`UNKNOWN_MODEL_PROFILE:${route}`);
-    const sent = withSharedStarts(asked || answering.quirks.systemPromptSupport === "full" ? messages : messages.map((message) => message.role === "system" ? { ...message, role: "user" as const } : message), input.messages);
+    const sent = withMarks(asked || answering.quirks.systemPromptSupport === "full" ? messages : messages.map((message) => message.role === "system" ? { ...message, role: "user" as const } : message), input.messages);
     const ceiling = asked ? maximumOutputTokens : Math.min(maximumOutputTokens, answering.limits.maxOutputTokens ?? maximumOutputTokens);
     const invocation = {
       activityId: input.activityId, modelProfileId: route, estimatedTokens: estimatedTokens - maximumOutputTokens + ceiling,

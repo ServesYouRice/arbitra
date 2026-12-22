@@ -33,7 +33,8 @@ export async function boundModelHistory(initial: readonly TransportMessage[], hi
     const archiveRef = await archive(JSON.stringify(history.slice(0, end)));
     const messages = [...initial, marker(archiveRef, end), ...history.slice(end)];
     if (!fits(messages)) throw new Error("MODEL_HISTORY_REFERENCE_LIMIT_EXCEEDED");
-    return { messages, archiveRef, archivedMessages: end };
+    // Marked after it was measured, as a shared start is.
+    return { messages: messages.map((message, index) => index === initial.length ? { ...message, standsForEarlier: true as const } : message), archiveRef, archivedMessages: end };
   }
   throw new Error("MODEL_REQUIRED_CONTEXT_LIMIT_EXCEEDED");
 }

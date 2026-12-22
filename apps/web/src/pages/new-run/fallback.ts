@@ -1,6 +1,6 @@
-import { modelName, record } from "../run/models.js";
+import { modelName, PLACEHOLDER_PREFIX, record } from "../run/models.js";
 import { getIn, setIn, type Draft } from "./draft.js";
-import { antigravityModel, otherLimitModel, usageGroup, type OfferedModels } from "./model-catalog.js";
+import { antigravityModel, notListed, otherLimitModel, usageGroup, type OfferedModels } from "./model-catalog.js";
 import { equivalentModel, fallbackAliases, profileFor, vendorOf, withEndpoint, withoutUnboundEndpoints, type Route } from "./routes.js";
 
 /**
@@ -85,11 +85,12 @@ export function fallbackChoices(draft: Draft, offered: OfferedModels = {}): read
     const route: Route = vendor.cli === transport ? "cli" : "api";
     const otherTransport = route === "cli" ? vendor.api : vendor.cli;
     const modelId = String(profile["modelId"] ?? "");
-    const other = equivalentModel(modelId, otherTransport) === undefined ? null : otherTransport;
-    const target = sameRouteTarget(draft, alias, offered);
-    if (other === null && target === undefined) return [];
     const fallback = typeof fallbacks[alias] === "string" ? fallbacks[alias] as string : null;
     const kind: FallbackKind | null = fallback === null ? null : profileOf(draft, fallback)["transport"] === transport ? "model" : "route";
+    // Codex is not offered to go on with a model it does not list; a fallback already set stays a person's choice.
+    const other = equivalentModel(modelId, otherTransport) === undefined || (kind !== "route" && notListed(otherTransport, modelId, offered)) ? null : otherTransport;
+    const target = sameRouteTarget(draft, alias, offered);
+    if (other === null && target === undefined) return [];
     const cap = caps[alias]; const cappable = route === "api" && vendor.provider === "anthropic";
     // A subscription's fallback through the API key is paid: its limit is set beside the choice that adds it.
     const paid = fallback !== null && kind === "route" && route === "cli";
@@ -97,6 +98,16 @@ export function fallbackChoices(draft: Draft, offered: OfferedModels = {}): read
     const paidFallback = !paid ? null : { cappable: vendor.provider === "anthropic", capUsd: vendor.provider === "anthropic" && typeof fallbackCap === "number" ? fallbackCap : null };
     return [{ alias, model: modelName(modelId), route, transport, other, sameRoute: target === undefined ? null : { modelId: target, model: modelName(target) }, fallback, kind,
       optional: optionalFinder(draft, alias), cappable, capUsd: cappable && typeof cap === "number" ? cap : null, paidFallback }];
+  });
+}
+
+/** The lineup's models with no other route and no other usage limit arbitra knows (one newer than its own list), and whether the run goes on without each. */
+export function modelsWithNoWayOn(draft: Draft, offered: OfferedModels = {}): readonly { readonly alias: string; readonly model: string; readonly optional: boolean }[] {
+  const choices = fallbackChoices(draft, offered); const extra = fallbackAliases(draft);
+  return Object.entries(record(draft["models"])).flatMap(([alias, value]) => {
+    const { transport, modelId } = record(value);
+    if (extra.has(alias) || vendorOf(transport) === undefined || typeof modelId !== "string" || modelId === "" || modelId.startsWith(PLACEHOLDER_PREFIX) || choices.some((choice) => choice.alias === alias)) return [];
+    return [{ alias, model: modelName(modelId), optional: optionalFinder(draft, alias) }];
   });
 }
 

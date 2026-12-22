@@ -14,6 +14,12 @@ export interface TransportMessage {
    * how the message is sent, never what, so it is not part of a request's identity.
    */
   readonly sharedStart?: number;
+  /**
+   * On the message that stands for earlier exchanges archived to fit the context: the turns before the kept ones are not
+   * those they were answered after. A transport leaves out what its provider binds to the unedited conversation (Claude's
+   * thinking blocks). Like the shared start, it is not part of a request's identity.
+   */
+  readonly standsForEarlier?: true;
 }
 export interface TransportTool {
   readonly name: string;

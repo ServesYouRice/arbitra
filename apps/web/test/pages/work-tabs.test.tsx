@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../src/app/App.js";
-import { address, stubBrowser, stubControlPlane, visit } from "../support.js";
+import { address, pressable, stubBrowser, stubControlPlane, visit } from "../support.js";
 import { artifactRoutes, BALANCED_WORKFLOW, EMPTY_TRACES, metrics, modelOverview, resource } from "./fixtures.js";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); visit(""); });
@@ -277,7 +277,7 @@ describe("the Plan tab", () => {
     visit("?run=run-1&view=plan");
     render(<App />);
     const card = await screen.findByRole("region", { name: "Draft plan · 3 tasks for 3 issues" });
-    fireEvent.click(await within(card).findByRole("button", { name: "Save the plan into the project" }));
+    fireEvent.click(await pressable(card, "Save the plan into the project"));
     expect(await within(card).findByText("/work/app/.arbitra/plans/2026-10-25-run1")).toBeTruthy();
     expect(within(card).getByText(/^Next: open the project in Claude Code or Codex/u)).toBeTruthy();
     expect(within(card).getByText("7 of the 120 things the prompts name were not found in the code, in 3 prompts. Each of those prompts lists them, and the agent finds the real code or reports the premise false.")).toBeTruthy();

@@ -14,14 +14,14 @@ const LEVEL_IN_ID = /-(low|medium|high|max)$/u;
 
 /**
  * A profile's model and effort at a stage. A model whose ID carries its effort (Gemini through Antigravity) shows it
- * once; a model its CLI or API is not known to offer (Argon through an API key) says so rather than hide it.
+ * once; a model its API is not known to offer (Argon, or a GPT model only Codex has listed) says so rather than hide it.
  */
 export function modelAt(draft: Draft, alias: unknown, stage: Stage): string {
   if (typeof alias !== "string") return "none chosen";
   const profile = record(record(draft["models"])[alias]);
   const modelId = String(profile["modelId"] ?? alias);
   if (modelId.startsWith(PLACEHOLDER_PREFIX)) return "model not chosen yet";
-  if (notOffered(String(profile["transport"] ?? ""), modelId) && !String(profile["transport"]).endsWith("-cli")) return `${modelName(modelId)} · not offered through an API key`;
+  if (notOffered(String(profile["transport"] ?? ""), modelId) && !String(profile["transport"]).endsWith("-cli")) return `${modelName(modelId)} · ${modelId.startsWith("gemini-") ? "not offered" : "not known to work"} through an API key`;
   const level = LEVEL_IN_ID.exec(modelId)?.[1];
   return level !== undefined && modelId.startsWith("gemini-") ? `${modelName(modelId.replace(LEVEL_IN_ID, ""))} · ${level}` : `${modelName(modelId)} · ${effortFor(draft, alias, stage)}`;
 }

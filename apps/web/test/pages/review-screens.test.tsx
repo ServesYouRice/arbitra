@@ -325,11 +325,12 @@ describe("Finding 19 · State-following actions and preserved filters, scroll an
   const partialResults: PlanResultRecord = {
     directory: "/work/app/.arbitra/plans/run-1", relative: ".arbitra/plans/run-1", modifiedAt: "2026-12-12T10:00:00.000Z",
     summary: { issues: COUNT, reported: 150, results: { fixed: 150 }, provenByFailingTest: 150, notProvenByTest: 0, checkedEndToEnd: 0, foundWhileFixing: { reported: 0, provenByFailingTest: 0 }, invalid: 1 },
-    issues: tasks.slice(0, 150).map((task) => ({
-      issue: task.issues[0] ?? "", title: task.title, severity: "medium", task: task.id, result: "fixed", failedBefore: true, test: "test/a.test.ts", proof: "passed", checkedEndToEnd: null,
+    // Task 151 says fixed and names no test, as the server gives it: kept among the entries, not counted, and listed by its label.
+    issues: tasks.slice(0, 151).map((task, index) => ({
+      issue: task.issues[0] ?? "", title: task.title, severity: "medium", task: task.id, result: "fixed", failedBefore: true, test: index === 150 ? null : "test/a.test.ts", proof: "passed", checkedEndToEnd: null, counted: index !== 150,
     })),
     foundWhileFixing: [],
-    invalid: [{ entry: cid(151), problems: ["missing test proof"] }],
+    invalid: [{ entry: `issues[150] ${cid(151)} (${tid(151)})`, problems: ["failedBefore is true, but test is empty: name the test's file and the test."] }],
   };
   const issueSet = {
     schemaVersion: 1,

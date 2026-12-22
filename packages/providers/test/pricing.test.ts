@@ -20,6 +20,11 @@ describe("token prices", () => {
     expect(PRICES_AS_OF).toMatch(/^\d{4}-\d{2}-\d{2}$/u);
   });
 
+  it("prices Opus 5.6 and Sonnet 5.6 as the models they follow", () => {
+    expect(priceOf("claude-opus-5-6")).toEqual({ inputUsdPerMillion: 4, outputUsdPerMillion: 20, cacheWriteUsdPerMillion: 5, cacheReadUsdPerMillion: 0.2 });
+    expect(priceOf("claude-sonnet-5-6")).toEqual({ inputUsdPerMillion: 2, outputUsdPerMillion: 10, cacheWriteUsdPerMillion: 2.5, cacheReadUsdPerMillion: 0.1 });
+  });
+
   it("prices a long Haiku 5.5 prompt at its higher rate", () => {
     const haiku = priceOf("claude-haiku-5-5");
     if (haiku === null) throw new Error("PRICE_ABSENT");

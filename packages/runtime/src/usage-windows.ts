@@ -1,7 +1,8 @@
+import { askCodexServer } from "@arbitra/providers/transports/cli/codex-app-server.js";
 import { hostNodeExecutable } from "@arbitra/providers/transports/cli/discovery.js";
 import type { NativeProcessPort } from "@arbitra/providers/process.js";
 import { cliTransportSupport } from "@arbitra/providers/transports/cli/support.js";
-import { runCliCommand, supportedCliExecutable, type CliCommandOptions } from "@arbitra/providers/transports/cli/transport.js";
+import { supportedCliExecutable, type CliCommandOptions } from "@arbitra/providers/transports/cli/transport.js";
 
 /** One usage window of a plan as a vendor's meter shows it now: how much of it is used, and when it resets. */
 export interface UsageWindow { readonly usedPercent: number; /** ISO time; null when the meter gave none. */ readonly resetsAt: string | null }
@@ -52,14 +53,6 @@ export function parseCodexRateLimits(line: string): VendorUsage | null {
   return { state: "read", fiveHour, week, plan: typeof plan === "string" && /^[\w -]{1,30}$/u.test(plan) ? plan : null };
 }
 
-const REQUESTS = [
-  { jsonrpc: "2.0", id: 1, method: "initialize", params: { clientInfo: { name: "arbitra", version: "1.0.0" } } },
-  { jsonrpc: "2.0", method: "initialized" },
-  { jsonrpc: "2.0", id: 2, method: "account/rateLimits/read" },
-].map((request) => JSON.stringify(request)).join("\n") + "\n";
-/** Raised by the line reader to end the Codex server once its answer is in. */
-class Answered extends Error {}
-
 export interface UsageReadOptions {
   readonly lookup?: (name: string) => string | undefined;
   /** Replaces the native process runner, as the readiness probe's tests do. */
@@ -81,11 +74,7 @@ export async function readCodexUsage(options: UsageReadOptions = {}): Promise<Ve
     const { resolution } = await supportedCliExecutable(support, { platform: process.platform, lookup, nodeExecutable: hostNodeExecutable() }, command);
     if (!resolution.found) return { state: "not_read", reason: "Codex is not installed" };
     let reading: VendorUsage | null = null;
-    await runCliCommand(resolution.executable, ["app-server"], { ...command, session: { stdin: REQUESTS, timeoutMs: options.timeoutMs ?? CODEX_READ_TIMEOUT_MS, onLine: (line) => {
-      if (!line.startsWith("{\"id\":2,")) return;
-      reading = parseCodexRateLimits(line);
-      throw new Answered();
-    } } });
+    await askCodexServer(resolution.executable, { method: "account/rateLimits/read", timeoutMs: options.timeoutMs ?? CODEX_READ_TIMEOUT_MS, answer: (line) => { reading = parseCodexRateLimits(line); return null; } }, command);
     return reading ?? { state: "not_read", reason: "Codex did not give its usage windows" };
   } catch { return { state: "not_read", reason: "Codex could not be asked" }; }
 }

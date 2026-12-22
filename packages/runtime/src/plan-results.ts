@@ -36,6 +36,8 @@ export interface PlanResults {
 export interface PlanResultEntry {
   readonly issue: string; readonly title: string | null; readonly severity: string | null; readonly task: string | null; readonly result: string | null;
   readonly failedBefore: boolean | null; readonly test: string | null; readonly proof: string | null; readonly checkedEndToEnd: boolean | null;
+  /** Whether the summary counts it: within the rules, of an issue the plan holds, and the first for it. Any other is listed under `invalid`. */
+  readonly counted: boolean;
 }
 /** A defect the executor found while fixing that no issue named. */
 export interface FoundWhileFixingEntry {
@@ -158,7 +160,7 @@ export async function planResultRecord(repository: string, runId: string): Promi
     summary: summarise(read),
     issues: Object.freeze(read.entries.filter((entry) => typeof entry["issue"] === "string").map((entry): PlanResultEntry => Object.freeze({
       issue: String(entry["issue"]), title: text(entry["title"]), severity: text(entry["severity"]), task: text(entry["task"]), result: text(entry["result"]),
-      failedBefore: flag(entry["failedBefore"]), test: text(entry["test"]), proof: text(entry["proof"]), checkedEndToEnd: flag(entry["checkedEndToEnd"]) }))),
+      failedBefore: flag(entry["failedBefore"]), test: text(entry["test"]), proof: text(entry["proof"]), checkedEndToEnd: flag(entry["checkedEndToEnd"]), counted: read.counted.has(entry) }))),
     foundWhileFixing: Object.freeze(read.found.map((entry): FoundWhileFixingEntry => Object.freeze({
       title: text(entry["title"]) ?? "", severity: text(entry["severity"]), where: text(entry["where"]), result: text(entry["result"]),
       failedBefore: flag(entry["failedBefore"]), test: text(entry["test"]), proof: text(entry["proof"]) }))),

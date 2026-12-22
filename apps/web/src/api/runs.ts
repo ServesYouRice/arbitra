@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
+import type { FolderListing, FolderPlaces, FolderPlacesRequest, FolderRequest } from "@arbitra/schemas/repository-folders.js";
 import type { RunProgress } from "@arbitra/schemas/run-progress.js";
 import type { RunEvent } from "./sse.js";
 import type { WorkflowJson } from "../graph/layout.js";
 
+export type { FolderListing, FolderPlace, FolderRequest } from "@arbitra/schemas/repository-folders.js";
 export type { RunProgress } from "@arbitra/schemas/run-progress.js";
 /** What a plan's premise check found when it was saved: the things its prompts name, how many the code lacked, and in how many prompts. */
 export interface PremiseSummary { readonly named: number; readonly notFound: number; readonly prompts: number }
@@ -24,11 +26,14 @@ export interface PlanOutline {
   readonly alsoFound: number;
   readonly unverified: number;
 }
-/** What the executing agent wrote in the saved plan's results.json, entry by entry (`GET /handoff/runs/:id/results`). */
+/**
+ * What the executing agent wrote in the saved plan's results.json, entry by entry (`GET /handoff/runs/:id/results`). An
+ * issue's entry with `counted` false breaks the plan's rules, names an issue the plan does not hold or repeats one.
+ */
 export interface PlanResultRecord {
   readonly directory: string; readonly relative: string; readonly modifiedAt: string;
   readonly summary: { readonly issues: number; readonly reported: number; readonly results: Readonly<Record<string, number>>; readonly provenByFailingTest: number; readonly notProvenByTest: number; readonly checkedEndToEnd: number; readonly foundWhileFixing: { readonly reported: number; readonly provenByFailingTest: number }; readonly invalid?: number };
-  readonly issues: readonly { readonly issue: string; readonly title: string | null; readonly severity: string | null; readonly task: string | null; readonly result: string | null; readonly failedBefore: boolean | null; readonly test: string | null; readonly proof: string | null; readonly checkedEndToEnd: boolean | null }[];
+  readonly issues: readonly { readonly issue: string; readonly title: string | null; readonly severity: string | null; readonly task: string | null; readonly result: string | null; readonly failedBefore: boolean | null; readonly test: string | null; readonly proof: string | null; readonly checkedEndToEnd: boolean | null; readonly counted?: boolean }[];
   readonly foundWhileFixing: readonly { readonly title: string; readonly severity: string | null; readonly where: string | null; readonly result: string | null; readonly failedBefore: boolean | null; readonly test: string | null; readonly proof: string | null }[];
   /** Entries that break the rules the plan's `check-results.mjs` applies, each with what is wrong. Absent from an older server. */
   readonly invalid?: readonly { readonly entry: string; readonly problems: readonly string[] }[];
@@ -148,8 +153,10 @@ export class RunApi {
   writeShortSummary(runId: string): Promise<{ readonly status: "writing" }> { return this.request(`/helper/runs/${encodeURIComponent(runId)}/short-summary`, { method: "POST" }); }
   planResults(runId: string): Promise<{ readonly results: PlanResultRecord | null }> { return this.request(`/handoff/runs/${encodeURIComponent(runId)}/results`); }
   selectedRepository(): Promise<{ readonly repository: string }> { return this.request("/repositories/selected"); }
-  /** Opens the system's folder dialog on this machine (the control plane's); null when it was cancelled. */
-  pickRepository(): Promise<{ readonly path: string | null }> { return this.request("/repositories/pick", { method: "POST", body: "{}" }); }
+  /** The folders inside one folder of this computer, for the folder chooser; without a path, those where it opens. */
+  folders(request: FolderRequest): Promise<FolderListing> { return this.request("/repositories/folders", { method: "POST", body: JSON.stringify(request) }); }
+  /** Where else the folder chooser can start from: the person's own folder and the drives. */
+  folderPlaces(request: FolderPlacesRequest): Promise<FolderPlaces> { return this.request("/repositories/places", { method: "POST", body: JSON.stringify(request) }); }
   selectRepository(path: string): Promise<unknown> { return this.request("/repositories/select", { method: "POST", body: JSON.stringify({ path }) }); }
   preflight(config: unknown, repository = ""): Promise<PreflightResult> { return this.request("/preflight", { method: "POST", body: JSON.stringify(repository.trim() === "" ? { config } : { config, repository }) }); }
   estimate(configurationId: string, repository = ""): Promise<EstimateResource> { return this.request("/estimate", { method: "POST", body: JSON.stringify(runBody(configurationId, repository)) }); }

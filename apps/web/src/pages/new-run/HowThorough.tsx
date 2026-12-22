@@ -1,18 +1,19 @@
 import { useState, type ReactElement, type ReactNode } from "react";
 import { stableJson } from "../../graph/editor-model.js";
-import { effortFor } from "../run/models.js";
+import { effortFor, modelName } from "../run/models.js";
 import { aliasOf, COMPATIBLE_PRESETS, customProblem, effortChoices, effortLevel, optionName, optionValue, ROLE_STAGE, seatOptions, seatValue, withCustomModel, withSeatEffort, withSeatOption, withThirdFinder, type CustomModel, type Seat } from "./assign.js";
+import { runsThrough } from "./ChangeModels.js";
 import { DEPTHS, findersOf, isDepthLineup, withDepth, type Depth } from "./depth.js";
 import { getIn, setIn, type Draft } from "./draft.js";
 import { lineupRows, stepsOf, type StepSeat, type StepState } from "./lineup.js";
-import type { OfferedModels } from "./model-catalog.js";
+import { notListed, type OfferedModels } from "./model-catalog.js";
 import { routeOf, withRoute, type Route } from "./routes.js";
 import { pauseWords, usage, usageWords, windowSources, type UsageInput } from "./usage.js";
 import type { WindowsState } from "./windows.js";
 
 /** Each depth in a few words: what it is, and when to choose it. The models and efforts are read from the draft. */
 const CARDS: Readonly<Record<Depth, { readonly name: string; readonly when: string }>> = Object.freeze({
-  deep: { name: "Deep", when: "The strongest models at full effort: the lineup the measured runs used." },
+  deep: { name: "Deep", when: "The lineup the measured runs used, at full effort." },
   balanced: { name: "Balanced", when: "The same models at medium effort; Sonnet checks the medium issues. Faster, may miss more." },
   cheap: { name: "Cheap", when: "Lighter models find, merge and plan; Opus still checks the critical and high issues." },
 });
@@ -135,8 +136,9 @@ const seatWords = (seat: Seat, label?: string): string => seat.kind === "finder"
 
 /**
  * A seat's model and effort, chosen in place: the model from what the lineup reaches (grouped by the CLI or API that
- * reaches it), the effort in that model's own words. A seat whose models are the finders (the review round) has an
- * effort only.
+ * reaches it), the effort in that model's own words. The model the seat has stays its choice when the lists have it no
+ * longer, and says when this computer's Codex does not offer it. A seat whose models are the finders (the review round)
+ * has an effort only.
  */
 function SeatPicker({ draft, setDraft, seat, offered, words }: { readonly draft: Draft; readonly setDraft: (next: Draft) => void; readonly seat: Seat; readonly offered: OfferedModels; readonly words: string }): ReactElement {
   const [adding, setAdding] = useState(false);
@@ -155,12 +157,13 @@ function SeatPicker({ draft, setDraft, seat, offered, words }: { readonly draft:
   const stage = seat.kind === "finder" ? "discovery" : ROLE_STAGE[seat.role];
   const levels = effortChoices(draft, alias, offered);
   const inId = /-(low|medium|high)$/u.exec(modelId)?.[1];
-  const current = inId !== undefined && transport === "antigravity-cli" ? inId : effortLevel(draft, stage, alias) ?? effortFor(draft, alias, stage);
+  const asked = effortLevel(draft, stage, alias);
+  const current = inId !== undefined && transport === "antigravity-cli" ? inId : asked !== undefined && levels.includes(asked) ? asked : effortFor(draft, alias, stage);
   // The first two finders stay a Claude and a GPT model, so the depths apply; any other seat takes a model the person names.
   const named = !(seat.kind === "finder" && (seat.alias === "auditor-a" || seat.alias === "auditor-b"));
-  return <span className="seat">
+  return <span className="seat clips-select">
     <select aria-label={`model: ${words}`} value={value} onChange={(event) => { if (event.target.value === ADD) setAdding(true); else setDraft(withSeatOption(draft, seat, event.target.value, offered)); }}>
-      {listed ? null : <option value={value}>{modelId} (this lineup&apos;s)</option>}
+      {listed ? null : <option value={value}>{modelName(modelId)} ({notListed(transport, modelId, offered) ? `${runsThrough(transport)} does not offer it` : "this lineup's"})</option>}
       {groups.map((group) => <optgroup key={group.key} label={group.label}>
         {group.models.map((model) => <option key={model.modelId} value={optionValue(group, model.modelId)}>{optionName(group.transport, model)}</option>)}
       </optgroup>)}

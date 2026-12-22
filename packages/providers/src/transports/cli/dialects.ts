@@ -116,6 +116,14 @@ const CODEX = requireCliTransportSupport("codex-cli");
 const GEMINI = requireCliTransportSupport("gemini-cli");
 const ANTIGRAVITY = requireCliTransportSupport("antigravity-cli");
 
+/** What keeps Claude Code to itself: no tools, no MCP servers, and none of the operator's settings, CLAUDE.md, skills, plugins or hooks. Every call has these, and so has the one that asks for its models. */
+export const CLAUDE_ISOLATION: readonly string[] = Object.freeze(["--tools", "", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--setting-sources", "", "--safe-mode"]);
+/** No update, telemetry, memory or terminal title from a Claude Code arbitra runs. */
+export const CLAUDE_QUIET: Readonly<Record<string, string>> = Object.freeze({
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1",
+  CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_DISABLE_TERMINAL_TITLE: "1",
+});
+
 /** Claude Code saves no session unless the call starts one (`--session-id`) or continues one (`--resume`). */
 function sessionArguments(session: CliInvocationContext["session"]): readonly string[] {
   return session === undefined ? ["--no-session-persistence"] : session.resume ? ["--resume", session.id] : ["--session-id", session.id];
@@ -150,13 +158,11 @@ export const claudeCodeDialect: CliDialect = {
         : { ...(context.lookup("CLAUDE_CONFIG_DIR") === undefined ? {} : { CLAUDE_CONFIG_DIR: context.lookup("CLAUDE_CONFIG_DIR") ?? "" }) }),
       CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(context.request.maximumOutputTokens),
       MAX_THINKING_TOKENS: String(effort["thinkingTokens"] ?? 0),
-      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1",
-      CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_DISABLE_TERMINAL_TITLE: "1",
+      ...CLAUDE_QUIET,
     };
     const schema = context.nativeSchema && context.request.responseSchema !== undefined ? ["--json-schema", JSON.stringify(context.request.responseSchema)] : [];
     return {
-      arguments: ["-p", "--output-format", "stream-json", "--verbose", "--model", context.request.modelId, "--tools", "", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}",
-        "--setting-sources", "", "--safe-mode", ...sessionArguments(context.session), "--disable-slash-commands", "--system-prompt-file", join(context.control, "system.md"),
+      arguments: ["-p", "--output-format", "stream-json", "--verbose", "--model", context.request.modelId, ...CLAUDE_ISOLATION, ...sessionArguments(context.session), "--disable-slash-commands", "--system-prompt-file", join(context.control, "system.md"),
         ...(typeof effort["effort"] === "string" ? ["--effort", effort["effort"]] : []), ...schema],
       environment, stdin: context.prompt.body,
     };
