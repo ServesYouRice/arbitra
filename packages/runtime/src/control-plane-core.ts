@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import type { RunConfig } from "@arbitra/schemas/config.js";
 import type { Orchestrator, AddedFallbacks, CheckedSelection, RoleReassignment } from "./orchestrator.js";
 import { withIncrementalBase } from "./incremental-audit.js";
+import type { SeenOwner } from "./run-lease.js";
 
 /**
  * The server's port, satisfied by the same orchestrator the CLI uses.
@@ -82,6 +83,8 @@ export function controlPlaneCore(orchestrator: Orchestrator) {
       status: (id: string) => orchestrator.status(id),
       // arbitra has no accounts: whoever changes a run's limits on a resume came through the control plane (web app or HTTP API).
       resume: (id: string, body?: unknown) => orchestrator.resume(id, { by: "operator", ...raisedLimit(body), ...leftOut(body), ...belowPlanScope(body), ...reassigned(body), ...addedFallbacks(body), ...costCaps(body) }),
+      // The route's schema has checked the body: the owner the page showed.
+      takeOver: (id: string, body: unknown) => orchestrator.takeOver(id, body as SeenOwner),
       events: (id: string) => orchestrator.events(id),
       cancel: async (id: string) => orchestrator.cancel(id),
       respondCheckpoint: (id: string, checkpointId: string, body: unknown) => orchestrator.respondCheckpoint(id, checkpointId, body),

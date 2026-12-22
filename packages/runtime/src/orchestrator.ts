@@ -19,7 +19,7 @@ import { agentInstructionPaths, defaultGit, SNAPSHOT_FILE_LIMIT, SNAPSHOT_RULES,
 import { isTestPath, modulePartition } from "./discovery-scope.js";
 import { assertDiscoveryResumable } from "./model-discovery.js";
 import { listRunIds, RunStore, runsDirectoryOf, type ArtifactDescriptor, type StoredRunContext } from "./run-store.js";
-import { RunLeases, type RunOwner } from "./run-lease.js";
+import { RunLeases, type RunOwner, type SeenOwner } from "./run-lease.js";
 import { ModelAuditPipeline, validateModelAudit, type AuditUnitOptions } from "./model-pipeline.js";
 import { captureSnapshotIdentity, INCREMENTAL_CONTRACT_KIND, incrementalReport, incrementalRequestOf, IncrementalSeed, planIncrementalAudit, readIncrementalArtifact, SNAPSHOT_IDENTITY_KIND, snapshotChanges, withIncrementalBase, type IncrementalContract, type SnapshotIdentity } from "./incremental-audit.js";
 import type { TestSandbox } from "./test-sandbox.js";
@@ -648,6 +648,16 @@ export class Orchestrator {
    * `leaveOut` names finders the run goes on without (one whose provider's allowance is out for days), and
    * `skipBelowPlanScope` stops putting issues below the plan's minimum severity to the verifier.
    */
+  /**
+   * Frees a run another computer left owned, once a person has confirmed that its arbitra has stopped (`RunLeases.free`).
+   * Nothing is resumed: the run is only resumable here again.
+   */
+  async takeOver(runId: string, seen: SeenOwner): Promise<RunResource> {
+    await this.#requireRun(runId);
+    this.#leases.free(runId, seen);
+    return this.status(runId);
+  }
+
   async resume(runId: string, options: ResumeOptions = {}): Promise<RunResource> {
     this.#claim(runId, () => new Error(`RUN_ALREADY_LIVE:${runId}`));
     try { return await this.#resume(runId, options); }
