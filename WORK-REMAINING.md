@@ -1,6 +1,6 @@
 # Remaining work
 
-Updated December 21, 2026, on `main`. This file lists open work only, each item with its next step and its place in
+Updated December 22, 2026, on `main`. This file lists open work only, each item with its next step and its place in
 the order below; an item is deleted once it is done, and Git keeps its history. Run records and measurements are in
 [real-project runs](docs/qa/real-runs.md), phase status in the [completion plan](docs/completion-plan.md), the design
 review in the [design audit](docs/design-audit.md), the research behind the pipeline in [research](docs/research.md),
@@ -9,11 +9,10 @@ and how the project's own testing runs, the vendors' terms and how to pick the w
 
 ## State
 
-- **Releases:** v0.5.0 (November 25, ee364d4: the Windows exe, its SHA-256 and the source zip) is the latest: the run
-  helper's resumes, waits in place for a limit that resets soon, optional steps that no longer hold a run, eight calls
-  at a time, the Gemini fallback, API ↔ subscription fallbacks with a dollar cap, suggested answers to the plan's
-  blocking questions, GPT-6.2 Sol and Gemini 4 Argon. Work continues on `main`; [`TESTERS.md`](TESTERS.md) is the
-  testers' guide.
+- **Releases:** v0.6.0 (December 22: the Windows exe, its SHA-256 and the source zip) is the latest: the folder chooser
+  inside the page, the models Claude Code and Codex list, Just go, the reworked Issues, Plan and Results pages, a short
+  summary, plans saved whole, dollar limits held before a call, Feature runs that settle, and the run safety part of
+  the December 12 review. Work continues on `main`; [`TESTERS.md`](TESTERS.md) is the testers' guide.
 - **A social web app (Elixir and Next.js), November 1:** audited on v0.3.2 ([real runs](docs/qa/real-runs.md#the-runs)); its plan is in the owner's
   checkout, and the owner has started carrying it out. New projects come next: the owner would rather not run earlier ones again.
 - **memoria, November 10–11** (`run-bcd4fc1e`, 562 files, 87,971 lines by the run's preflight, tests left out):
