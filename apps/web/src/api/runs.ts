@@ -164,6 +164,8 @@ export class RunApi {
   status(runId: string): Promise<RunResource> { return this.request(`/runs/${encodeURIComponent(runId)}`); }
   /** `maximumTokens` raises the run's token limit before it resumes (a run paused on its budget). */
   resume(runId: string, maximumTokens?: number): Promise<RunResource> { return this.request(`/runs/${encodeURIComponent(runId)}/resume`, { method: "POST", ...(maximumTokens === undefined ? {} : { body: JSON.stringify({ maximumTokens }) }) }); }
+  /** Frees a run another computer left owned; `owner` is the one the person was shown, so no other is freed. */
+  takeOver(runId: string, { pid, host, since }: RunOwner): Promise<RunResource> { return this.request(`/runs/${encodeURIComponent(runId)}/take-over`, { method: "POST", body: JSON.stringify({ pid, host, since }) }); }
   cancel(runId: string): Promise<RunResource> { return this.request(`/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST" }); }
   /** A new audit of the run's project as it is now, with the run's own settings and the run as its incremental base: it reuses what the run finished. */
   startIncremental(baseRunId: string): Promise<RunResource> { return this.request(`/runs/${encodeURIComponent(baseRunId)}/incremental`, { method: "POST" }); }

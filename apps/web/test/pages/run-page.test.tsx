@@ -724,6 +724,30 @@ describe("the run page", () => {
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
   });
 
+  // Owner's decision, December 22, 2026: the page told a person to wait for a computer that would not come back.
+  it("takes over a run another computer left, only after a warning", async () => {
+    stubBrowser();
+    const owner = { pid: 4242, host: "studio", since: "2026-12-20T09:00:00.000Z", computer: "another" as const };
+    let owned = true;
+    const calls = stubControlPlane({ "GET /runs/run-1": () => resource({ state: "PEER_REVIEW_RUNNING", resumable: !owned, ...(owned ? { owner } : {}) }), "GET /runs/run-1/overview": overview({ state: "PEER_REVIEW_RUNNING", gate: null, live: false }),
+      "POST /runs/run-1/take-over": ({ body }: { body: unknown }) => { expect(body).toEqual({ pid: 4242, host: "studio", since: owner.since }); owned = false; return resource({ state: "PEER_REVIEW_RUNNING", resumable: true }); }, ...artifactRoutes("run-1") });
+    visit("?run=run-1");
+    render(<App />);
+    expect((await screen.findAllByText(/If that computer crashed or will not come back, use Take over at the top of the page\.$/u)).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+    expect(screen.getByRole("group", { name: "take over this run" }).textContent).toContain("make sure arbitra has stopped on studio");
+    // The safe choice has the focus, and leaves the run as it is.
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Leave it" }));
+    fireEvent.click(screen.getByRole("button", { name: "Leave it" }));
+    expect(screen.queryByRole("group", { name: "take over this run" })).toBeNull();
+    expect(calls).not.toContain("POST /runs/run-1/take-over");
+    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+    fireEvent.click(screen.getByRole("button", { name: "It has stopped, take over" }));
+    expect(await screen.findByRole("button", { name: "Resume" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
+    expect(calls).not.toContain("POST /runs/run-1/resume");
+  });
+
   it("says so in words when the run cannot be opened, with the recorded error one click down", async () => {
     stubBrowser();
     // The control plane answers an absent run with 404 (it answered 500 until October 25, 2026).

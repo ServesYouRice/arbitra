@@ -177,8 +177,11 @@ compared by the ID Linux and macOS draw at each start, and on Windows, which kee
 lease is freed only by its process's end or by an uptime shorter than when it was taken. Of any
 number of processes that find the same ended lease, only the one that holds its takeover, a
 second file beside it, moves it out of the way. A lease another computer left on a shared state
-directory is never taken: delete its file once that computer runs no arbitra. Taking a run over
-by hand from the page is a decision left to the owner. A run whose records cannot be read is
+directory is never taken by itself, since nothing here can tell whether that process still runs.
+Its run page offers Take over, which warns that work still going on there would be paid for
+twice and, once confirmed, frees the run (`POST /runs/:id/take-over`) without resuming it. The
+request names the owner the page showed, so a run another process has taken since is refused, as
+is one a living process of this computer holds. Deleting the lease file by hand does the same. A run whose records cannot be read is
 listed with the reason rather than dropped. An entry is recomputed only when the run's
 context, event log, artifact index or liveness changes, and at most eight runs are read at once. `GET /runs/:id/overview`
 adds the settings the run was created with from its stored context: scope, peer review policy

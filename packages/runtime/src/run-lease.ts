@@ -19,6 +19,9 @@ interface LeaseOwner {
 /** The live process that owns a run, as the page names it: on this computer or on another (a shared state folder). */
 export interface RunOwner { readonly pid: number; readonly host: string; readonly since: string; readonly computer: "this" | "another" }
 
+/** The owner a person was shown when they chose to free its run. */
+export type SeenOwner = Pick<RunOwner, "pid" | "host" | "since">;
+
 /**
  * Exclusive ownership of a run across processes: a CLI run and the server, or two servers, over one state directory.
  * Each process that makes a run live, resumes it or changes its decisions holds `<state>/run-owners/<runId>.json`,
@@ -27,8 +30,8 @@ export interface RunOwner { readonly pid: number; readonly host: string; readonl
  * over one state directory both resumed the same discovery unit and each finder was called twice.
  *
  * Recovery: a lease names its process. When that process has ended on this computer the next claim takes it over. A
- * lease left by another computer (a state directory on a shared drive) is never taken; delete its file once that
- * computer no longer runs arbitra.
+ * lease left by another computer (a state directory on a shared drive) is never taken by itself: this computer cannot
+ * tell whether that process still runs. A person who knows it has stopped frees the run from its page (`free`).
  */
 export class RunLeases {
   readonly #directory: string;
@@ -68,18 +71,43 @@ export class RunLeases {
       if (found === undefined) continue;
       const holder = this.#living(found);
       if (holder !== null) throw ownedElsewhere(runId, holder);
-      // Named by the file and by what it holds, so a takeover's own takeover is another file even where both were cut short.
-      const takeover = `${this.#path(runId)}.${createHash("sha256").update(`${basename(path)}\n${found?.token ?? ""}`).digest("hex").slice(0, 32)}.takeover`;
-      this.#take(runId, takeover, temporary);
-      try {
-        const now = readOwner(path);
-        if (now === undefined || now?.token !== found?.token) continue;
-        // Renamed before it is deleted: on Windows a file another process is reading keeps its name until it is closed.
-        renameSync(path, `${temporary}.ended`);
-        removeFile(`${temporary}.ended`);
-      } finally { removeFile(takeover); }
+      this.#moveAway(runId, path, found, temporary);
     }
     throw ownedElsewhere(runId, null);
+  }
+
+  /** Moves `found` out of `path` under its takeover, unless another process has moved or replaced it since. */
+  #moveAway(runId: string, path: string, found: LeaseOwner | null, temporary: string): void {
+    // Named by the file and by what it holds, so a takeover's own takeover is another file even where both were cut short.
+    const takeover = `${this.#path(runId)}.${createHash("sha256").update(`${basename(path)}\n${found?.token ?? ""}`).digest("hex").slice(0, 32)}.takeover`;
+    this.#take(runId, takeover, temporary);
+    try {
+      const now = readOwner(path);
+      if (now === undefined || now?.token !== found?.token) return;
+      // Renamed before it is deleted: on Windows a file another process is reading keeps its name until it is closed.
+      renameSync(path, `${temporary}.ended`);
+      removeFile(`${temporary}.ended`);
+    } finally { removeFile(takeover); }
+  }
+
+  /**
+   * Frees a run another computer holds, on the word of a person that its arbitra has stopped (owner's decision,
+   * December 22, 2026). Nothing here can check that word: a process still at work there is not stopped, and a resume here
+   * would pay for its calls again. Only the owner the person was shown (`seen`) is freed; a run some other process has
+   * taken since is refused (409), and so is one a living process of this computer holds. One nobody holds is left as it is.
+   */
+  free(runId: string, seen: SeenOwner): void {
+    const path = this.#path(runId);
+    const found = readOwner(path);
+    const holder = this.#held.has(runId) ? null : this.#living(found);
+    if (found === undefined || found === null || holder === null) return;
+    if (holder.computer === "this" || holder.pid !== seen.pid || holder.host !== seen.host || holder.since !== seen.since) throw ownedElsewhere(runId, holder);
+    const token = randomUUID();
+    const temporary = `${path}.${token}.tmp`;
+    try {
+      writeFileSync(temporary, JSON.stringify({ ...this.#computer.owner(process.pid), since: new Date().toISOString(), token }), { encoding: "utf8", flag: "wx" });
+      this.#moveAway(runId, path, found, temporary);
+    } finally { removeFile(temporary); }
   }
 
   /** Gives the run up, if this process holds it; a lease another process took over since is left alone. */

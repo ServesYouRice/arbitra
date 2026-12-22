@@ -69,6 +69,52 @@ describe("one owner per run across orchestrators", () => {
     await writeFile(join(f.root, ".runs", "run-owners", `${failed.runId}.json`), JSON.stringify({ pid: 1, host: `${hostname()}-elsewhere`, since: new Date().toISOString(), token: "elsewhere" }));
     await expect(f.orchestrator().resume(failed.runId)).rejects.toThrow(`RUN_OWNED_ELSEWHERE:${failed.runId}: the run is open in arbitra on ${hostname()}-elsewhere (1)`);
   });
+
+  // Owner's decision, December 22, 2026: a run left by another computer that crashed stayed locked, with no way on from the page.
+  it("frees a run another computer left once a person says it has stopped, and only that owner's", async () => {
+    const f = await incrementalFixture(tree); cleanups.push(f.cleanup);
+    f.fail("src/alpha.ts");
+    const failed = await f.orchestrator().run(f.config);
+    f.recover();
+    const owners = join(f.root, ".runs", "run-owners");
+    await mkdir(owners, { recursive: true });
+    const hold = (since: string): Promise<void> => writeFile(join(owners, `${failed.runId}.json`), JSON.stringify({ pid: 1, host: `${hostname()}-elsewhere`, since, token: since }));
+    await hold("2026-12-20T09:00:00.000Z");
+    const next = f.orchestrator();
+    const seen = (await next.status(failed.runId)).owner;
+    if (seen === undefined) throw new Error("the run names no owner");
+    expect(seen.computer).toBe("another");
+    // That computer came back and took the run again after the page was read.
+    await hold("2026-12-20T10:00:00.000Z");
+    await expect(next.takeOver(failed.runId, seen)).rejects.toMatchObject({ statusCode: 409 });
+    expect((await next.status(failed.runId)).resumable).toBe(false);
+    const now = (await next.status(failed.runId)).owner;
+    if (now === undefined) throw new Error("the run names no owner");
+    const calls = f.calls.length;
+    const freed = await next.takeOver(failed.runId, now);
+    expect(freed).toMatchObject({ state: "FAILED", resumable: true });
+    expect(freed.owner).toBeUndefined();
+    expect(await readdir(owners)).toEqual([]);
+    // Freeing it starts nothing: the calls come with the resume.
+    expect(f.calls.length).toBe(calls);
+    await next.resume(failed.runId);
+    expect((await next.wait(failed.runId)).state).toBe("COMPLETED");
+  });
+
+  it("never frees a run a living process of this computer holds", async () => {
+    const f = await incrementalFixture(tree); cleanups.push(f.cleanup);
+    const release = f.hold("src/alpha.ts");
+    const first = f.orchestrator();
+    const started = await first.start(f.config);
+    const second = f.orchestrator();
+    await expect.poll(async () => (await second.status(started.runId)).state, { timeout: 10_000 }).not.toBe("CREATED");
+    const owner = (await second.status(started.runId)).owner;
+    if (owner === undefined) throw new Error("the run names no owner");
+    await expect(second.takeOver(started.runId, owner)).rejects.toMatchObject({ statusCode: 409 });
+    expect((await second.status(started.runId)).resumable).toBe(false);
+    release();
+    expect((await first.wait(started.runId)).state).toBe("COMPLETED");
+  });
 });
 
 // Second check, December 21, 2026: a new run was claimed only after it had begun. Where the claim failed (a full disk, no
