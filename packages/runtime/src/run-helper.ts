@@ -7,7 +7,7 @@ import { AFTER_RESET_MS } from "@arbitra/schemas/provider-execution.js";
 import { readFailure, readResumeRefusal, type FailureKind, type FailureReading } from "./failure-kinds.js";
 import type { RunObserver } from "./orchestrator.js";
 import { atomicJson, RunStore, runsDirectoryOf } from "./run-store.js";
-import { readUsageWindows, type UsageWindow, type UsageWindows, type VendorUsage } from "./usage-windows.js";
+import { hasUsageRoom, readUsageWindows, type UsageWindow, type UsageWindows, type VendorUsage } from "./usage-windows.js";
 
 /**
  * The run helper (WORK-REMAINING, "Run helper", step 2): it follows each run this process starts or resumes, and when
@@ -15,6 +15,9 @@ import { readUsageWindows, type UsageWindow, type UsageWindows, type VendorUsage
  *
  * - a usage limit waits until its reset (a minute after it), and with no reset given, until the vendor's usage
  *   window has room (usage-windows.ts); a window that cannot be read is left to the owner;
+ * - a wait of more than about an hour also looks every hour whether the vendor's limit reset early, and resumes once it
+ *   has room. Observed live (a real-project audit, November 22, 2026): Claude's weekly limit reset five days before it
+ *   was due, and the run waited 13 hours more, until its owner resumed it;
  * - a time-out or a provider failure waits a few minutes;
  * - at most two automatic resumes per run after a time-out or a failure, none for one that came back after a resume,
  *   and none for a run the owner cancelled;
@@ -170,6 +173,8 @@ export interface HelperWait {
   readonly kind: FailureKind | "unknown";
   readonly rule: string;
   readonly vendor?: "codex" | "claude";
+  /** Until `until`, it looks every hour whether `vendor`'s limit reset early (`EARLY_LOOK_MS`). Absent: it only waits. */
+  readonly looks?: true;
   /**
    * For a usage limit: the reset it waits for (null when the provider gave none), and how many of the helper's resumes
    * for this limit, the last ones in a row, no model call was answered after. Absent in a wait recorded before
@@ -189,6 +194,8 @@ export interface LimitResume {
   readonly resetsAt: string | null;
   readonly calls: number | null;
   readonly idle: number;
+  /** Resumed before that reset, because the vendor's limit had room again. */
+  readonly early?: true;
 }
 /**
  * The helper's record of one run, in `helper-actions.json` beside its events. A record written before November 21,
@@ -227,6 +234,8 @@ export const RETRY_WAIT_MS = 5 * 60_000;
 export { AFTER_RESET_MS };
 /** How often a full usage window with no reset time is read again. */
 export const WINDOW_RECHECK_MS = 30 * 60_000;
+/** How often a wait for a usage limit's reset looks whether it reset early. */
+export const EARLY_LOOK_MS = 60 * 60_000;
 /** Seven days covers a weekly allowance; a reset further away is left to the owner. */
 export const MAXIMUM_WAIT_MS = 7 * 24 * 3_600_000;
 const MAXIMUM_TIMER_MS = 2_147_483_647;
@@ -242,6 +251,8 @@ export interface RunHelperOptions {
   readonly settings?: HelperSettings;
   /** What the vendors' usage windows say now; `readUsageWindows` by default. */
   readonly windows?: () => Promise<UsageWindows>;
+  /** Whether a vendor's limit has room now, asked every hour of a long wait; `hasUsageRoom` by default. */
+  readonly hasRoom?: (vendor: "codex" | "claude") => Promise<boolean>;
   /** Reads a stop no rule names; none is built yet, so such a stop is unknown. */
   readonly reader?: StopReader;
   /**
@@ -256,6 +267,7 @@ export class RunHelper {
   readonly #clock: HelperClock;
   readonly #settings: HelperSettings;
   readonly #windows: () => Promise<UsageWindows>;
+  readonly #hasRoom: (vendor: "codex" | "claude") => Promise<boolean>;
   readonly #reader: StopReader | undefined;
   readonly #completed: ((runId: string) => Promise<void>) | undefined;
   readonly #runs: string;
@@ -266,6 +278,8 @@ export class RunHelper {
   readonly #resuming = new Set<string>();
   /** Each run's work is done one piece at a time. */
   readonly #queues = new Map<string, Promise<unknown>>();
+  /** The hourly looks under way (`#look`), by run. */
+  readonly #looking = new Map<string, Promise<void>>();
   #unobserve: (() => void) | null = null;
 
   constructor(options: RunHelperOptions) {
@@ -273,6 +287,7 @@ export class RunHelper {
     this.#clock = options.clock ?? SYSTEM_CLOCK;
     this.#settings = options.settings ?? settingsFile(options.orchestrator.stateDirectory);
     this.#windows = options.windows ?? (() => readUsageWindows());
+    this.#hasRoom = options.hasRoom ?? ((vendor) => hasUsageRoom(vendor));
     this.#reader = options.reader;
     this.#completed = options.completed;
     this.#runs = runsDirectoryOf(options.orchestrator.stateDirectory);
@@ -290,7 +305,7 @@ export class RunHelper {
     });
     for (const runId of await this.#orchestrator.runIds()) {
       const record = await this.#load(runId).catch(() => null);
-      if (record !== null && record.wait !== null && !record.cancelled) this.#schedule(runId, record.wait.until);
+      if (record !== null && record.wait !== null && !record.cancelled) this.#schedule(runId, record.wait);
     }
   }
 
@@ -306,6 +321,7 @@ export class RunHelper {
 
   /** Settles once every piece of work already queued for the run is done (for tests and shutdown). */
   async idle(runId: string): Promise<void> {
+    await this.#looking.get(runId);
     for (let queued = this.#queues.get(runId); queued !== undefined; queued = this.#queues.get(runId)) {
       await queued.catch(() => undefined);
       if (this.#queues.get(runId) === queued) return;
@@ -374,19 +390,23 @@ export class RunHelper {
     if (!await this.#enabled(runId)) return await leave("Automatic resume is off for this run, so it waits for you.");
     const key = stopKey(reading);
     let limit: HelperWait["limit"];
+    let waited: FailureReading = reading; let mayLook = true;
     if (reading.rule === "usage-limit") {
       const decided = await this.#limitStop(runId, record, key, reading.resetsAt);
       if ("leave" in decided) return await leave(decided.leave);
-      limit = { resetsAt: reading.resetsAt, idle: decided.idle };
+      mayLook = decided.mayLook;
+      waited = { ...reading, resetsAt: decided.resetsAt };
+      limit = { resetsAt: decided.resetsAt, idle: decided.idle };
     } else {
       if (record.resumedFor.filter((resumed) => !isLimitStop(resumed)).length >= MAXIMUM_AUTOMATIC_RESUMES) return await leave(`The helper has resumed this run ${MAXIMUM_AUTOMATIC_RESUMES} times already after a time-out or a failure, so it waits for you.`);
       if (record.resumedFor.includes(key)) return await leave("The same stop came back after the helper resumed the run, so another resume would likely repeat it.");
     }
-    const plan = await this.#waitFor(reading);
+    const plan = await this.#waitFor(waited);
     if ("leave" in plan) return await leave(plan.leave);
-    const wait: HelperWait = { ...read, until: plan.until, then: plan.then, stopIndex: stop.index, stop: key, ...(plan.vendor === undefined ? {} : { vendor: plan.vendor }), ...(limit === undefined ? {} : { limit }) };
-    await this.#act(runId, { ...handled, wait }, { ...read, action: "wait", result: plan.result, until: plan.until });
-    this.#schedule(runId, plan.until);
+    const looks = mayLook && plan.vendor !== undefined && plan.then === "resume" && Date.parse(plan.until) - this.#clock.now() > EARLY_LOOK_MS + RETRY_WAIT_MS;
+    const wait: HelperWait = { ...read, until: plan.until, then: plan.then, stopIndex: stop.index, stop: key, ...(plan.vendor === undefined ? {} : { vendor: plan.vendor }), ...(looks ? { looks } : {}), ...(limit === undefined ? {} : { limit }) };
+    await this.#act(runId, { ...handled, wait }, { ...read, action: "wait", result: looks ? plan.result.replace(/\.$/u, ", and looks every hour whether it reset early.") : plan.result, until: plan.until });
+    this.#schedule(runId, wait);
   }
 
   async #readUnnamed(stop: { readonly state: string; readonly reason: string }): Promise<FailureKind | "unknown"> {
@@ -400,19 +420,27 @@ export class RunHelper {
    * it is told apart from the one the helper last resumed for by its reset, not by its rule and provider. Observed live
    * (a real-project audit, November 21, 2026): the helper resumed a run after Codex's five-hour limit, and when the next
    * window filled hours later, left the run to the owner as "the same stop".
+   *
+   * A limit met again after an early resume had not reset for the run's own model (Claude has weekly limits by model): the
+   * run waits for the reset it was to wait for (`resetsAt`), with no more looks (`mayLook`), and that resume does not count.
    */
-  async #limitStop(runId: string, record: HelperRecord, key: string, resetsAt: string | null): Promise<{ readonly idle: number } | { readonly leave: string }> {
+  async #limitStop(runId: string, record: HelperRecord, key: string, resetsAt: string | null): Promise<{ readonly idle: number; readonly resetsAt: string | null; readonly mayLook: boolean } | { readonly leave: string }> {
     const last = limitResumes(record).findLast(({ stop }) => stop === key);
-    if (last === undefined) return { idle: 0 };
+    const another = { idle: 0, resetsAt, mayLook: true };
+    if (last === undefined) return another;
     const answered = await this.#answeredSince(runId, last.calls);
+    if (last.early === true) {
+      const same = resetsAt !== null && last.resetsAt !== null && Math.abs(Date.parse(resetsAt) - Date.parse(last.resetsAt)) <= AFTER_RESET_MS;
+      return answered && !same ? another : { idle: last.idle, resetsAt: resetsAt ?? last.resetsAt, mayLook: false };
+    }
     if (resetsAt !== null && last.resetsAt !== null) {
       // A reset a little later is the same one, reckoned again from the provider's time, or a reset come late.
       if (Date.parse(resetsAt) <= Date.parse(last.resetsAt) + AFTER_RESET_MS) return { leave: "The limit came back with the same reset after the helper resumed the run, so another resume would likely repeat it." };
     } else if (!answered) return { leave: "The limit came back before any call was answered since the helper resumed the run, so another resume would likely repeat it." };
-    if (answered) return { idle: 0 };
+    if (answered) return another;
     const idle = last.idle + 1;
     if (idle >= MAXIMUM_IDLE_LIMIT_RESUMES) return { leave: `The helper resumed this run ${idle} times in a row after a usage limit with no call answered since, so it waits for you.` };
-    return { idle };
+    return { ...another, idle };
   }
 
   /** Whether a model call was answered after the run had traced `calls` of them; unknown (null) reads as none. */
@@ -437,12 +465,12 @@ export class RunHelper {
   async #waitFor(reading: FailureReading): Promise<{ readonly until: string; readonly then: HelperWait["then"]; readonly result: string; readonly vendor?: HelperWait["vendor"] } | { readonly leave: string }> {
     const now = this.#clock.now();
     if (reading.rule !== "usage-limit") return { until: iso(now + RETRY_WAIT_MS), then: "resume", result: `The helper resumes the run ${RETRY_WAIT_MS / 60_000} minutes after it stopped.` };
+    const vendor = vendorOf(reading.cli);
     if (reading.resetsAt !== null) {
       const until = Date.parse(reading.resetsAt) + AFTER_RESET_MS;
       if (until - now > MAXIMUM_WAIT_MS) return { leave: "The limit resets more than a week from now, so the run waits for you." };
-      return { until: iso(until), then: "resume", result: "The helper resumes the run a minute after the limit resets." };
+      return { until: iso(until), then: "resume", result: "The helper resumes the run a minute after the limit resets.", ...(vendor === null ? {} : { vendor }) };
     }
-    const vendor = vendorOf(reading.cli);
     if (vendor === null) return { leave: "The provider gave no reset time, and arbitra cannot read this limit's usage window, so the run waits for you: resume it once the limit has reset." };
     const window = await this.#window(vendor, now);
     return "leave" in window ? window : { ...window, vendor };
@@ -463,17 +491,34 @@ export class RunHelper {
     return { until: iso(now + WINDOW_RECHECK_MS), then: "check-window", result: "The usage window is full and gives no reset time, so the helper reads it again in half an hour." };
   }
 
-  #schedule(runId: string, until: string): void {
+  /** Wakes the helper at the end of a wait, or in an hour when it looks for an early reset and the end is further away. */
+  #schedule(runId: string, wait: HelperWait): void {
     const previous = this.#timers.get(runId);
     if (previous !== undefined) this.#clock.clearTimer(previous);
+    const left = Date.parse(wait.until) - this.#clock.now();
+    const looks = wait.looks === true && left > EARLY_LOOK_MS + RETRY_WAIT_MS;
     const timer = this.#clock.setTimer(() => {
       if (this.#timers.get(runId) === timer) this.#timers.delete(runId);
-      void this.#serial(runId, () => this.#wake(runId)).catch(() => undefined);
-    }, Date.parse(until) - this.#clock.now());
+      if (!looks) { void this.#serial(runId, () => this.#wake(runId)).catch(() => undefined); return; }
+      // A look that fails (a file another program holds) is not the end of the wait.
+      const looking = this.#look(runId, wait).catch(() => { if (this.#unobserve !== null && !this.#timers.has(runId)) this.#schedule(runId, wait); })
+        .finally(() => { if (this.#looking.get(runId) === looking) this.#looking.delete(runId); });
+      this.#looking.set(runId, looking);
+    }, looks ? EARLY_LOOK_MS : left);
     this.#timers.set(runId, timer);
   }
 
-  async #wake(runId: string): Promise<void> {
+  /**
+   * Asks whether the vendor's limit has room before its reset. A CLI can take a minute to answer, so it is asked outside the
+   * run's queue: the owner's cancel or resume meanwhile is not held up, and ends the wait before the answer is acted on.
+   */
+  async #look(runId: string, wait: HelperWait): Promise<void> {
+    const room = wait.vendor !== undefined && await this.#enabled(runId) && await this.#hasRoom(wait.vendor).catch(() => false);
+    if (this.#unobserve !== null) await this.#serial(runId, () => this.#wake(runId, room ? wait.stopIndex : null));
+  }
+
+  /** Ends a wait that is over, or one whose limit has room early: `room` is the stop that limit made, as another may be waited for since. */
+  async #wake(runId: string, room: number | null = null): Promise<void> {
     const record = await this.#load(runId);
     const wait = record.wait;
     if (wait === null || record.cancelled) return;
@@ -482,13 +527,17 @@ export class RunHelper {
     const stop = await this.#stop(runId);
     // The run went on, or stopped again since, before the wait ended: the wait is for a stop that is no longer there.
     if (stop === null || stop.index !== wait.stopIndex) return await this.#save(runId, { ...ended, actions: [...record.actions, { ...read, at: iso(this.#clock.now()), action: "wait-ended", result: "The run was no longer stopped where the helper was waiting." }] });
+    const early = this.#clock.now() < Date.parse(wait.until);
+    // The switch counts when the wait ends; before that only room again ends it.
+    if (early && !(room === wait.stopIndex && await this.#enabled(runId))) return this.#schedule(runId, wait);
     if (!await this.#enabled(runId)) return await this.#act(runId, ended, { ...read, action: "leave", result: "Automatic resume was turned off during the wait, so the run waits for you." });
     if (wait.then === "check-window" && wait.vendor !== undefined) {
       const window = await this.#window(wait.vendor, this.#clock.now());
       if ("leave" in window) return await this.#act(runId, ended, { ...read, action: "leave", result: window.leave });
       if (window.then === "check-window" || Date.parse(window.until) > this.#clock.now() + RETRY_WAIT_MS) {
-        await this.#act(runId, { ...record, wait: { ...wait, until: window.until, then: window.then } }, { ...read, action: "wait", result: window.result, until: window.until });
-        return this.#schedule(runId, window.until);
+        const next: HelperWait = { ...wait, until: window.until, then: window.then };
+        await this.#act(runId, { ...record, wait: next }, { ...read, action: "wait", result: window.result, until: window.until });
+        return this.#schedule(runId, next);
       }
     }
     const resumed: HelperRecord = { ...ended, resumes: record.resumes + 1, resumedFor: [...record.resumedFor, wait.stop] };
@@ -496,8 +545,8 @@ export class RunHelper {
     else {
       // A wait recorded before limits were told apart by their reset reads its reset from the reason.
       const limit = wait.limit ?? { resetsAt: resetOf(wait.reason), idle: 0 };
-      const resume: LimitResume = { at: iso(this.#clock.now()), stop: wait.stop, resetsAt: limit.resetsAt, calls: await this.#calls(runId), idle: limit.idle };
-      await this.#act(runId, { ...resumed, limitResumes: [...limitResumes(record), resume] }, { ...read, action: "resume", result: limit.resetsAt === null ? "The helper resumed the run once the usage window had room." : "The helper resumed the run after the usage limit reset." });
+      const resume: LimitResume = { at: iso(this.#clock.now()), stop: wait.stop, resetsAt: limit.resetsAt, calls: await this.#calls(runId), idle: limit.idle, ...(early ? { early } : {}) };
+      await this.#act(runId, { ...resumed, limitResumes: [...limitResumes(record), resume] }, { ...read, action: "resume", result: early ? "The helper resumed the run before the limit was due to reset: it had room again." : limit.resetsAt === null ? "The helper resumed the run once the usage window had room." : "The helper resumed the run after the usage limit reset." });
     }
     this.#resuming.add(runId);
     try { await this.#orchestrator.resume(runId); }
