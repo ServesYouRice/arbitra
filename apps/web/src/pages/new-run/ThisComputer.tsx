@@ -1,14 +1,14 @@
 import type { ReactElement } from "react";
 import type { ApiKeyCheck } from "../../api/runs.js";
-import type { OfferedModels } from "./model-catalog.js";
+import { choiceName, latestOf, type OfferedModel, type OfferedModels } from "./model-catalog.js";
 import { codexWords, type WindowsState } from "./windows.js";
 
-export interface DetectedCli { readonly transport: string; readonly name: string; readonly state: string; readonly version: string | null; readonly note: string; readonly fix: string | null; readonly path?: string | null; readonly models?: readonly { readonly id: string; readonly name: string }[]; readonly caution?: string; readonly others?: readonly { readonly path: string; readonly version: string | null }[] }
+export interface DetectedCli { readonly transport: string; readonly name: string; readonly state: string; readonly version: string | null; readonly note: string; readonly fix: string | null; readonly path?: string | null; readonly models?: readonly OfferedModel[]; readonly caution?: string; readonly others?: readonly { readonly path: string; readonly version: string | null }[] }
 /** Whether a run keeps this computer awake (`held`, `ready`), or why not (`unavailable`, `failed`); null from an arbitra that holds nothing. */
 export interface KeepAwakeState { readonly state: "held" | "ready" | "unavailable" | "failed"; readonly tool: string | null; readonly detail: string }
 export interface DetectedEnvironment { readonly build: string; readonly checkedAt?: string; readonly clis: readonly DetectedCli[]; readonly apiKeys: Readonly<Record<string, boolean>>; readonly keepAwake?: KeepAwakeState | null }
 
-/** The models this machine can run, found without a model call: the lists the CLIs give (only Antigravity gives one). */
+/** The models this machine can run, found without a model call: the lists the CLIs give. */
 export function offeredModels(environment: DetectedEnvironment | null): OfferedModels {
   return Object.fromEntries((environment?.clis ?? []).flatMap(({ transport, models }) => models === undefined ? [] : [[transport, models]]));
 }
@@ -74,6 +74,12 @@ function KeyRows({ keyVariables, keyChecks }: { readonly keyVariables: readonly 
   })}</>;
 }
 
+/** What a CLI offers, in a few names: Antigravity's Gemini models (arbitra uses no other there), and of Claude Code's and Codex's the newest of each line. */
+function offersWords({ transport, models = [] }: DetectedCli): string {
+  const named = transport === "antigravity-cli" ? models.filter(({ id }) => /gemini|argon/iu.test(id)).map(({ name }) => name) : latestOf(models).map(({ id, name }) => choiceName({ modelId: id, name }));
+  return named.length === 0 ? "" : `offers ${named.join(", ")}`;
+}
+
 /**
  * This computer: one row per CLI arbitra looked for, with its version, whether it is signed in, what it offers and
  * whether the lineup uses it. How to install one that is missing, where each was found, and how models are found and
@@ -85,12 +91,12 @@ export function ThisComputer({ environment, failure, transports, keyVariables, k
       : environment === null ? <p className="state" data-state="unexamined" role="status">Looking for the CLIs on this computer</p>
       : <div className="table-scroll"><table aria-label="CLIs on this computer" className="table computer-table"><tbody>{environment.clis.map((cli) => {
         const used = transports.has(cli.transport);
-        const gemini = (cli.models ?? []).filter(({ id }) => /gemini|argon/iu.test(id));
+        const offers = offersWords(cli);
         return <tr data-ready={cli.state === "ready"} data-used={used} key={cli.name}>
           <th scope="row">{cli.name}{cli.version === null ? "" : ` ${cli.version}`}</th>
           <td className="state" data-state={cli.state === "ready" ? "verified" : used ? "refuted" : "degraded"}>{cli.state === "ready" ? cli.note : cli.state.replaceAll("_", " ")}
             {cli.fix === null ? null : <details className="fold"><summary>how to fix</summary><span className="field__hint">{cli.fix}</span></details>}</td>
-          <td>{gemini.length === 0 ? "" : `offers ${gemini.map(({ name }) => name).join(", ")}`}</td>
+          <td>{offers}</td>
           <td className={used ? undefined : "muted"}>{used ? "in this lineup" : "not in this lineup"}</td>
         </tr>;
       })}<KeyRows keyVariables={keyVariables} keyChecks={keyChecks} />
@@ -99,7 +105,7 @@ export function ThisComputer({ environment, failure, transports, keyVariables, k
     {environment === null ? null : <details className="fold">
       <summary>Where each was found, and how models are found and chosen</summary>
       <ul className="plain-list computer-paths">{environment.clis.filter(({ path }) => typeof path === "string").map(({ name, path, others }) => <li key={name}>{name} · <code>{path}</code>{(others ?? []).map((other) => <span key={other.path}>; also {other.version ?? "a version it did not report"} at <code>{other.path}</code>, not used</span>)}</li>)}</ul>
-      <p className="note">arbitra asks each CLI on this computer for its version and whether it is signed in; no model is called. Each API key goes only to its own provider, which is asked on its models list whether it takes the key and knows each model; that is not a model call and costs nothing, and it cannot tell whether the account has credit. Of several copies of one CLI it uses the newest it supports: an older copy, such as the one inside the ChatGPT app, may not know the newest models. Claude Code and Codex do not list their models, so their choices are the models arbitra knows to work through them. Antigravity lists the models your account can use, and only its Gemini models are offered, so a third finder stays independent of Claude and GPT.</p>
+      <p className="note">arbitra asks each CLI on this computer for its version, whether it is signed in and which models it offers; no model is called. Each API key goes only to its own provider, which is asked on its models list whether it takes the key and knows each model; that is not a model call and costs nothing, and it cannot tell whether the account has credit. Of several copies of one CLI it uses the newest it supports: an older copy, such as the one inside the ChatGPT app, may not know the newest models. For Claude Code and Codex the choices are the models arbitra knows to work through them, with any newer one the CLI lists; a model Codex does not list is left out, and one it lists that arbitra has no measurements for says so. Antigravity lists the models your account can use, and only its Gemini models are offered, so a third finder stays independent of Claude and GPT.</p>
       <p className="note">{subscription ? "Each card names the model and effort of every step, in the CLI's own effort word; the steps below change any of them. Opus 5.5 always checks the critical and high issues; Gemini only ever does optional work." : "This lineup names its own models; the steps below and Change models pick others."} The usage windows (five-hour, weekly) are what the vendor's own meter says now, read without a model call; arbitra does not know your plan, so the warning under the estimate is from what was measured on one.</p>
     </details>}
   </div>;

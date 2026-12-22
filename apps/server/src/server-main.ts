@@ -2,7 +2,7 @@ import { Orchestrator } from "@arbitra/runtime/orchestrator.js";
 import { controlPlaneCore } from "@arbitra/runtime/control-plane-core.js";
 import { existsSync } from "node:fs";
 import { arbitraBuild, detectEnvironment, type DetectedEnvironment } from "@arbitra/runtime/environment.js";
-import { pickFolder } from "./folder-picker.js";
+import { LocalFolders } from "./folders.js";
 import { registerHandoffRoutes } from "./handoff.js";
 import { registerSettingsRoutes } from "./settings.js";
 import { registerShortSummaryRoutes } from "./short-summary.js";
@@ -55,7 +55,8 @@ export async function serve(): Promise<Serving> {
   const summaries = new ShortSummaries({ orchestrator });
   const helper = new RunHelper({ orchestrator, completed: (runId) => summaries.completed(runId) });
   await helper.start();
-  const app = buildServer(controlPlaneCore(orchestrator));
+  // The folders of this computer are the local app's to list (New run's folder chooser), so they join the core here.
+  const app = buildServer({ ...controlPlaneCore(orchestrator), folders: new LocalFolders() });
   app.addHook("onClose", async () => { helper.stop(); await summaries.close(); });
   // The built web app is served from the same address when it exists (`pnpm build` makes it); ARBITRA_WEB_DIST names
   // another build, and an empty value leaves the control plane alone, as for the Vite dev server.
@@ -85,7 +86,6 @@ export async function serve(): Promise<Serving> {
   registerSettingsRoutes(app, orchestrator.stateDirectory);
   // The short summary's sentences, when the Summary asks for them.
   registerShortSummaryRoutes(app, summaries);
-  app.post("/repositories/pick", async () => ({ path: await pickFolder("Choose the project folder for arbitra to read") }));
   app.get<{ Params: { runId: string } }>("/diagnostics/runs/:runId", async (request, reply) => {
     const text = await runReport(orchestrator, request.params.runId, await environment.catch(() => null), build);
     return reply.type("text/plain; charset=utf-8").send(text);

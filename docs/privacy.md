@@ -50,6 +50,11 @@ Checked against the code on October 24, 2026.
   held through dispatch even if Settings changes meanwhile. Without that evidence, it is sent only when you
   click Write two sentences for each, which names the model first (`packages/runtime/src/short-summaries.ts`).
 
+Finding the CLIs and their models sends nothing of your project: arbitra asks each CLI on this computer for its
+version, whether it is signed in and which models it lists, with no prompt and no model call. A CLI may contact its
+vendor with your login as it starts, as it does whenever you open it. Claude Code's answer also holds your account and
+your own commands; arbitra reads the models and keeps nothing else (`packages/providers/src/transports/cli/models.ts`).
+
 ## Who receives it
 
 Only the vendors of the models in your run. A run on the default lineup sends source to Anthropic (Claude Code) and
@@ -89,6 +94,8 @@ arbitra is a Gemini API key from Google AI Studio. New run shows this beside the
   push it; do not commit it to a public repository until those issues are fixed.
 - The vendor CLIs' own conversation logs: arbitra asks Claude Code for no saved session and Codex for an ephemeral
   one unless a call needs a follow-up turn, and deletes each Antigravity conversation after the call.
+- The folder names Browse shows in New run: the page on your computer asks arbitra on your computer for them. Only the
+  folder you choose is kept, as the project.
 - The run report you can copy for support holds no source code and no model output, and is masked like the rest.
 
 ## Reporting a problem

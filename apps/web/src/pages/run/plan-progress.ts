@@ -6,7 +6,8 @@ const TERMINAL_DONE = new Set(["fixed", "no_change_needed", "not_reproducible"])
 
 /**
  * Execution state of one task from `results.json`: `not_started` before results exist, `done` once every issue the
- * task addresses has a terminal valid outcome, `blocked` when any is blocked, and `incomplete` otherwise.
+ * task addresses has a terminal valid outcome, `blocked` when any is blocked, and `incomplete` otherwise. An entry the
+ * server does not count (one that says fixed and names no test) is no outcome.
  */
 export function taskExecutionState(
   task: PlanOutline["tasks"][number],
@@ -14,8 +15,7 @@ export function taskExecutionState(
 ): TaskExecutionState {
   if (results === null) return "not_started";
   const issueIds = new Set(task.issues);
-  const entries = results.issues.filter((entry) => entry.task === task.id || (entry.task === null && issueIds.has(entry.issue)));
-  if ((results.invalid ?? []).some(({ entry }) => entry === task.id || issueIds.has(entry))) return "incomplete";
+  const entries = results.issues.filter((entry) => entry.counted !== false && (entry.task === task.id || (entry.task === null && issueIds.has(entry.issue))));
   if (entries.length === 0) return "incomplete";
   if (entries.some((entry) => entry.result === "blocked")) return "blocked";
   const reported = new Map(entries.map((entry) => [entry.issue, entry.result]));

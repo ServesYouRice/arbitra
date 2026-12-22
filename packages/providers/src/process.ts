@@ -14,6 +14,8 @@ export interface NativeProcessRequest {
   readonly stdin: string;
   /** Leave stdin open after writing it, for a process that answers only while its input is open (a JSON-RPC server); it is closed when the process ends. */
   readonly keepStdinOpen?: boolean;
+  /** Called once with the input `keepStdinOpen` left open, for a conversation whose next line follows from an answer. */
+  readonly onInput?: (input: NativeProcessInput) => void;
   readonly timeoutMs: number;
   /** Total stdout bytes; exceeding it stops the process. */
   readonly maximumOutputBytes: number;
@@ -23,6 +25,11 @@ export interface NativeProcessRequest {
   /** Called with every stderr chunk as it arrives, past the head `stderr` keeps: a failed call's trace keeps how stderr ended. */
   readonly onStderr?: (chunk: string) => void;
   readonly onSpawn?: (pid: number) => void;
+}
+export interface NativeProcessInput {
+  write(text: string): void;
+  /** Closes the input, so that the process ends by itself; one that has not within a short grace is ended as at the timeout. */
+  end(): void;
 }
 export type NativeProcessStop = "timeout" | "cancelled" | "output_limit" | "spawn_error" | "violation";
 export interface NativeProcessResult {
@@ -46,6 +53,8 @@ export interface NativeProcessResult {
 export interface NativeProcessPort { run(request: NativeProcessRequest): Promise<NativeProcessResult> }
 
 const MAXIMUM_STDERR_BYTES = 64 * 1024;
+/** How long a process whose input was closed may take to end by itself. */
+const INPUT_END_GRACE_MS = 2_000;
 /** How long the pipes may stay open after the leader exits before the descendants holding them are looked for. */
 const EXIT_GRACE_MS = 2_000;
 /** How long the pipes may then stay open, once the descendants found are ended, before a process out of reach is taken to hold them. */
@@ -110,6 +119,11 @@ export function runNativeProcess(request: NativeProcessRequest): Promise<NativeP
       if (stderr.length < MAXIMUM_STDERR_BYTES) stderr = Buffer.concat([stderr, chunk.subarray(0, MAXIMUM_STDERR_BYTES - stderr.length)]);
       try { request.onStderr?.(chunk.toString("utf8")); } catch { /* a trace that fails to record never stops the call */ }
     });
+    let closed = false; let inputEnded: NodeJS.Timeout | undefined;
+    if (request.keepStdinOpen === true) request.onInput?.({
+      write: (text) => { if (inputEnded === undefined) child.stdin.write(text); },
+      end: () => { child.stdin.end(); if (!closed) inputEnded ??= setTimeout(() => stop("timeout"), INPUT_END_GRACE_MS); },
+    });
     const cancelled = () => stop("cancelled");
     request.signal.addEventListener("abort", cancelled, { once: true });
     const timer = setTimeout(() => stop("timeout"), request.timeoutMs);
@@ -120,7 +134,7 @@ export function runNativeProcess(request: NativeProcessRequest): Promise<NativeP
     // in the process table by their parent and ended. Pipes still open after that are held by a process out of reach:
     // they are closed from this side, and the tree is not reported terminated.
     let grace: NodeJS.Timeout | undefined; let held: NodeJS.Timeout | undefined;
-    let closed = false; let heldOpen = false;
+    let heldOpen = false;
     child.on("exit", () => {
       if (tree === null) return;
       tree.exitedAt = Date.now();
@@ -134,7 +148,7 @@ export function runNativeProcess(request: NativeProcessRequest): Promise<NativeP
     });
     child.on("close", (exitCode, exitSignal) => {
       closed = true;
-      clearTimeout(timer); clearTimeout(grace); clearTimeout(held); request.signal.removeEventListener("abort", cancelled);
+      clearTimeout(timer); clearTimeout(inputEnded); clearTimeout(grace); clearTimeout(held); request.signal.removeEventListener("abort", cancelled);
       if (pending.length > 0) { deliver(pending); pending = Buffer.alloc(0); }
       // A descendant that holds no pipe does not delay `close`, so the tree is looked for once more. `close` follows the
       // leader's exit.

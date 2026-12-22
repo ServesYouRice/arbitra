@@ -191,7 +191,8 @@ of these templates. The subscription templates come with each CLI's recommended 
 in from the app's model catalogue (`apps/web/src/pages/new-run/model-catalog.ts`: model IDs,
 tiers, context and output limits where known, effort words; no prices). It lists every
 placeholder still in a configuration by path, and shows the model profiles with a model to
-choose for each (or a typed ID for one not listed). **Check configuration** runs the same
+choose for each (or a typed ID for one not listed): the catalogue's, joined with what the CLIs on
+this computer say they offer ([provider model](provider-model.md)). **Check configuration** runs the same
 preflight and estimate as `validate` and `estimate`, without saving anything. **Save and
 start** saves the configuration and starts the run, and only when preflight passes.
 
@@ -236,8 +237,8 @@ An executable override must be an absolute path. If it names a JavaScript entry 
 Node on every platform. Without an override, of several copies of one CLI arbitra uses the newest
 supported one, and New run's This computer names the others. A model newer than a CLI copy is
 refused before any call (`CLI_TOO_OLD_FOR_MODEL`, also at preflight) where the oldest CLI that
-serves it is known: GPT-6.1 Sol needs Codex CLI 0.162.0 or later, and the copy inside the ChatGPT
-app on macOS can be older (0.158.0 on October 26, 2026); install the current CLI with
+serves it is known: GPT-6.1 Sol needs Codex CLI 0.162.0 or later, GPT-6.2 Sol 0.171.0 and GPT-6.3
+Astra 0.177.0, and the copy inside the ChatGPT app on macOS can be older (0.158.0 on October 26, 2026); install the current CLI with
 `npm install -g @openai/codex`. Where no minimum is known, the service's refusal reads
 `CLI_MODEL_UNAVAILABLE` and names the CLI's version and path, since an old CLI and a plan without
 the model are refused alike.

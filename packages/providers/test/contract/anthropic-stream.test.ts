@@ -57,6 +57,23 @@ describe("Anthropic answers as a stream", () => {
     expect(parse({ content: [{ type: "text", text: "hi" }], stop_reason: "end_turn", usage: {} }).text).toBe("hi");
   });
 
+  it("discards an answer that never matched its schema and lets the same request be sent again, whatever it carries", async () => {
+    // Opus 5.6 and Sonnet 5.6 stop so with HTTP 200 (Anthropic's documentation, read December 21, 2026). The answer can be
+    // empty, cut short, or JSON that reads well.
+    const parse = (body: unknown) => anthropicMessagesCodec.parse(body, { ...request(), responseSchema: { type: "object" } }, {});
+    const discarded = expect.objectContaining({ code: "MALFORMED_RESPONSE", retryable: true, message: expect.stringContaining("SCHEMA_ENFORCEMENT_FAILED") });
+    for (const content of [[], [{ type: "text", text: "{\"findings\":[{\"ti" }], [{ type: "text", text: "{\"findings\":[]}" }], [{ type: "tool_use", id: "call-1", name: "lookup", input: {} }]]) {
+      expect(() => parse({ content, stop_reason: "schema_enforcement_failed", usage: { input_tokens: 10, output_tokens: 4 } })).toThrow(discarded);
+    }
+    // As a stream it can end inside a call's input, before its stop reason says why.
+    const cut = streamed("schema_enforcement_failed").filter((event) => event.delta === undefined || !("partial_json" in event.delta) || event.delta.partial_json !== "\"x\"}");
+    expect(() => parse(cut)).toThrow(discarded);
+    expect(() => parse(cut.map((event) => event.type === "message_delta" ? { ...event, delta: { stop_reason: "tool_use" } } : event))).toThrow(SyntaxError);
+    expect(() => parse(cut.map((event) => event.type === "message_delta" ? { ...event, delta: { stop_reason: "max_tokens" } } : event))).toThrow(expect.objectContaining({ code: "OUTPUT_LIMIT" }));
+    // A refusal can cut one off the same way: it is a refusal, and its call is not run.
+    expect(anthropicMessagesCodec.parse(cut.map((event) => event.type === "message_delta" ? { ...event, delta: { stop_reason: "refusal" } } : event), request(), {})).toMatchObject({ refusal: "refused", toolCalls: [] });
+  });
+
   it("reads a server-sent event stream split anywhere, and an error that is not a stream as JSON", async () => {
     const wire = `event: message_start\r\ndata: ${JSON.stringify({ type: "message_start", message: { id: "m" } })}\r\n\r\n: a comment\n\nevent: ping\ndata: {"type":"ping"}\n\ndata: {"type":"message_stop"}\n\n`;
     const bytes = new TextEncoder().encode(wire);

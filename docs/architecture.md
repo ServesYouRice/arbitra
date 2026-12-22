@@ -191,6 +191,31 @@ and rounds, critic, checkpoint mode, saved graph, and the configuration of a mod
 valid, the estimate over the repository it would read; nothing is saved and no run exists
 afterwards.
 
+`POST /repositories/folders` lists the folders inside one folder of this computer for New run's
+folder chooser (`apps/server/src/folders.ts`, `apps/web/src/pages/new-run/FolderChooser.tsx`).
+Without a path it starts beside the folder typed so far, else in the person's home folder, and says
+which listed folder is the typed one. It answers with folder names only, at most 500, and says which
+hold a `.git`, which it had no time to check, and how many it left out. `POST /repositories/places`
+names the places to start from: home and each drive (the root folder where there are no drives). It is
+a route of its own because Windows takes about a second to name its drives, so the page shows the
+folders without waiting for it, and still has the places when the first folder cannot be listed. The
+names come from .NET's `DriveInfo.GetDrives` through a hidden PowerShell, which asks no drive
+anything; when that fails, the drives of home and of the typed folder are offered.
+
+The chooser is part of the page. The operating system's own dialog, which it replaced in December
+2026, stayed out of sight on the owner's PC (most likely hidden or behind the browser; not
+reproduced), needed zenity on Linux, and gave the server no way to tell.
+
+A read of a disconnected drive cannot be called back: it keeps one of Node's four file threads until
+the system gives up. So the chooser leaves at most two questions to the disk without an answer, and
+the rest of the server keeps the other two threads. A folder has ten seconds to answer. On Windows,
+where a path names its drive, a drive that has not answered is not asked again until it does, so
+clicking it again takes no second thread. While two dead drives or links hold both, no other folder
+opens either, and the page says so at once.
+
+The process entrypoints add both routes to the core they serve; `buildServer` registers them like the
+other families.
+
 Five workflow routes (`GET /workflows`, `GET /workflows/:id`,
 `GET /workflows/:id/versions/:version`, `POST /workflows/validate`, `POST /workflows`) list,
 validate and save operator-authored graphs as immutable content-addressed versions. See
@@ -246,11 +271,12 @@ single-file app). It reads its settings from the environment:
 | `ARBITRA_WEB_DIST` | `apps/web/dist` | Web build to serve if its `index.html` exists; empty serves none |
 | `ARBITRA_BUILD` | the short Git commit, else `tooling/launch/build-id` | Build named in the diagnostics and recorded with each run it starts |
 
-It also registers seven routes directly. They have no schema entry and do not pass
-`assertNoSecretEgress`; the loopback check and the error handler still apply.
+It also registers the local app's own routes directly, these among them. They have no schema entry
+and do not pass `assertNoSecretEgress`; the loopback check and the error handler still apply.
 
 - `GET /diagnostics/environment` returns the build and what `detectEnvironment`
-  (`packages/runtime/src/environment.ts`) found: the subscription CLIs and which API keys are
+  (`packages/runtime/src/environment.ts`) found: the subscription CLIs, the models each signed-in one
+  lists (asked without a model call; see [provider model](provider-model.md)) and which API keys are
   set, never their values. `?refresh=1` checks again.
 - `GET /diagnostics/usage-windows` returns what Codex's five-hour and weekly meters say now, read through
   `codex app-server` (`account/rateLimits/read`; no model call; `packages/runtime/src/usage-windows.ts`). Anything
@@ -261,8 +287,6 @@ It also registers seven routes directly. They have no schema entry and do not pa
   allowlisted text of **Report a problem**: no paths, scope, key names, times or provider messages.
 - `POST /handoff/runs/:runId` writes the run's plan into its repository as prompts under
   `.arbitra/plans/` (`packages/runtime/src/plan-export.ts`). Runs themselves never write there.
-- `POST /repositories/pick` opens the operating system's folder dialog on this machine and
-  returns the chosen path, or `null` when cancelled (`apps/server/src/folder-picker.ts`).
 - `POST /helper/runs/:runId/short-summary` asks the run helper's model for a finished Audit's
   short summary and answers 202 once the writing has started (`apps/server/src/short-summary.ts`;
   see [The run helper's model calls](#the-run-helpers-model-calls)).

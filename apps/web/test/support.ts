@@ -1,3 +1,4 @@
+import { waitFor, within } from "@testing-library/react";
 import { vi } from "vitest";
 import { DETAILS_OVERLAY_QUERY } from "../src/app/media.js";
 
@@ -30,6 +31,18 @@ export function stubBrowser({ narrow = false }: { readonly narrow?: boolean } = 
   vi.stubGlobal("ResizeObserver", Observer);
   vi.stubGlobal("EventSource", Source);
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: narrow && query === DETAILS_OVERLAY_QUERY, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
+}
+
+/**
+ * A button once it can be pressed. React drops a click on a disabled one, so a test that only finds the button races
+ * whatever it waits for.
+ */
+export async function pressable(scope: HTMLElement, name: string): Promise<HTMLButtonElement> {
+  return waitFor(() => {
+    const button = within(scope).getByRole("button", { name }) as HTMLButtonElement;
+    if (button.disabled) throw new Error(`"${name}" cannot be pressed yet.`);
+    return button;
+  });
 }
 
 export function visit(search: string): void { window.history.replaceState(null, "", `/${search}`); }

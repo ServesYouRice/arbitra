@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { runNativeProcess } from "../src/process.js";
+import { runNativeProcess, type NativeProcessInput } from "../src/process.js";
 
 const LONG_LIVED = "setTimeout(() => {}, 60000)";
 /** Source that starts `source` as a node process with `options`, and prints its PID on the inherited stdout. */
@@ -100,5 +100,22 @@ describe("native process input", () => {
     const kept = await ask(true);
     expect(kept.lines).toEqual(["answer"]);
     expect(kept.result).toMatchObject({ stopped: "timeout", treeTerminated: true });
+  });
+
+  it("lets a caller go on writing to an input kept open and close it, and ends a process that stays after that", { timeout: 30_000 }, async () => {
+    const converse = async (leader: string) => {
+      const lines: string[] = []; const started = Date.now();
+      let input: NativeProcessInput | undefined;
+      const result = await runNativeProcess({ executable: process.execPath, arguments: ["-e", leader], cwd: process.cwd(), environment: { ...process.env } as Record<string, string>, stdin: "one\n", keepStdinOpen: true, onInput: (opened) => { input = opened; },
+        timeoutMs: 25_000, maximumOutputBytes: 1_000, signal: new AbortController().signal, onLine: (line) => { lines.push(line); if (lines.length === 1) input?.write("two\n"); else { input?.end(); input?.write("three\n"); } } });
+      return { lines, result, elapsed: Date.now() - started };
+    };
+    const echo = `process.stdin.on("data", (chunk) => process.stdout.write(chunk));`;
+    const polite = await converse(echo);
+    expect(polite.lines).toEqual(["one", "two"]);
+    expect(polite.result).toMatchObject({ stopped: null, exitCode: 0, treeTerminated: true });
+    const stays = await converse(`${echo} ${LONG_LIVED};`);
+    expect(stays.result).toMatchObject({ stopped: "timeout", treeTerminated: true });
+    expect(stays.elapsed).toBeLessThan(15_000);
   });
 });
