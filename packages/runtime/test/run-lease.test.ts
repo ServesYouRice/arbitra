@@ -17,11 +17,19 @@ const endedPid = (): number => Number(execFileSync(process.execPath, ["-e", "pro
 /**
  * Claims each run in turn from a process of its own, and prints the runs it took. It stays alive until `release` exists:
  * a lease whose process ended may rightly be taken over, so none ends before all have tried every run.
+ *
+ * A Mac and Windows tell of a process only through a program of the system, started for every claim and every living
+ * owner: 60,000 of them, far more time than the race itself (GitHub's Windows, December 22, 2026). There the claimers are
+ * told in its place that each process keeps one start; the files, links and pids they race over are the computer's own.
  */
 const claimer = (state: string, runs: number, name: string): Promise<string> => promisify(execFile)(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", `
   const { existsSync, writeFileSync } = await import("node:fs");
-  const { RunLeases } = await import(${JSON.stringify(leaseModule)});
-  const leases = new RunLeases(${JSON.stringify(state)});
+  const { homedir, hostname, uptime } = await import("node:os");
+  const { LeaseComputer, RunLeases } = await import(${JSON.stringify(leaseModule)});
+  const lives = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; } };
+  const read = (path) => path.endsWith("/stat") ? "1 (node) " + "0 ".repeat(30) : "one-for-all";
+  const told = { platform: "linux", hostname, home: homedir, uptime, read, run: () => null, lives };
+  const leases = process.platform === "linux" ? new RunLeases(${JSON.stringify(state)}) : new RunLeases(${JSON.stringify(state)}, new LeaseComputer(told));
   const taken = [];
   for (let index = 0; index < ${runs}; index += 1) { try { leases.claim("run-" + index); taken.push(index); } catch {} }
   writeFileSync(${JSON.stringify(join(state, `done-${name}`))}, "");
@@ -50,7 +58,7 @@ describe("run leases across processes", () => {
     expect(new Set(taken).size).toBe(runs);
     // Nothing of the takeovers is left beside the leases.
     expect(readdirSync(join(state, "run-owners")).filter((name) => !/^run-\d+\.json$/u.test(name))).toEqual([]);
-  }, 120_000);
+  }, 600_000);
 
   it("goes on with a takeover whose process ended in the middle of it, and leaves one a living process is at", () => {
     const state = mkdtempSync(join(tmpdir(), "arbitra-lease-takeover-"));

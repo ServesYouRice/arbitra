@@ -32,7 +32,7 @@ if (mode === "own") {
 async function tryAll(changeClock) {
   if (changeClock && process.env.GITHUB_ACTIONS !== "true") throw new Error("--change-clock sets the computer's clock: it runs only on a GitHub machine.");
   const results = [];
-  const check = (name, passed, detail = "") => { results.push({ name, passed }); console.log(`${passed ? "PASS" : "FAIL"}  ${name}${detail === "" ? "" : `  (${detail})`}`); };
+  const check = (name, passed, detail = "") => { results.push({ name, passed, detail }); console.log(`${passed ? "PASS" : "FAIL"}  ${name}${detail === "" ? "" : `  (${detail})`}`); };
   const folders = [];
   const owners = [];
   const state = () => { const made = mkdtempSync(join(tmpdir(), "arbitra-run-owner-")); folders.push(made); return made; };
@@ -127,7 +127,7 @@ async function tryAll(changeClock) {
     for (const made of folders) rmSync(made, { recursive: true, force: true, maxRetries: 5 });
   }
   const failed = results.filter(({ passed }) => !passed);
-  const lines = [`${process.platform} ${process.arch}: ${results.length - failed.length} of ${results.length} passed`, ...results.map(({ name, passed }) => `${passed ? "PASS" : "FAIL"} ${name}`)];
+  const lines = [`${process.platform} ${process.arch}: ${results.length - failed.length} of ${results.length} passed`, ...results.map(({ name, passed, detail }) => `${passed ? "PASS" : "FAIL"} ${name}${passed || detail === "" ? "" : ` (${detail})`}`)];
   if (process.env.GITHUB_ACTIONS === "true") console.log(`::${failed.length === 0 ? "notice" : "error"} title=Who owns a run::${lines.join("%0A")}`);
   else console.log(lines[0]);
   if (failed.length > 0) process.exitCode = 1;
@@ -158,9 +158,9 @@ function clockOf(platform) {
     const zone = shell("(Get-TimeZone).Id");
     const setZone = (name) => { shell(`Set-TimeZone -Id '${name}'`); };
     const setTo = (time) => {
-      // Starting PowerShell takes a moment, so it adds the time that went by since.
-      const started = Date.now();
-      shell(`$late = ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - ${started}); Set-Date -Date ([DateTimeOffset]::FromUnixTimeMilliseconds(${Math.round(time)} + $late).LocalDateTime) | Out-Null`);
+      // Starting PowerShell takes a moment, so it adds the time since its own start. Not measured from here: this process
+      // goes on for up to a minute by the clock as it was before the last change.
+      shell(`$late = ([DateTime]::Now - (Get-Process -Id $PID).StartTime).TotalMilliseconds; Set-Date -Date ([DateTimeOffset]::FromUnixTimeMilliseconds(${Math.round(time)}).LocalDateTime.AddMilliseconds($late)) | Out-Null`);
     };
     for (const service of ["w32time", "vmictimesync"]) attempt("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `Stop-Service -Force ${service}`]);
     return { zones: ["W. Europe Standard Time", "Eastern Standard Time"], setZone, setTo, real,
