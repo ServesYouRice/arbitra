@@ -4,8 +4,9 @@ import { CrossProtocolComparisonError } from "@arbitra/persistence/metrics/queri
 import { realpath, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { RunConfig } from "@arbitra/schemas/config.js";
-import type { Orchestrator, AddedFallbacks, RoleReassignment } from "./orchestrator.js";
+import type { Orchestrator, AddedFallbacks, CheckedSelection, RoleReassignment } from "./orchestrator.js";
 import { withIncrementalBase } from "./incremental-audit.js";
+import type { SeenOwner } from "./run-lease.js";
 
 /**
  * The server's port, satisfied by the same orchestrator the CLI uses.
@@ -77,9 +78,13 @@ export function controlPlaneCore(orchestrator: Orchestrator) {
           return Object.freeze({ ...report, ready: false, repository, estimate: null, estimateError, ...(folders === null ? {} : { folders }) });
         }
       },
-      start: async (body: unknown) => { const request = await configured(body); return orchestrator.start(request.config, request.repository); },
+      // `selection` is what the page's check showed; a run that would read other files is refused before it exists.
+      start: async (body: unknown) => { const request = await configured(body); return orchestrator.start(request.config, request.repository, (body as { selection?: CheckedSelection }).selection); },
       status: (id: string) => orchestrator.status(id),
-      resume: (id: string, body?: unknown) => orchestrator.resume(id, { ...raisedLimit(body), ...leftOut(body), ...belowPlanScope(body), ...reassigned(body), ...addedFallbacks(body), ...costCaps(body) }),
+      // arbitra has no accounts: whoever changes a run's limits on a resume came through the control plane (web app or HTTP API).
+      resume: (id: string, body?: unknown) => orchestrator.resume(id, { by: "operator", ...raisedLimit(body), ...leftOut(body), ...belowPlanScope(body), ...reassigned(body), ...addedFallbacks(body), ...costCaps(body) }),
+      // The route's schema has checked the body: the owner the page showed.
+      takeOver: (id: string, body: unknown) => orchestrator.takeOver(id, body as SeenOwner),
       events: (id: string) => orchestrator.events(id),
       cancel: async (id: string) => orchestrator.cancel(id),
       respondCheckpoint: (id: string, checkpointId: string, body: unknown) => orchestrator.respondCheckpoint(id, checkpointId, body),

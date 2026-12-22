@@ -61,6 +61,27 @@ describe("the folder chooser", () => {
     expect(asked).toEqual([{ near: "" }, { path: `${HOME}\\Projects` }, { path: `${HOME}\\Projects\\web app` }]);
   });
 
+  // Seen once under load, December 22, 2026: the focus moved into the folder just opened a moment after it showed, so a
+  // folder chosen in that moment took the focus with it as the chooser closed, and the page had none.
+  it("gives the focus back to Browse when a folder is chosen the moment it shows", async () => {
+    const { dialog } = await browse(`${HOME}\\Projects\\web app`);
+    const listed = await within(dialog).findByRole("button", { name: "web app Git project" });
+    await waitFor(() => expect(document.activeElement).toBe(listed));
+    // Told of a change before the browser does anything else, so nothing the page still had to do has been done.
+    const chosen = new Promise<void>((resolve) => {
+      const observer = new MutationObserver(() => {
+        const choose = within(dialog).queryByRole("button", { name: "Choose “web app”" });
+        if (choose === null) return;
+        observer.disconnect(); choose.click(); resolve();
+      });
+      observer.observe(dialog, { subtree: true, childList: true, characterData: true });
+    });
+    listed.click();
+    await chosen;
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Browse…" }));
+  });
+
   it("opens beside the folder already in the field, standing on it, and goes up and to another drive", async () => {
     const { dialog, asked } = await browse(`${HOME}\\Projects\\WEB app`);
     const own = await within(dialog).findByRole("button", { name: "web app Git project" });

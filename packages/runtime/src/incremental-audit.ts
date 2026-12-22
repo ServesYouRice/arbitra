@@ -15,6 +15,7 @@ import { RepositoryPathGuard } from "@arbitra/security/path-guard";
 import type { ActivityReplaySource, LowerCeilingIdentity } from "./model-activities.js";
 import { readReplayableOutput, type ProtocolPin } from "./replay-contracts.js";
 import { REPOSITORY_INDEX_KIND_PREFIX } from "./repository-index.js";
+import { discoveryInstructionsInput } from "./agent-instructions.js";
 import type { RepositoryGit, RepositorySnapshot } from "./repository.js";
 import type { RunStore, StoredRunContext } from "./run-store.js";
 
@@ -122,6 +123,11 @@ export interface UnitIdentity {
   readonly model: string;
   readonly harness: string;
   readonly policy: string;
+  /**
+   * The project's instructions for coding agents the unit was sent, masked and cut as sent; absent when it was sent
+   * none, so a unit recorded before this existed and sent none keeps its identity.
+   */
+  readonly instructions?: string;
   readonly identity: string;
 }
 
@@ -129,10 +135,12 @@ export interface UnitEnvironment {
   readonly snapshot: SnapshotIdentity;
   readonly imports: ReadonlyMap<string, readonly string[]>;
   readonly config: RunConfig;
+  /** The instruction files the snapshot read, when the scope sends them. */
+  readonly instructions: RepositorySnapshot["instructions"];
 }
 
 export function unitEnvironment(snapshot: RepositorySnapshot, identity: SnapshotIdentity, config: RunConfig): UnitEnvironment {
-  return { snapshot: identity, config, imports: resolvedImports(snapshot.files.map(({ path, lines }) => ({ path, content: lines.join("\n") }))) };
+  return { snapshot: identity, config, instructions: snapshot.instructions, imports: resolvedImports(snapshot.files.map(({ path, lines }) => ({ path, content: lines.join("\n") }))) };
 }
 
 export function discoveryUnitIdentity(unit: DiscoveryUnit, environment: UnitEnvironment): UnitIdentity {
@@ -159,6 +167,8 @@ export function discoveryUnitIdentity(unit: DiscoveryUnit, environment: UnitEnvi
     harness: digest({ harness: config.harness, profile: CANONICAL_HARNESS_PROFILE }),
     policy: digest({ auditDepth: config.auditDepth, effort: unit.effort ?? null, maximumInputTokens: unit.maximumInputTokens ?? null, security: config.security, contextPolicies: config.contextPolicies }),
   };
+  const instructions = discoveryInstructionsInput(environment.instructions ?? [], unit.maximumInputTokens);
+  if (instructions !== null) return Object.freeze({ ...components, instructions: digest(instructions), identity: digest({ ...components, instructions: digest(instructions) }) });
   return Object.freeze({ ...components, identity: digest(components) });
 }
 
@@ -215,6 +225,8 @@ export function decideUnit(current: UnitIdentity, base: DiscoveryUnitRecord | nu
   for (const path of changedKeys(base.identity.manifests, current.manifests)) reasons.push(`changed:manifests:${path}`);
   for (const [path, hash] of Object.entries(current.manifests)) if (hash === UNREADABLE) reasons.push(`manifest_unverifiable:${path}`);
   for (const component of ["scope", "protocol", "model", "harness", "policy"] as const) if (base.identity[component] !== current[component]) reasons.push(`changed:${component}`);
+  // Added, changed, cut differently or removed: the unit's finder never read what it is sent now.
+  if ((base.identity.instructions ?? null) !== (current.instructions ?? null)) reasons.push("changed:instructions");
   const unique = [...new Set(reasons)];
   return { decision: unique.length === 0 ? "reuse" : "regenerate", reasons: unique };
 }

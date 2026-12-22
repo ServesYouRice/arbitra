@@ -151,7 +151,9 @@ describe("interactive generic checkpoints", () => {
       orchestrator().respondCheckpoint(runId, "approval", { version, decision: "reject" }),
     ]);
     expect(results.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
-    expect(results.find((result): result is PromiseRejectedResult => result.status === "rejected")?.reason).toMatchObject({ message: "CHECKPOINT_ALREADY_DECIDED" });
+    // The second is refused while the first owns the run (run-lease.ts), and after it, by the decision already taken.
+    expect(results.find((result): result is PromiseRejectedResult => result.status === "rejected")?.reason).toMatchObject({ statusCode: 409, message: expect.stringContaining(`RUN_OWNED_ELSEWHERE:${runId}`) as unknown });
+    await expect(orchestrator().respondCheckpoint(runId, "approval", { version, decision: "reject" })).rejects.toMatchObject({ message: "CHECKPOINT_ALREADY_DECIDED" });
   });
 
   it("reports an operator rejection as a failed policy gate, not a pass or a system failure", async () => {

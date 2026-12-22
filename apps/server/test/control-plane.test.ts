@@ -66,8 +66,8 @@ describe("localhost control plane contracts", () => {
   it("supports lifecycle, SSE, cancellation, artifacts and durable checkpoint responses", async () => {
     const calls: string[] = []; const service = core(calls); const server = fakeServer(); const schemas = Object.fromEntries(ROUTE_INVENTORY.map(([method, url]) => [`${method} ${url}`, {}]));
     registerControlPlaneRoutes(server, service, schemas);
-    await invoke(server, "POST", "/repositories/select", { body: { path: "fixture" } }); await invoke(server, "GET", "/repositories/selected", {}); await invoke(server, "POST", "/estimate", { body: {} }); await invoke(server, "POST", "/preflight", { body: { config: {} } }); await invoke(server, "GET", "/runs", {}); await invoke(server, "POST", "/runs", { body: {} }); await invoke(server, "GET", "/runs/:id", { params: { id: "run-1" } }); await invoke(server, "GET", "/runs/:id/overview", { params: { id: "run-1" } }); await invoke(server, "POST", "/runs/:id/resume", { params: { id: "run-1" } }); await invoke(server, "GET", "/runs/:id/artifacts", { params: { id: "run-1" } }); await invoke(server, "GET", "/runs/:id/artifacts/:artifactId", { params: { id: "run-1", artifactId: "a-1" } }); await invoke(server, "POST", "/runs/:id/cancel", { params: { id: "run-1" } });
-    expect(calls).toEqual(["select", "selected", "estimate", "preflight", "list", "start", "status", "overview:run-1", "resume", "artifacts", "artifact", "cancel"]);
+    await invoke(server, "POST", "/repositories/select", { body: { path: "fixture" } }); await invoke(server, "GET", "/repositories/selected", {}); await invoke(server, "POST", "/estimate", { body: {} }); await invoke(server, "POST", "/preflight", { body: { config: {} } }); await invoke(server, "GET", "/runs", {}); await invoke(server, "POST", "/runs", { body: {} }); await invoke(server, "GET", "/runs/:id", { params: { id: "run-1" } }); await invoke(server, "GET", "/runs/:id/overview", { params: { id: "run-1" } }); await invoke(server, "POST", "/runs/:id/resume", { params: { id: "run-1" } }); await invoke(server, "POST", "/runs/:id/take-over", { params: { id: "run-1" }, body: { pid: 7, host: "studio", since: "" } }); await invoke(server, "GET", "/runs/:id/artifacts", { params: { id: "run-1" } }); await invoke(server, "GET", "/runs/:id/artifacts/:artifactId", { params: { id: "run-1", artifactId: "a-1" } }); await invoke(server, "POST", "/runs/:id/cancel", { params: { id: "run-1" } });
+    expect(calls).toEqual(["select", "selected", "estimate", "preflight", "list", "start", "status", "overview:run-1", "resume", "takeOver:run-1:studio", "artifacts", "artifact", "cancel"]);
     // The route holds no checkpoint state: it forwards the versioned body to the shared core.
     expect(await invoke(server, "POST", "/runs/:id/checkpoints/:checkpointId", { params: { id: "run-1", checkpointId: "approval" }, body: { version: "a".repeat(64), decision: "approve" } })).toEqual({ accepted: true });
     expect(calls.at(-1)).toBe(`respond:run-1:approval:${JSON.stringify({ version: "a".repeat(64), decision: "approve" })}`);
@@ -132,6 +132,33 @@ describe("localhost control plane contracts", () => {
     } finally { await app.close(); }
   });
 
+  // Review, December 12, 2026: any page served from this computer, on any port, passed the origin check, and a page of
+  // any site could send it requests that carry no origin (an image's address).
+  it("takes browser requests only from its own origin, and refuses other local pages and sites", async () => {
+    const service = core();
+    let cancelled = 0;
+    service.runs.cancel = async (id) => { cancelled += 1; return { runId: id, state: "CANCELLED", resumable: true, checkpoints: [], preservedArtifacts: 0 }; };
+    const app = buildServer(service);
+    const cancel = (headers: Record<string, string>) => app.inject({ method: "POST", url: "/runs/run-1/cancel", headers: { host: "127.0.0.1:4178", ...headers } });
+    try {
+      // Another program's page on this computer, on another port.
+      expect((await cancel({ origin: "http://localhost:3000" })).statusCode).toBe(403);
+      expect((await cancel({ origin: "http://127.0.0.1:4179" })).statusCode).toBe(403);
+      // A request a page of another site or port sends without an origin.
+      expect((await app.inject({ method: "GET", url: "/configurations", headers: { host: "127.0.0.1:4178", "sec-fetch-site": "cross-site", "sec-fetch-mode": "no-cors" } })).statusCode).toBe(403);
+      expect((await app.inject({ method: "GET", url: "/configurations", headers: { host: "127.0.0.1:4178", "sec-fetch-site": "same-site", "sec-fetch-mode": "no-cors" } })).statusCode).toBe(403);
+      expect(cancelled).toBe(0);
+      // Its own pages, under either loopback name, and the Vite dev server, which forwards the page's own host.
+      expect((await cancel({ origin: "http://127.0.0.1:4178", "sec-fetch-site": "same-origin" })).statusCode).toBe(200);
+      expect((await app.inject({ method: "POST", url: "/runs/run-1/cancel", headers: { host: "localhost:4178", origin: "http://localhost:4178" } })).statusCode).toBe(200);
+      expect((await app.inject({ method: "POST", url: "/runs/run-1/cancel", headers: { host: "127.0.0.1:4173", origin: "http://127.0.0.1:4173" } })).statusCode).toBe(200);
+      // A tool on this computer (the launcher, curl) sends neither, and a link opened from elsewhere is a navigation.
+      expect((await app.inject({ method: "GET", url: "/configurations", headers: { host: "127.0.0.1:4178" } })).statusCode).toBe(200);
+      expect((await app.inject({ method: "GET", url: "/configurations", headers: { host: "127.0.0.1:4178", "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate" } })).statusCode).toBe(200);
+      expect(cancelled).toBe(3);
+    } finally { await app.close(); }
+  });
+
   it("keeps the event loop responsive while a large SSE stream is active", async () => {
     const service = core(); service.runs.events = async function* events(id) { for (let index = 0; index < 500; index += 1) yield { t: "node_completed", runId: id, nodeId: `node-${index}` }; };
     const server = fakeServer(); registerControlPlaneRoutes(server, service, HTTP_ROUTE_SCHEMAS);
@@ -142,7 +169,7 @@ describe("localhost control plane contracts", () => {
   });
 });
 
-function core(calls: string[] = []): ControlPlaneCore { return { configurations: { async list() { return []; }, async save() { return {}; }, async load() { return {}; }, async update() { return {}; }, async duplicate() { return {}; }, validate() { return {}; }, async export() { return {}; } }, repositories: { async select() { calls.push("select"); return {}; }, async selected() { calls.push("selected"); return { repository: "fixture" }; } }, runs: { async list() { calls.push("list"); return []; }, async overview(id) { calls.push(`overview:${id}`); return {}; }, async estimate() { calls.push("estimate"); return {}; }, async preflight() { calls.push("preflight"); return {}; }, async start() { calls.push("start"); return {}; }, async status() { calls.push("status"); return {}; }, async resume() { calls.push("resume"); return {}; }, async *events(id) { yield { t: "run_transition", runId: id, state: "COMPLETED" }; }, async cancel() { calls.push("cancel"); return {}; }, async respondCheckpoint(id, checkpointId, body) { calls.push(`respond:${id}:${checkpointId}:${JSON.stringify(body)}`); return { accepted: true }; }, async artifacts() { calls.push("artifacts"); return []; }, async artifact() { calls.push("artifact"); return {}; } } }; }
+function core(calls: string[] = []): ControlPlaneCore { return { configurations: { async list() { return []; }, async save() { return {}; }, async load() { return {}; }, async update() { return {}; }, async duplicate() { return {}; }, validate() { return {}; }, async export() { return {}; } }, repositories: { async select() { calls.push("select"); return {}; }, async selected() { calls.push("selected"); return { repository: "fixture" }; } }, runs: { async list() { calls.push("list"); return []; }, async overview(id) { calls.push(`overview:${id}`); return {}; }, async estimate() { calls.push("estimate"); return {}; }, async preflight() { calls.push("preflight"); return {}; }, async start() { calls.push("start"); return {}; }, async status() { calls.push("status"); return {}; }, async resume() { calls.push("resume"); return {}; }, async takeOver(id, body) { calls.push(`takeOver:${id}:${(body as { host: string }).host}`); return {}; }, async *events(id) { yield { t: "run_transition", runId: id, state: "COMPLETED" }; }, async cancel() { calls.push("cancel"); return {}; }, async respondCheckpoint(id, checkpointId, body) { calls.push(`respond:${id}:${checkpointId}:${JSON.stringify(body)}`); return { accepted: true }; }, async artifacts() { calls.push("artifacts"); return []; }, async artifact() { calls.push("artifact"); return {}; } } }; }
 function fakeServer() { const server = { routes: [] as Array<{ method: string; url: string; schema: unknown; handler: (request: never, reply: never) => unknown }>, listenOptions: null as null | { host: string; port: number }, route(options: never) { server.routes.push(options); }, async listen(options: { host: string; port: number }) { server.listenOptions = options; } }; return server; }
 async function invoke(server: ReturnType<typeof fakeServer>, method: string, url: string, request: object, reply: unknown = {}): Promise<unknown> { const route = server.routes.find((candidate) => candidate.method === method && candidate.url === url); if (route === undefined) throw new Error("route missing"); return route.handler(request as never, reply as never); }
 function sseReply() { const chunks: string[] = []; return { chunks, header() {}, raw: { write(chunk: string) { chunks.push(chunk); return true; }, end() {}, on() {} } }; }

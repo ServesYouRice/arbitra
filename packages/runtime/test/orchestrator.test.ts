@@ -1,4 +1,5 @@
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -10,6 +11,7 @@ import { Orchestrator } from "../src/orchestrator.js";
 import { DEFAULT_AUDITORS } from "../src/auditors.js";
 import { leftOut } from "../src/leave-outs.js";
 import { RunStore } from "../src/run-store.js";
+import { snapshotRepository } from "../src/repository.js";
 
 /**
  * The composition root's own gate.
@@ -353,6 +355,66 @@ describe("the control-plane port", () => {
         folders: { complete: true, folders: [{ path: "app", files: 700 }, { path: "vendor", files: 301 }, { path: "", files: 1 }] } });
       // Leaving a folder out makes it fit, and the check is ready.
       expect(await core.runs.preflight({ config: { ...config, scope: { kind: "repository", exclude: ["vendor"] } }, repository: project })).toMatchObject({ ready: true, estimateError: null });
+    } finally { rmSync(project, { recursive: true, force: true }); }
+  });
+
+  it("starts no run that would read other files than the check showed, and none whose files Git cannot list", async () => {
+    const project = mkdtempSync(join(tmpdir(), "arbitra-selection-"));
+    try {
+      const { mkdir, writeFile } = await import("node:fs/promises");
+      await writeFile(join(project, "main.ts"), "export {};\n", "utf8");
+      await writeFile(join(project, "AGENTS.md"), "Use pnpm.\n", "utf8");
+      const core = controlPlaneCore(orchestrator());
+      const scoped = { ...config, scope: { kind: "repository", agentInstructions: true } };
+      const checked = await core.runs.preflight({ config: scoped, repository: project }) as { estimate: { listing: string; read: { files: { path: string }[] }; agentInstructions: { paths: string[] } } };
+      expect(checked.estimate.listing).toBe("none");
+      const selection = { files: checked.estimate.read.files.map(({ path }) => path), instructions: checked.estimate.agentInstructions.paths };
+      expect(selection).toEqual({ files: ["main.ts"], instructions: ["AGENTS.md"] });
+      const saved = await core.configurations.save({ name: "selection", config: scoped }) as { id: string };
+      const before = await core.runs.list();
+      await writeFile(join(project, "scratch.ts"), "export const private_ = 1;\n", "utf8");
+      await mkdir(join(project, "docs")); await writeFile(join(project, "docs", "CLAUDE.md"), "Notes.\n", "utf8");
+      const start = (body: object) => core.runs.start({ configurationId: saved.id, repository: project, ...body });
+      await expect(start({ selection })).rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/^SCOPE_SELECTION_CHANGED: .*added scratch\.ts, added docs\/CLAUDE\.md\./u) as unknown });
+      expect(await core.runs.list()).toEqual(before);
+      rmSync(join(project, "scratch.ts")); rmSync(join(project, "docs"), { recursive: true });
+      // The same files with another text are the selection the check showed.
+      await writeFile(join(project, "main.ts"), "export const edited = true;\n", "utf8");
+      const started = await start({ selection }) as { runId: string };
+      expect(started.runId).toMatch(/^run-/u);
+      // A `.git` Git cannot read: which files it ignores is unknown, so nothing is read and no run exists.
+      await mkdir(join(project, ".git"));
+      const listed = (await core.runs.list() as readonly unknown[]).length;
+      expect(await core.runs.preflight({ config: scoped, repository: project })).toMatchObject({ ready: false, estimate: null, estimateError: expect.stringMatching(/^REPOSITORY_GIT_LISTING_FAILED:\.: /u) as unknown });
+      await expect(start({})).rejects.toThrow("REPOSITORY_GIT_LISTING_FAILED");
+      expect(await core.runs.list()).toHaveLength(listed);
+      expect(await core.runs.preflight({ config: { ...scoped, scope: { ...scoped.scope, plainFolder: true } }, repository: project })).toMatchObject({ ready: true, estimate: { listing: "off" } });
+    } finally { rmSync(project, { recursive: true, force: true }); }
+  });
+
+  it("reads a stopped run's files again by the rules it was saved with, so a diff run of the build before still matches", async () => {
+    const project = mkdtempSync(join(tmpdir(), "arbitra-diff-rules-"));
+    try {
+      const { mkdir, readFile, writeFile } = await import("node:fs/promises");
+      const { execFileSync } = await import("node:child_process");
+      const git = (...args: string[]) => execFileSync("git", ["-C", project, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "commit.gpgsign=false", ...args]);
+      git("init", "-q"); await writeFile(join(project, "first.txt"), "x\n", "utf8"); git("add", "first.txt"); git("commit", "-q", "-m", "first");
+      for (const path of ["main.ts", ".storybook/preview.ts", "tools/build/pack.ts"]) { await mkdir(join(project, path, ".."), { recursive: true }); await writeFile(join(project, path), "export {};\n", "utf8"); }
+      const scope = { kind: "diff", diffMode: "working_tree" } as const;
+      const runner = orchestrator();
+      const core = controlPlaneCore(runner);
+      const saved = await core.configurations.save({ name: "diff", config: { ...config, scope } }) as { id: string };
+      const { runId } = await core.runs.start({ configurationId: saved.id, repository: project }) as { runId: string };
+      await runner.wait(runId);
+      expect(await runner.repositoryMatches(runId)).toBe(true);
+      // As the build before saved it: no rules recorded, and the digest of the files its rules read.
+      const path = join(runner.stateDirectory, "runs", runId, "context.json");
+      const { snapshotRules, ...context } = JSON.parse(await readFile(path, "utf8")) as { snapshotRules?: number; repositoryDigest: string };
+      expect(snapshotRules).toBe(2);
+      const before = await snapshotRepository(project, 100, { scope, rules: 1 });
+      expect(before.files.map(({ path: file }) => file)).toEqual([".storybook/preview.ts", "main.ts", "tools/build/pack.ts"]);
+      await writeFile(path, JSON.stringify({ ...context, repositoryDigest: createHash("sha256").update(JSON.stringify(before.files)).digest("hex") }), "utf8");
+      expect(await runner.repositoryMatches(runId)).toBe(true);
     } finally { rmSync(project, { recursive: true, force: true }); }
   });
 

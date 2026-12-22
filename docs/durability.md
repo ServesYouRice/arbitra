@@ -58,6 +58,14 @@ before the crash without copying it.
 logical value" and "the same bytes" mean the same thing — the precondition for
 content addressing, prompt-cache prefixes and artifact identity.
 
+A run names its artifacts by kind in an index (`packages/runtime/src/run-store.ts`). Each
+publication appends one descriptor line to `artifacts.jsonl` and fsyncs it; the last line of a
+kind wins, and a publication of a kind moves it last. A line a crash cut short is ignored and cut
+off before the next append. A run saved by a build before the log keeps its whole index in
+`artifacts.json`, read first and never written again. The bytes a run writes to its index grow
+with its publications, not their square. The log is not compacted: a kind published again
+leaves its earlier line in the log.
+
 ## Run state
 
 `packages/core/src/runner/state-projection.ts` projects run state from the journal
@@ -99,7 +107,11 @@ runtime, so a cancelled run stops paying rather than finishing quietly in the ba
 ## Resume checks
 
 A resumed run uses the configuration, graph definition and checkpoint policy saved with it,
-never the current configuration. Two checks refuse to continue on inputs that moved, because the
+never the current configuration. A resume may change some of it (a token limit, cost caps,
+finders left out, roles, fallbacks): the change is made in memory and saved only once every
+check below has passed, so a refused resume changes nothing. Each change saved is added to the
+run's `resume-changes` artifact, from and to, with who asked: `operator` for the control plane
+(the web app or the HTTP API), since arbitra has no accounts. Two checks refuse to continue on inputs that moved, because the
 resumed half would not be comparable to the first:
 
 - **Repository.** Resume, Audit replay and the Feature requirements operations take a new

@@ -52,6 +52,8 @@ export interface StoredRunContext {
    * the units they had not answered are gaps made without a call, and they review nothing.
    */
   readonly leftOutFinders?: readonly string[];
+  /** The rules its files were chosen by (`SNAPSHOT_RULES` in repository.ts); absent for a run saved before they had a version. */
+  readonly snapshotRules?: number;
 }
 
 const ONCE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
@@ -67,7 +69,10 @@ export class RunStore {
 
   readonly #journal: ActivityJournal;
   readonly #events: string;
+  /** The whole index as a build before the publication log wrote it; read, never written again. */
   readonly #index: string;
+  /** The publication log: one descriptor per line, appended (see `publish`). */
+  readonly #log: string;
   readonly #definition: string;
   readonly #context: string;
   readonly #created: string;
@@ -76,10 +81,8 @@ export class RunStore {
   readonly #traces: TraceRecorder;
   readonly #runsDirectory: string;
   #traceWrites: Promise<unknown> = Promise.resolve();
-  // The artifact index is a read-modify-write over one file, and the graph dispatches
-  // sibling nodes concurrently, so publishes are serialised through this chain. Without
-  // it two auditors finishing together each write an index missing the other's entry.
-  #indexWrites: Promise<unknown> = Promise.resolve();
+  // The graph dispatches sibling nodes concurrently, so publishes are serialised, per run and
+  // not per store, through `INDEX_WRITES` below.
   #eventWrites: Promise<unknown> = Promise.resolve();
   #eventsReady = false;
   // The event log's length before an append that failed and could not be cut back at once; the next append cuts it.
@@ -95,6 +98,7 @@ export class RunStore {
     this.#runsDirectory = rootDirectory;
     this.#events = join(this.directory, "events.jsonl");
     this.#index = join(this.directory, "artifacts.json");
+    this.#log = join(this.directory, "artifacts.jsonl");
     this.#definition = join(this.directory, "definition.json");
     this.#context = join(this.directory, "context.json");
     this.#created = join(this.directory, "created.json");
@@ -227,7 +231,9 @@ export class RunStore {
   async times(): Promise<{ readonly createdAt: string | null; readonly updatedAt: string | null; readonly artifactsAt: string | null }> {
     const recorded = await readOptional(this.#created);
     const createdAt = recorded === null ? null : (JSON.parse(recorded) as { createdAt?: unknown }).createdAt;
-    return Object.freeze({ createdAt: typeof createdAt === "string" ? createdAt : await modifiedAt(this.#context), updatedAt: await modifiedAt(this.#events), artifactsAt: await modifiedAt(this.#index) });
+    const [index, log] = [await modifiedAt(this.#index), await modifiedAt(this.#log)];
+    const artifactsAt = index === null || log !== null && log > index ? log : index;
+    return Object.freeze({ createdAt: typeof createdAt === "string" ? createdAt : await modifiedAt(this.#context), updatedAt: await modifiedAt(this.#events), artifactsAt });
   }
 
   /**
@@ -253,17 +259,30 @@ export class RunStore {
       nodeId,
       ref,
     });
-    const write = this.#indexWrites.then(async () => {
-      const existing = (await this.listArtifacts()).filter((item) => item.kind !== kind);
+    // One line appended per publication, so what a run writes to its index grows with its artifacts. The whole index was
+    // rewritten each time before, and the bytes written grew with their square: about 80 GB for a run of 25,000
+    // (review, December 12, 2026). A later publication of a kind replaces the earlier one as the log is read.
+    const write = (INDEX_WRITES.get(this.#log) ?? Promise.resolve()).then(async () => {
+      const view = await this.#view();
       await mkdir(this.directory, { recursive: true });
-      const next = freezeIndex([...existing, descriptor]);
-      await atomicJson(this.#index, next);
-      // Only this process writes a live run's index (the orchestrator refuses a second), so what it wrote is the index.
-      const written = await fileStamp(this.#index);
-      if (written === null) INDEX_CACHE.delete(this.#index);
-      else INDEX_CACHE.set(this.#index, { stamp: written, descriptors: next });
+      // What a crash left of a record is cut off first, so the next record starts a line of its own. Only the run's
+      // owner writes its log (run-lease.ts), so bytes past what was read are such a tail.
+      if (view.seen > view.committed) await truncate(this.#log, view.committed);
+      const line = `${JSON.stringify(descriptor)}\n`;
+      const file = await open(this.#log, "a");
+      try { await file.writeFile(line, "utf8"); await file.sync(); }
+      catch (error) { INDEX_CACHE.delete(this.#log); await truncate(this.#log, view.committed).catch(() => undefined); throw error; }
+      finally { await file.close(); }
+      const written = await fileStamp(this.#log);
+      if (written === null) { INDEX_CACHE.delete(this.#log); return; }
+      const kinds = new Map(view.kinds); kinds.delete(kind); kinds.set(kind, Object.freeze(descriptor));
+      const committed = view.committed + Buffer.byteLength(line, "utf8");
+      INDEX_CACHE.set(this.#log, { ...view, log: written, committed, seen: committed, kinds, descriptors: null });
     });
-    this.#indexWrites = write.catch(() => undefined);
+    const settled = write.catch(() => undefined);
+    INDEX_WRITES.set(this.#log, settled);
+    // The chain is dropped once it is idle, so a process that opens many runs keeps none of them.
+    void settled.then(() => { if (INDEX_WRITES.get(this.#log) === settled) INDEX_WRITES.delete(this.#log); });
     await write;
     return descriptor;
   }
@@ -313,24 +332,47 @@ export class RunStore {
   }
 
   /**
-   * The run's artifact index. It is read from the file only when the file has changed since this process last read or
-   * wrote it (its size, modification time and file ID), and otherwise served from memory, frozen. Observed live
-   * (November 24, 2026, a run of 15,835 artifacts): the index had grown to 9.6 MB and was read whole on every lookup,
-   * several times a model call, so a reader nearly always held it open, and Windows refused the rename that replaces
-   * it (EPERM) through every retry; the run failed while writing its plan.
+   * The run's artifact index: the index an earlier build saved whole (`artifacts.json`), if any, then the publication
+   * log in order, the last of each kind kept, last. It is read only as far as it has grown since this process last
+   * read or wrote it, and otherwise served from memory, frozen. Observed live (November 24, 2026, a run of 15,835
+   * artifacts): the index had grown to 9.6 MB and was read whole on every lookup, several times a model call.
    */
   async listArtifacts(): Promise<readonly ArtifactDescriptor[]> {
-    const seen = await fileStamp(this.#index);
-    if (seen === null) { INDEX_CACHE.delete(this.#index); return []; }
-    const cached = INDEX_CACHE.get(this.#index);
-    if (cached !== undefined && sameStamp(cached.stamp, seen)) return cached.descriptors;
-    const text = await readOptional(this.#index);
-    if (text === null) { INDEX_CACHE.delete(this.#index); return []; }
-    // The stamp taken before the read: a write between the two leaves a stamp the file no longer has, so the next
-    // lookup reads the file again rather than keep an index older than it.
-    const descriptors = freezeIndex(JSON.parse(text) as ArtifactDescriptor[]);
-    INDEX_CACHE.set(this.#index, { stamp: seen, descriptors });
+    const view = await this.#view();
+    if (view.descriptors !== null) return view.descriptors;
+    const descriptors = Object.freeze([...view.kinds.values()]);
+    INDEX_CACHE.set(this.#log, { ...view, descriptors });
     return descriptors;
+  }
+
+  async #view(): Promise<IndexView> {
+    const [index, log] = [await fileStamp(this.#index), await fileStamp(this.#log)];
+    const cached = INDEX_CACHE.get(this.#log);
+    // The stamps are taken before the reads: a write between the two leaves a stamp the file no longer has, so the next
+    // lookup reads again rather than keep an index older than the files.
+    const same = cached !== undefined && sameOptionalStamp(cached.index, index) && (log === null ? cached.log === null : cached.log !== null && cached.log.ino === log.ino && log.size >= cached.committed);
+    if (same && (log === null || sameStamp(cached.log as FileStamp, log))) return cached;
+    let view: IndexView;
+    if (same) view = { ...cached, log };
+    else {
+      const text = index === null ? null : await readOptional(this.#index);
+      const kinds = new Map<string, ArtifactDescriptor>();
+      for (const descriptor of text === null ? [] : JSON.parse(text) as ArtifactDescriptor[]) { kinds.delete(descriptor.kind); kinds.set(descriptor.kind, Object.freeze(descriptor)); }
+      view = { index, log, committed: 0, seen: 0, kinds, descriptors: null };
+    }
+    if (log === null) { INDEX_CACHE.set(this.#log, view); return view; }
+    const tail = await readFrom(this.#log, view.committed);
+    // Only whole lines are committed: a reader can race an append, and a crash can leave part of one.
+    const end = tail.lastIndexOf(0x0a) + 1;
+    const kinds = new Map(view.kinds);
+    for (const line of tail.subarray(0, end).toString("utf8").split("\n")) {
+      if (line === "") continue;
+      const descriptor = JSON.parse(line) as ArtifactDescriptor;
+      kinds.delete(descriptor.kind); kinds.set(descriptor.kind, Object.freeze(descriptor));
+    }
+    const next: IndexView = { ...view, committed: view.committed + end, seen: view.committed + tail.length, kinds, descriptors: end === 0 ? view.descriptors : null };
+    INDEX_CACHE.set(this.#log, next);
+    return next;
   }
 
   async readArtifact(artifactId: string): Promise<{ readonly descriptor: ArtifactDescriptor; readonly content: string }> {
@@ -353,8 +395,48 @@ export async function listRunIds(rootDirectory: string): Promise<readonly string
 
 /** A file as `stat` shows it: enough to tell that it was replaced or rewritten since. */
 interface FileStamp { readonly size: number; readonly mtimeMs: number; readonly ino: number }
-/** Each artifact index this process has read or written, by path, with the file's stamp then. */
-const INDEX_CACHE = new Map<string, { readonly stamp: FileStamp; readonly descriptors: readonly ArtifactDescriptor[] }>();
+/**
+ * A run's artifact index as this process last read or wrote it: the stamps of its two files then, how far the log was
+ * read in whole lines (`committed`) and in all (`seen`), the descriptors by kind in index order, and the frozen list.
+ */
+interface IndexView {
+  readonly index: FileStamp | null;
+  readonly log: FileStamp | null;
+  readonly committed: number;
+  readonly seen: number;
+  readonly kinds: ReadonlyMap<string, ArtifactDescriptor>;
+  readonly descriptors: readonly ArtifactDescriptor[] | null;
+}
+/** Each artifact index this process has read or written, by the path of its log. */
+const INDEX_CACHE = new Map<string, IndexView>();
+/**
+ * The publications of a run waiting to be appended, by the path of its log: one chain for every store of the run in this
+ * process, since each append reads how far the log is whole first (second reading, December 20, 2026: two stores of one
+ * run publishing at once kept 57 of 100).
+ */
+const INDEX_WRITES = new Map<string, Promise<unknown>>();
+
+function sameOptionalStamp(left: FileStamp | null, right: FileStamp | null): boolean {
+  return left === null || right === null ? left === right : sameStamp(left, right);
+}
+
+/** The bytes of a file from `position` to its end; none when it is absent. */
+async function readFrom(path: string, position: number): Promise<Buffer> {
+  let file;
+  try { file = await open(path, "r"); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return Buffer.alloc(0); throw error; }
+  try {
+    const { size } = await file.stat();
+    const buffer = Buffer.alloc(Math.max(0, size - position));
+    let read = 0;
+    while (read < buffer.length) {
+      const { bytesRead } = await file.read(buffer, read, buffer.length - read, position + read);
+      if (bytesRead === 0) break;
+      read += bytesRead;
+    }
+    return buffer.subarray(0, read);
+  } finally { await file.close(); }
+}
 
 async function fileStamp(path: string): Promise<FileStamp | null> {
   try {
@@ -368,12 +450,6 @@ async function fileStamp(path: string): Promise<FileStamp | null> {
 
 function sameStamp(left: FileStamp, right: FileStamp): boolean {
   return left.size === right.size && left.mtimeMs === right.mtimeMs && left.ino === right.ino;
-}
-
-/** The index is shared by every lookup in the process, so neither it nor its entries may be changed in place. */
-function freezeIndex(descriptors: ArtifactDescriptor[]): readonly ArtifactDescriptor[] {
-  for (const descriptor of descriptors) Object.freeze(descriptor);
-  return Object.freeze(descriptors);
 }
 
 async function modifiedAt(path: string): Promise<string | null> {
@@ -407,6 +483,7 @@ function validateContext(value: unknown): asserts value is StoredRunContext {
   if (context["consensusPolicy"] !== "full" && context["consensusPolicy"] !== "risk_weighted" && context["consensusPolicy"] !== "minimal") throw new Error("INVALID_RUN_CONTEXT_POLICY");
   if (!Number.isSafeInteger(context["maximumRounds"]) || (context["maximumRounds"] as number) < 0 || (context["maximumRounds"] as number) > 3) throw new Error("INVALID_RUN_CONTEXT_ROUNDS");
   if (typeof context["criticEnabled"] !== "boolean") throw new Error("INVALID_RUN_CONTEXT_CRITIC");
+  if (context["snapshotRules"] !== undefined && !Number.isSafeInteger(context["snapshotRules"])) throw new Error("INVALID_RUN_CONTEXT_SNAPSHOT_RULES");
   if (context["leftOutFinders"] !== undefined && (!Array.isArray(context["leftOutFinders"]) || !context["leftOutFinders"].every((id) => typeof id === "string"))) throw new Error("INVALID_RUN_CONTEXT_LEFT_OUT");
 }
 

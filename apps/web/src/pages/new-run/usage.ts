@@ -3,7 +3,7 @@ import { resetWords, type UsageWindows } from "./windows.js";
 
 /**
  * What a run will use before it starts, from measured runs only (docs/qa/real-runs.md): tokens from the tokens a line
- * the runs used, by vendor as they split, and a time range only for a project of a size a run measured. A depth or a
+ * the runs used, by vendor from what each used a line, and a time range only for a project of a size a run measured. A depth or a
  * setting no run has measured says so instead of a guess. A vendor's five-hour or weekly window is a share of the
  * person's plan, which the app does not know: `PLAN_WINDOWS` holds what the windows held on the plans measured, and
  * `pauseWords` says what a run of this size would take of one, as what was measured on that plan and not a promise.
@@ -15,14 +15,17 @@ const ratesOf = (basis: Basis): readonly number[] => basis.tokensPerLine ?? basi
 
 /**
  * At deep, no review round. The tokens are from the runs since finders read beyond their unit: the MacBook run (three
- * finders, October 26 to 27, its time mostly asleep) and a social web app (two, November 1); the three before used half
- * as many (605 to 688). The time counts those three too, with the plan critic on.
+ * finders, October 26 to 27, its time mostly asleep), a social web app (two, November 1), memoria (three, November 10 to
+ * 11) and a property-management app (three, November 21 to 25); the three before used half as many (605 to 688). The
+ * time counts those three too, with the plan critic on. A run's time leaves out its waits and the computer's sleep.
  */
-const DEEP: Basis = { what: "2 runs at deep since finders read beyond their unit for the tokens, 4 runs for the time", tokensPerLine: [1_290, 1_330], runs: [
+const DEEP: Basis = { what: "4 runs at deep since finders read beyond their unit for the tokens, 6 runs for the time", tokensPerLine: [1_290, 1_330, 1_482, 1_892], runs: [
   { project: "a comments service", lines: 11_719, minutes: 40, tokensPerLine: 640 },
   { project: "a desktop automation app", lines: 26_100, minutes: 71, tokensPerLine: 605 },
   { project: "nextra", lines: 38_967, minutes: 105, tokensPerLine: 688 },
   { project: "a social web app", lines: 84_380, minutes: 197, tokensPerLine: 1_330 },
+  { project: "memoria", lines: 87_971, minutes: 270, tokensPerLine: 1_482 },
+  { project: "a property-management app", lines: 138_051, minutes: 442, tokensPerLine: 1_892 },
 ] };
 /** At deep with one review round and Gemini as the third finder (October 20 to 22, 2026), on earlier builds. */
 const REVIEWED: Basis = { what: "3 runs at deep with one review round on October 20 to 22", runs: [
@@ -31,10 +34,17 @@ const REVIEWED: Basis = { what: "3 runs at deep with one review round on October
   { project: "a blog with a CMS", lines: 14_204, minutes: 63, tokensPerLine: 922 },
 ] };
 const SIZE_MARGIN = 0.1;
-/** Each vendor's share of a deep run's tokens, by finder count: a desktop automation app ran two finders, nextra three. */
-const SHARES: Readonly<Record<2 | 3, readonly (readonly [string, number])[]>> = { 2: [["Claude Code", 0.87], ["Codex", 0.13]], 3: [["Claude Code", 0.81], ["Codex", 0.12], ["Antigravity", 0.07]] };
+/**
+ * What each vendor used a line at deep, rounded outward, on the runs whose records split it since finders read beyond
+ * their unit: a social web app, memoria and the property-management app. Claude Code took 1,154, 1,262 and 1,682 (it also
+ * merges, checks and plans, so what a run finds moves it), Codex 175, 189 and 159, which did not grow with the rest: a
+ * share of the whole would. Antigravity took 152 on the MacBook run, and 31 and 51 where its limit ended it early.
+ */
+const VENDOR_RATES: readonly (readonly [string, { readonly low: number; readonly high: number }])[] = [
+  ["Claude Code", { low: 1_100, high: 1_700 }], ["Codex", { low: 150, high: 190 }], ["Antigravity", { low: 30, high: 160 }],
+];
 
-/** `names` says what reaches each finder in this lineup ("Anthropic's API", "the third finder"); the shares are the measured ones. */
+/** `names` says what reaches each finder in this lineup ("Anthropic's API", "the third finder"); the rates are the measured ones. */
 export interface UsageInput { readonly depth: string; readonly finders: 2 | 3; readonly reviewRound: boolean; readonly critic: boolean; readonly lines: number | null; readonly names?: readonly string[] }
 export interface Usage {
   readonly basis: Basis | null;
@@ -57,7 +67,8 @@ export function usage(input: UsageInput): Usage {
   const perThousandLines = { low: Math.min(...speeds), high: Math.max(...speeds) };
   if (input.lines === null) return { basis, perLine, tokens: null, vendors: [], minutes: null, perThousandLines, input };
   const tokens = { low: input.lines * perLine.low, high: input.lines * perLine.high };
-  const vendors = input.reviewRound ? [] : SHARES[input.finders].map(([name, share], index) => ({ name: input.names?.[index] ?? name, low: Math.round(tokens.low * share), high: Math.round(tokens.high * share) }));
+  const project = input.lines;
+  const vendors = input.reviewRound ? [] : VENDOR_RATES.slice(0, input.finders).map(([name, rate], index) => ({ name: input.names?.[index] ?? name, low: project * rate.low, high: project * rate.high }));
   // A project within a tenth of the sizes measured counts as measured: nextra's checkout reads a few lines more than
   // its run did. Further out, the time per line is not known to hold.
   const sizes = basis.runs.map(({ lines }) => lines);

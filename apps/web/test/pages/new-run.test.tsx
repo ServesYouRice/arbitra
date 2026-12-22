@@ -151,13 +151,13 @@ describe("the new-run page", () => {
     // An audit leaves the tests out until they are ticked in.
     expect(screen.getByText("3 source files · 900 lines")).toBeTruthy();
     const deep = screen.getByRole("radio", { name: "Deep" }).closest(".lineup-card")?.textContent ?? "";
-    expect(deep).toContain("≈ 1.1M–1.3M tokens");
-    expect(deep).toContain("Claude Code ≈ 940K–1.1M · Codex ≈ 140K–164K");
+    expect(deep).toContain("≈ 1.1M–1.7M tokens");
+    expect(deep).toContain("Claude Code ≈ 990K–1.5M · Codex ≈ 135K–171K");
     expect(deep).toContain("time not measured at this size: the smallest measured, a comments service, 11,719 lines, took 40 min");
-    expect(deep).toContain("basis: 2 measured runs, 1,290–1,330 tokens a line");
+    expect(deep).toContain("basis: 4 measured runs, 1,290–1,892 tokens a line");
     // The whole basis is one click down, below the cards.
-    expect(screen.getByText("How the estimates are made").closest("details")?.textContent).toContain("basis: 2 runs at deep since finders read beyond their unit for the tokens, 4 runs for the time, 11,719 to 84,380 lines");
-    expect(screen.getByText("How the estimates are made").closest("details")?.textContent).toContain("Tokens are split as a desktop automation app (two finders) and nextra (three, Gemini 3.8 Flash the third) split");
+    expect(screen.getByText("How the estimates are made").closest("details")?.textContent).toContain("basis: 4 runs at deep since finders read beyond their unit for the tokens, 6 runs for the time, 11,719 to 138,051 lines");
+    expect(screen.getByText("How the estimates are made").closest("details")?.textContent).toContain("Each vendor's tokens are what it used a line on the runs that recorded them");
     expect(screen.getByRole("radio", { name: "Cheap" }).closest(".lineup-card")?.textContent).toContain("not measured yet");
   });
 
@@ -509,7 +509,7 @@ describe("the new-run page", () => {
     project("/work/big");
     expect(await screen.findByText("Ready to start.", {}, AFTER_CHECK)).toBeTruthy();
     const codex = await screen.findByText(/^A run this size is likely to pause on Codex's five-hour window/u);
-    expect(codex.textContent).toBe("A run this size is likely to pause on Codex's five-hour window: about 120–145% of it, from 1.5–1.7% of a window per 1,000 lines on the measured runs. A window held about 10.6M tokens on ChatGPT Plus; on your plan it may hold more or less. A run that pauses carries on by itself after the reset.");
+    expect(codex.textContent).toBe("A run this size is likely to pause on Codex's five-hour window: about 115–155% of it, from 1.4–1.8% of a window per 1,000 lines on the measured runs. A window held about 10.6M tokens on ChatGPT Plus; on your plan it may hold more or less. A run that pauses carries on by itself after the reset.");
     expect(screen.queryByText(/on Claude Code's five-hour window/u)).toBeNull();
     expect((screen.getByRole("button", { name: "Start audit" }) as HTMLButtonElement).disabled).toBe(false);
     // Where each window was measured is one click down.
@@ -742,7 +742,7 @@ describe("the new-run page", () => {
     stubBrowser();
     const calls = stubControlPlane({ ...BASE_ROUTES, "POST /preflight": READY,
       "POST /configurations": ({ body }: { body: { name: string; config: unknown } }) => { expect(body.name).toBe("last start · fixture"); return { id: "cfg-1", name: body.name, config: body.config }; },
-      "POST /runs": ({ body }: { body: unknown }) => { expect(body).toEqual({ configurationId: "cfg-1", repository: "/work/fixture" }); return resource({ runId: "run-new", state: "CREATED" }); },
+      "POST /runs": ({ body }: { body: unknown }) => { expect(body).toEqual({ configurationId: "cfg-1", repository: "/work/fixture", selection: { files: ["mobile/lib/app.dart", "mobile/lib/db.g.dart", "server/main.go"] } }); return resource({ runId: "run-new", state: "CREATED" }); },
       "GET /runs/run-new": resource({ runId: "run-new" }), "GET /runs/run-new/overview": overview({ runId: "run-new" }), ...artifactRoutes("run-new") });
     visit(FORM);
     render(<App />);
@@ -753,6 +753,95 @@ describe("the new-run page", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "fixture · audit" })).toBeTruthy();
     expect(address().get("run")).toBe("run-new");
     expect(calls.filter((call) => call.startsWith("POST"))).toEqual(["POST /preflight", "POST /preflight", "POST /configurations", "POST /runs"]);
+  });
+
+  it("shows files that appeared since the page read the project before it starts a run that would send them", async () => {
+    stubBrowser();
+    let answer: unknown = READY;
+    const calls = stubControlPlane({ ...BASE_ROUTES, "POST /preflight": () => answer, "POST /configurations": ({ body }: { body: { name: string; config: unknown } }) => ({ id: "cfg-1", name: body.name, config: body.config }),
+      "POST /runs": ({ body }: { body: { selection?: { files: string[] } } }) => { expect(body.selection?.files).toContain("server/scratch.go"); return resource({ runId: "run-new", state: "CREATED" }); },
+      "GET /runs/run-new": resource({ runId: "run-new" }), "GET /runs/run-new/overview": overview({ runId: "run-new" }), ...artifactRoutes("run-new") });
+    visit(FORM);
+    render(<App />);
+    await screen.findByRole("radio", { name: "Deep" });
+    project("/work/fixture");
+    await screen.findByText("Ready to start.", {}, AFTER_CHECK);
+    answer = { ...READY, estimate: { ...READY.estimate, read: { complete: true, files: [...FILES, { path: "server/scratch.go", lines: 5, test: false, leftOut: false }] } } };
+    fireEvent.click(screen.getByRole("button", { name: "Start audit" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("The files this run reads changed since the page last read the project: server/scratch.go is new. The page now shows them. Press Start audit again to go on.");
+    expect(calls).not.toContain("POST /runs");
+    fireEvent.click(screen.getByRole("button", { name: "Start audit" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "fixture · audit" })).toBeTruthy();
+  });
+
+  it("reads nothing of a project whose files Git cannot list until the person asks for the ignored files too", async () => {
+    stubBrowser();
+    const bodies: Body[] = [];
+    const refused = { ...READY, ready: false, estimate: null, estimateError: "REPOSITORY_GIT_LISTING_FAILED:.: Git could not say which files of this project it ignores, so nothing was read: Git was not found on this computer" };
+    stubControlPlane({ ...BASE_ROUTES, "POST /preflight": ({ body }: { body: Body }) => { bodies.push(body); return getIn(body.config, ["scope", "plainFolder"]) === true ? { ...READY, estimate: { ...READY.estimate, listing: "off" } } : refused; } });
+    visit(FORM);
+    render(<App />);
+    await screen.findByRole("radio", { name: "Deep" });
+    project("/work/fixture");
+    expect(await screen.findByText(/^Git could not say which files this project ignores, so nothing was read\. Install Git, then check again\./u, {}, AFTER_CHECK)).toBeTruthy();
+    expect(screen.queryByText("Ready to start.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Read ignored files too" }));
+    expect(await screen.findByText("Files that Git ignores are read too, because Git is not asked.", {}, AFTER_CHECK)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Leave ignored files out" }));
+    await waitFor(() => expect(getIn(bodies.at(-1)?.config ?? {}, ["scope", "plainFolder"])).toBeUndefined(), AFTER_CHECK);
+  });
+
+  // Second reading, December 20, 2026: "Read ignored files too", chosen for a project Git could not list, stayed on for the
+  // next project, and a Start pressed at once started it reading that project's ignored files with nothing shown.
+  it("asks Git again for the next project, and shows what a run reads before it starts one nothing was shown for", async () => {
+    stubBrowser();
+    const bodies: Body[] = [];
+    const runs: Body[] = [];
+    const refused = { ...READY, ready: false, estimate: null, estimateError: "REPOSITORY_GIT_LISTING_FAILED:.: Git could not say which files of this project it ignores, so nothing was read: Git was not found on this computer" };
+    stubControlPlane({ ...BASE_ROUTES,
+      "POST /preflight": ({ body }: { body: Body }) => { bodies.push(body); return getIn(body.config, ["scope", "plainFolder"]) === true ? { ...READY, estimate: { ...READY.estimate, listing: "off" } } : body.repository === "/work/broken" ? refused : READY; },
+      "POST /configurations": ({ body }: { body: { name: string; config: Record<string, unknown> } }) => { runs.push({ config: body.config }); return { id: "cfg-1", name: body.name, config: body.config }; },
+      "POST /runs": resource({ runId: "run-new", state: "CREATED" }), "GET /runs/run-new": resource({ runId: "run-new" }), "GET /runs/run-new/overview": overview({ runId: "run-new" }), ...artifactRoutes("run-new") });
+    visit(FORM);
+    render(<App />);
+    await screen.findByRole("radio", { name: "Deep" });
+    project("/work/broken");
+    fireEvent.click(await screen.findByRole("button", { name: "Read ignored files too" }, AFTER_CHECK));
+    expect(await screen.findByText("Files that Git ignores are read too, because Git is not asked.", {}, AFTER_CHECK)).toBeTruthy();
+    project("/work/fixture");
+    fireEvent.click(screen.getByRole("button", { name: "Start audit" }));
+    await waitFor(() => expect(bodies.some((body) => body.repository === "/work/fixture")).toBe(true), AFTER_CHECK);
+    expect(bodies.filter((body) => body.repository === "/work/fixture").map((body) => getIn(body.config, ["scope", "plainFolder"]))).toEqual(bodies.filter((body) => body.repository === "/work/fixture").map(() => undefined));
+    expect(await screen.findByRole("alert", {}, AFTER_CHECK)).toBeTruthy();
+    expect(runs).toEqual([]);
+  });
+
+  // Second check, December 21, 2026: a saved lineup that reads the ignored files too was still started by its ID after the
+  // project changed, so the page showed that reading off while the lineup it started had it on, and the server refused it.
+  it("starts a saved lineup by its ID while the page shows what it holds, and else what the page shows", async () => {
+    stubBrowser();
+    const plain = { ...SCRIPTED_AUDIT, scope: { kind: "repository", plainFolder: true } };
+    for (const { config, starts } of [{ config: SCRIPTED_AUDIT, starts: "cfg-7" }, { config: plain, starts: "cfg-9" }]) {
+      const saved: Body[] = [];
+      const started: unknown[] = [];
+      stubControlPlane({ ...BASE_ROUTES, "GET /configurations": [{ id: "cfg-7", name: "Nightly" }], "GET /configurations/cfg-7": { id: "cfg-7", name: "Nightly", config }, "POST /preflight": READY,
+        "POST /configurations": ({ body }: { body: { name: string; config: Record<string, unknown> } }) => { saved.push(body); return { id: "cfg-9", name: body.name, config: body.config }; },
+        "POST /runs": ({ body }: { body: { configurationId: string } }) => { started.push(body.configurationId); return resource({ runId: "run-new", state: "CREATED" }); },
+        "GET /runs/run-new": resource({ runId: "run-new" }), "GET /runs/run-new/overview": overview({ runId: "run-new" }), ...artifactRoutes("run-new") });
+      visit("?page=new-run&from=config:cfg-7");
+      render(<App />);
+      await screen.findByText("Scripted detectors");
+      project("/work/plain");
+      await screen.findByText(/^Ready to start\./u, {}, AFTER_CHECK);
+      project("/work/fixture");
+      await waitFor(() => expect(screen.queryByText(/^Ready to start\./u)).toBeNull());
+      await screen.findByText(/^Ready to start\./u, {}, AFTER_CHECK);
+      fireEvent.click(screen.getByRole("button", { name: "Start audit" }));
+      await screen.findByRole("heading", { level: 1, name: "fixture · audit" });
+      expect(started).toEqual([starts]);
+      expect(saved.map((lineup) => lineup.config["scope"])).toEqual(starts === "cfg-7" ? [] : [{ kind: "repository" }]);
+      cleanup();
+    }
   });
 
   it("updates this project's last start rather than saving another", async () => {

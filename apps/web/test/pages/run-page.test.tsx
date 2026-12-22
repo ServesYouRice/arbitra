@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { HumanCheckpointResource, PlanQuestionsCheckpointResource } from "../../src/api/runs.js";
+import { OWNER_ASKED_MS, type HumanCheckpointResource, type PlanQuestionsCheckpointResource, type RunOwner } from "../../src/api/runs.js";
 import { App } from "../../src/app/App.js";
 import { ARTIFACT_CONTENT } from "../views/fixtures.js";
 import { address, json, pressable, stubBrowser, stubControlPlane, visit } from "../support.js";
@@ -707,6 +707,64 @@ describe("the run page", () => {
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
     await waitFor(() => expect(calls).toContain("POST /runs/run-1/resume"));
+  });
+
+  // Second reading, December 20, 2026: a run another process owned showed no Resume and no reason, while the Summary
+  // said to resume it from the header.
+  it("names the arbitra that owns a run it cannot resume, and says when Resume comes back", async () => {
+    stubBrowser();
+    const owner = { pid: 4242, host: "studio", since: "2026-12-20T09:00:00.000Z", computer: "this" as const };
+    stubControlPlane({ "GET /runs/run-1": resource({ state: "PEER_REVIEW_RUNNING", resumable: false, owner }), "GET /runs/run-1/overview": overview({ state: "PEER_REVIEW_RUNNING", gate: null, live: false }), ...artifactRoutes("run-1") });
+    visit("?run=run-1");
+    render(<App />);
+    const words = /^This run is open in another arbitra on this computer \(process 4242\) since .+, so it is read here, not resumed\. Resume shows here once that process ends\.$/u;
+    expect((await screen.findAllByText(words)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Resume it from the header/u)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+  });
+
+  // Review of December 22, 2026: "Resume shows here once that process ends" came true only after a reload.
+  it("shows Resume by itself once the arbitra that owns the run lets go of it", async () => {
+    stubBrowser();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      let owner: RunOwner | undefined = { pid: 4242, host: "studio", since: "2026-12-20T09:00:00.000Z", computer: "this" };
+      stubControlPlane({ "GET /runs/run-1": () => json(resource({ state: "PEER_REVIEW_RUNNING", resumable: owner === undefined, ...(owner === undefined ? {} : { owner }) })), "GET /runs/run-1/overview": overview({ state: "PEER_REVIEW_RUNNING", gate: null, live: false }), ...artifactRoutes("run-1") });
+      visit("?run=run-1");
+      render(<App />);
+      expect((await screen.findAllByText(/^This run is open in another arbitra on this computer/u)).length).toBeGreaterThan(0);
+      await act(async () => { await vi.advanceTimersByTimeAsync(OWNER_ASKED_MS); });
+      expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+      owner = undefined;
+      await act(async () => { await vi.advanceTimersByTimeAsync(OWNER_ASKED_MS); });
+      expect(await screen.findByRole("button", { name: "Resume" })).toBeTruthy();
+      expect(screen.queryByText(/^This run is open in another arbitra/u)).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
+  // Owner's decision, December 22, 2026: the page told a person to wait for a computer that would not come back.
+  it("takes over a run another computer left, only after a warning", async () => {
+    stubBrowser();
+    const owner = { pid: 4242, host: "studio", since: "2026-12-20T09:00:00.000Z", computer: "another" as const };
+    let owned = true;
+    const calls = stubControlPlane({ "GET /runs/run-1": () => resource({ state: "PEER_REVIEW_RUNNING", resumable: !owned, ...(owned ? { owner } : {}) }), "GET /runs/run-1/overview": overview({ state: "PEER_REVIEW_RUNNING", gate: null, live: false }),
+      "POST /runs/run-1/take-over": ({ body }: { body: unknown }) => { expect(body).toEqual({ pid: 4242, host: "studio", since: owner.since }); owned = false; return resource({ state: "PEER_REVIEW_RUNNING", resumable: true }); }, ...artifactRoutes("run-1") });
+    visit("?run=run-1");
+    render(<App />);
+    expect((await screen.findAllByText(/If that computer crashed or will not come back, use Take over at the top of the page\.$/u)).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+    expect(screen.getByRole("group", { name: "take over this run" }).textContent).toContain("make sure arbitra has stopped on studio");
+    // The safe choice has the focus, and leaves the run as it is.
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Leave it" }));
+    fireEvent.click(screen.getByRole("button", { name: "Leave it" }));
+    expect(screen.queryByRole("group", { name: "take over this run" })).toBeNull();
+    expect(calls).not.toContain("POST /runs/run-1/take-over");
+    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+    fireEvent.click(screen.getByRole("button", { name: "It has stopped, take over" }));
+    expect(await screen.findByRole("button", { name: "Resume" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
+    expect(calls).not.toContain("POST /runs/run-1/resume");
   });
 
   it("says so in words when the run cannot be opened, with the recorded error one click down", async () => {

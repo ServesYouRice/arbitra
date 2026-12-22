@@ -50,11 +50,14 @@ export function withScopeKind(draft: Draft, kind: string): Draft {
   return setIn(draft, ["scope"], { kind, ...(kind === "diff" ? { diffMode: "range", head: "HEAD" } : {}), ...everyKind(draft) });
 }
 /** The parts of a scope that hold whatever its kind. */
-export function everyKind(draft: Draft): { readonly exclude?: unknown[]; readonly alsoRead?: unknown[]; readonly agentInstructions?: true } {
+export function everyKind(draft: Draft): { readonly exclude?: unknown[]; readonly alsoRead?: unknown[]; readonly agentInstructions?: true; readonly plainFolder?: true } {
   const exclude = getIn(draft, ["scope", "exclude"]);
   const alsoRead = getIn(draft, ["scope", "alsoRead"]);
-  return { ...(Array.isArray(exclude) && exclude.length > 0 ? { exclude } : {}), ...(Array.isArray(alsoRead) && alsoRead.length > 0 ? { alsoRead } : {}), ...(instructionsSent(draft) ? { agentInstructions: true } : {}) };
+  return { ...(Array.isArray(exclude) && exclude.length > 0 ? { exclude } : {}), ...(Array.isArray(alsoRead) && alsoRead.length > 0 ? { alsoRead } : {}), ...(instructionsSent(draft) ? { agentInstructions: true } : {}), ...(plainFolder(draft) ? { plainFolder: true } : {}) };
 }
+/** Whether the folder is read without asking Git which files it ignores (`scope.plainFolder`), and a draft that does or not. */
+export function plainFolder(draft: Draft): boolean { return getIn(draft, ["scope", "plainFolder"]) === true; }
+export function withPlainFolder(draft: Draft, on: boolean): Draft { return setIn(draft, ["scope", "plainFolder"], on ? true : undefined); }
 /** Whether the finders are sent the project's instructions for coding agents (`scope.agentInstructions`), and a draft that sends them or not. */
 export function instructionsSent(draft: Draft): boolean { return getIn(draft, ["scope", "agentInstructions"]) === true; }
 export function withInstructionsSent(draft: Draft, on: boolean): Draft { return setIn(draft, ["scope", "agentInstructions"], on ? true : undefined); }

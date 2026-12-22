@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactElement } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactElement } from "react";
 import type { FolderListing, FolderPlace, FolderRequest } from "../../api/runs.js";
 import { useApis } from "../../app/apis.js";
 import { basename } from "../../app/format.js";
@@ -69,8 +69,9 @@ export function FolderChooser({ typed, onChoose, onClose }: { readonly typed: st
     return () => clearTimeout(timer);
   }, [opening]);
   // A folder opened from the list takes its button away, so the focus goes on to its first folder, or to choosing it
-  // when it has none. Going up or to a drive leaves the focus where it is.
-  useEffect(() => {
+  // when it has none. Going up or to a drive leaves the focus where it is. As the folder shows, not after: a folder
+  // chosen in between would take the focus with it as the chooser closes.
+  useLayoutEffect(() => {
     if (listing === null) return;
     const item = itemsOf(list.current)[current];
     if (entered.current || document.activeElement === panel.current) (item ?? chooseButton.current)?.focus();

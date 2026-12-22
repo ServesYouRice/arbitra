@@ -55,9 +55,9 @@ describe("New run's section strip", () => {
     project("/work/fixture");
     await screen.findByText("Ready to start.", {}, AFTER_CHECK);
     // As the project's own line counts it (the tests left out), with the tokens the chosen depth's card gives.
-    expect(strip().querySelector(".section-strip__summary")?.textContent).toBe("3 source files · 900 lines · ≈ 1.1M–1.3M tokens");
+    expect(strip().querySelector(".section-strip__summary")?.textContent).toBe("3 source files · 900 lines · ≈ 1.1M–1.7M tokens");
     fireEvent.click(screen.getByRole("checkbox", { name: "read mobile" }));
-    expect(strip().querySelector(".section-strip__summary")?.textContent).toBe("1 source file · 300 lines · ≈ 360K–420K tokens");
+    expect(strip().querySelector(".section-strip__summary")?.textContent).toBe("1 source file · 300 lines · ≈ 360K–570K tokens");
     // A depth no run has measured gives no tokens, as its card says.
     fireEvent.click(screen.getByRole("radio", { name: "Balanced" }));
     expect(strip().querySelector(".section-strip__summary")?.textContent).toBe("1 source file · 300 lines");

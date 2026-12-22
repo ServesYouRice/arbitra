@@ -1,7 +1,7 @@
 import "./new-run.css";
 import { useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode, type SetStateAction } from "react";
 import { useConfigurations } from "../../api/configurations.js";
-import type { PreflightResult, ReadFile } from "../../api/runs.js";
+import type { FileSelection, PreflightResult, ReadFile } from "../../api/runs.js";
 import { useLoaded } from "../../api/runs.js";
 import type { GraphListing } from "../../api/workflows.js";
 import { useApis } from "../../app/apis.js";
@@ -12,10 +12,10 @@ import { counted } from "../../app/words.js";
 import { stableJson } from "../../graph/editor-model.js";
 import { modelProfiles, record } from "../run/models.js";
 import { withStrongestOffered, type OfferedModels } from "./model-catalog.js";
-import { alsoReadOf, getIn, instructionsSent, modeOf, placeholders, setIn, suggestedName, withAlsoRead, withGraph, withInstructionsSent, type Draft, type Mode } from "./draft.js";
+import { alsoReadOf, getIn, instructionsSent, modeOf, placeholders, plainFolder, setIn, suggestedName, withAlsoRead, withGraph, withInstructionsSent, withPlainFolder, type Draft, type Mode } from "./draft.js";
 import { DEFAULT_START, SCRIPTED_AUDIT, TEMPLATES } from "./templates.js";
 import { isDepthLineup } from "./depth.js";
-import { knownFiles, leftOut, reading, withPath, withTests } from "./reading.js";
+import { knownFiles, leftOut, reading, withPath, withTests, selectionChanges, selectionOf } from "./reading.js";
 import { FolderChooser } from "./FolderChooser.js";
 import { chosenTokens, HowThorough, PlanScope, StepsList } from "./HowThorough.js";
 import { AlsoRead, OverLimit, SendInstructions, WhatToRead } from "./WhatToRead.js";
@@ -38,7 +38,11 @@ const START: Readonly<Record<Mode, string>> = Object.freeze({ audit: "Start audi
 /** The lineups the depth cards stand for: one choice there, not two entries in the list. */
 const CARD_LINEUPS = new Set(["template:subscription-audit", "template:subscription-audit-gemini"]);
 
-interface Loaded { readonly draft: Draft; readonly name: string; readonly savedId: string | null; readonly source: string; readonly repository?: string }
+/**
+ * The lineup the page started from. `draft` follows what a check sets, so an unedited page stays unedited; `saved` is the
+ * lineup as the server keeps it, which a check does not change.
+ */
+interface Loaded { readonly draft: Draft; readonly name: string; readonly saved: { readonly id: string; readonly draft: Draft } | null; readonly source: string; readonly repository?: string }
 /** A check of one lineup against one project; `key` is what it checked, so the page knows when to check again. */
 interface Checked { readonly result: PreflightResult; readonly key: string; readonly repository: string; readonly draft: Draft; readonly files: readonly ReadFile[] | null }
 
@@ -46,6 +50,16 @@ const excludeOf = (draft: Draft): readonly string[] => { const value = getIn(dra
 const withExclude = (draft: Draft, exclude: readonly string[]): Draft => setIn(draft, ["scope", "exclude"], exclude.length === 0 ? undefined : [...exclude]);
 /** What a check depends on. Leave-outs are counted on the page from the check's list of files, while that list is whole. */
 const checkKey = (draft: Draft, repository: string, wholeList: boolean): string => stableJson({ repository, draft: wholeList ? withExclude(draft, []) : draft });
+/** The files a check lets a run read with these leave-outs; null when its server lists none, or the list no longer covers them. */
+const shownSelection = (check: Checked, draft: Draft, repository: string): FileSelection | null => {
+  const { files, result } = check;
+  const whole = result.estimate?.read?.complete === true;
+  if (files === null || check.repository !== repository || stableJson(getIn(whole ? withExclude(check.draft, []) : check.draft, ["scope"])) !== stableJson(getIn(whole ? withExclude(draft, []) : draft, ["scope"]))) return null;
+  const instructions = result.estimate?.agentInstructions;
+  return selectionOf(files, instructions === undefined ? null : instructions.sent ? instructions.paths : [], excludeOf(draft));
+};
+/** Changed files a refused start names before it says how many more there are. */
+const CHANGES_NAMED = 5;
 const projectName = (path: string): string => path.replace(/[\\/]+$/u, "").split(/[\\/]/u).at(-1) ?? path;
 
 /**
@@ -214,8 +228,10 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
     lastProject.current = project;
     const own = checkAdded.current;
     checkAdded.current = new Set(); readAnyway.current = new Set(); testsChosen.current = false;
-    if (own.size === 0) return;
-    const without = (value: Draft): Draft => withExclude(value, excludeOf(value).filter((entry) => !own.has(entry)));
+    // Reading the ignored files too was chosen for the project Git could not list, never for the next one: it asks Git again.
+    const plain = plainFolder(draftRef.current);
+    if (own.size === 0 && !plain) return;
+    const without = (value: Draft): Draft => withPlainFolder(withExclude(value, excludeOf(value).filter((entry) => !own.has(entry))), false);
     // What a check set is the lineup's own, so an unedited page stays unedited.
     setLoaded((start) => start !== null && stableJson(start.draft) === stableJson(draftRef.current) ? { ...start, draft: without(start.draft) } : start);
     setDraft(without);
@@ -248,6 +264,12 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
     const target = document.getElementById(section);
     target?.scrollIntoView({ block: "start" }); target?.focus({ preventScroll: true });
   }, [quick]);
+  // What the person answers the project's own line with, in Just go, is one of its choices too: the page stays unedited, so
+  // how thorough is still chosen once the project is read (else Start waited for that choice, unexplained).
+  const changeOwn = (change: (value: Draft) => Draft): void => {
+    if (justGo) setLoaded((start) => start !== null && stableJson(start.draft) === stableJson(draftRef.current) ? { ...start, draft: change(start.draft) } : start);
+    setDraft(change);
+  };
   const changeChoices = (section: string): void => { changeAt.current = section; setQuick(false); };
 
   const save = async (name: string, target: Draft, update: string | null): Promise<string | null> => {
@@ -260,10 +282,10 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
     finally { setBusy(null); }
   };
   const saveLineup = async (name: string): Promise<void> => {
-    const update = loaded?.savedId != null && name === loaded.name ? loaded.savedId : null;
+    const update = loaded?.saved != null && name === loaded.name ? loaded.saved.id : null;
     const id = await save(name, draft, update);
     if (id === null) return;
-    setLoaded({ draft, name, savedId: id, source: `saved lineup ${name}` });
+    setLoaded({ draft, name, saved: { id, draft }, source: `saved lineup ${name}` });
     setNaming(null);
     setNotice(`saved as the lineup “${name}”`);
   };
@@ -271,16 +293,31 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
   const start = async (): Promise<void> => {
     setFailure([]); setNotice(null);
     starting.current = true;
+    // What the page shows now: Start checks the project again, and other files than these are shown before they are sent.
+    const shown = check === null ? null : shownSelection(check, draft, project);
     const checked = await runCheck().finally(() => { starting.current = false; });
     if (checked === null || !startable(checked.result, checked.draft)) return;
-    // A run starts from a saved lineup: the one loaded when it is unchanged, else this project's last start.
-    const unchanged = loaded?.savedId != null && stableJson(checked.draft) === stableJson(loaded.draft);
+    const selection = shownSelection(checked, checked.draft, checked.repository);
+    // Nothing was shown for this project and these settings yet (a Start pressed before the check came back): what the
+    // run reads is shown first, and the next Start goes on.
+    if (shown === null && selection !== null) {
+      setFailure([`The page now shows the files this run reads. Press ${START[mode]} again to go on.`]);
+      return;
+    }
+    const changes = shown === null || selection === null ? [] : selectionChanges(shown, selection);
+    if (changes.length > 0) {
+      setFailure([`The files this run reads changed since the page last read the project: ${changes.slice(0, CHANGES_NAMED).join(", ")}${changes.length > CHANGES_NAMED ? ` and ${changes.length - CHANGES_NAMED} more` : ""}. The page now shows them. Press ${START[mode]} again to go on.`]);
+      return;
+    }
+    // A run starts from a saved lineup: the one loaded when what the page shows is what it holds, else this project's last
+    // start. A check, or a change of project, may have changed the page without an edit by the person.
+    const saved = loaded?.saved ?? null;
     const lastStart = `last start · ${projectName(checked.repository)}`;
-    const id = unchanged ? loaded.savedId : await save(lastStart, checked.draft, configurations.find(({ name }) => name === lastStart)?.id ?? null);
-    if (id === null || id === undefined) return;
+    const id = saved !== null && stableJson(checked.draft) === stableJson(saved.draft) ? saved.id : await save(lastStart, checked.draft, configurations.find(({ name }) => name === lastStart)?.id ?? null);
+    if (id === null) return;
     setBusy("starting");
     try {
-      const run = await apis.runs.start(id, checked.repository);
+      const run = await apis.runs.start(id, checked.repository, selection ?? undefined);
       rememberRepository(checked.repository);
       setGuard(null);
       navigate({ page: "run", runId: run.runId, tab: null, item: null });
@@ -299,7 +336,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
   };
   const onSuggestion = (path: string, leave: boolean): void => {
     if (leave) readAnyway.current.delete(path); else readAnyway.current.add(path);
-    setDraft((current) => withExclude(current, withPath(excludeOf(current), path, leave)));
+    changeOwn((current) => withExclude(current, withPath(excludeOf(current), path, leave)));
   };
 
   const startKey = from ?? (graph === null ? DEFAULT_START : "graph");
@@ -336,7 +373,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
       </div>
       <datalist id="recent-projects">{recentRepositories().map((path) => <option key={path} value={path} />)}</datalist>
       {recentRepositories().length === 0 ? null : <div className="recent"><span className="note">Recent</span>{recentRepositories().map((path) => <button className="button" key={path} title={path} type="button" onClick={() => setRepository(path)}>{projectName(path)}</button>)}</div>}
-      <ProjectLine project={project} checking={checking && !fresh} error={checkError} result={result} read={read} sourceOnly={alsoReadOf(draft).length === 0} onLeaveOut={(path) => onSuggestion(path, true)} />
+      <ProjectLine project={project} checking={checking && !fresh} error={checkError} result={result} read={read} sourceOnly={alsoReadOf(draft).length === 0} onLeaveOut={(path) => onSuggestion(path, true)} onPlainFolder={(on) => changeOwn((current) => withPlainFolder(current, on))} />
     </Section>
     {choosing ? <FolderChooser typed={repository} onChoose={(path) => { setRepository(path); closeChooser(); }} onClose={closeChooser} /> : null}
 
@@ -412,7 +449,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
         {visiblyBlocked ? <button className="button button--primary" disabled={busy !== null} type="button" onClick={recheck}>Check again</button>
           : <button className="button button--primary" disabled={busy !== null || project === "" || justGo && (chosenDepth === null || draft["auditDepth"] !== chosenDepth.depth)} type="button" onClick={() => { void start(); }}>{busy === "starting" ? "starting" : busy === "saving" && naming === null ? "saving" : START[mode]}</button>}
         {justGo ? <button className="button" disabled={busy !== null} type="button" onClick={() => setQuick(false)}>Change these choices</button>
-        : naming === null ? <button className="button" disabled={busy !== null} type="button" onClick={() => setNaming(loaded?.savedId != null ? loaded.name : `${project === "" ? "" : `${projectName(project)} · `}${String(draft["auditDepth"] ?? mode)}`)}>{loaded?.savedId != null ? `Save changes to “${loaded.name}”` : "Save as a lineup"}</button>
+        : naming === null ? <button className="button" disabled={busy !== null} type="button" onClick={() => setNaming(loaded.saved !== null ? loaded.name : `${project === "" ? "" : `${projectName(project)} · `}${String(draft["auditDepth"] ?? mode)}`)}>{loaded.saved !== null ? `Save changes to “${loaded.name}”` : "Save as a lineup"}</button>
           : <span className="save-as">
             <label className="field">lineup name<input aria-label="lineup name" value={naming} onChange={(event) => setNaming(event.target.value)} /></label>
             <button className="button" disabled={busy !== null || naming.trim() === ""} type="button" onClick={() => { void saveLineup(naming.trim()); }}>save</button>
@@ -493,18 +530,22 @@ function Section({ number, title, id, aside, children }: { readonly number?: num
 }
 
 /** The project in one line once it is read: how much the run reads, or what stopped the reading, in words. */
-function ProjectLine({ project, checking, error, result, read, sourceOnly, onLeaveOut }: { readonly project: string; readonly checking: boolean; readonly error: string | null; readonly result: PreflightResult | null; readonly read: ReturnType<typeof reading> | null; readonly sourceOnly: boolean; readonly onLeaveOut: (path: string) => void }): ReactElement | null {
+function ProjectLine({ project, checking, error, result, read, sourceOnly, onLeaveOut, onPlainFolder }: { readonly project: string; readonly checking: boolean; readonly error: string | null; readonly result: PreflightResult | null; readonly read: ReturnType<typeof reading> | null; readonly sourceOnly: boolean; readonly onLeaveOut: (path: string) => void; readonly onPlainFolder: (on: boolean) => void }): ReactElement | null {
   if (project === "") return null;
   if (error !== null) return <Problem words={readFailure(error, project)} code={error} />;
   if (result === null) return <p className="note" role="status">{checking ? "reading the project…" : ""}</p>;
   if (result.estimateError !== null) {
     const large = tooLarge(result.estimateError);
-    return <Problem words={readFailure(result.estimateError, project)} code={result.estimateError}>{large === null ? null : <button className="button button--small" type="button" onClick={() => onLeaveOut(large)}>Leave it out</button>}</Problem>;
+    return <Problem words={readFailure(result.estimateError, project)} code={result.estimateError}>{large === null ? null : <button className="button button--small" type="button" onClick={() => onLeaveOut(large)}>Leave it out</button>}
+      {unlisted(result.estimateError) === null ? null : <button className="button button--small" type="button" onClick={() => onPlainFolder(true)}>Read ignored files too</button>}</Problem>;
   }
   const estimate = result.estimate?.estimate;
   if (estimate === undefined) return <p className="note">{checking ? "reading the project…" : "Read once the lineup is valid."}</p>;
   const files = read?.files ?? estimate.files; const lines = read?.lines ?? estimate.lines;
-  return <p className="data project-line" role="status">{counted(files, sourceOnly ? "source file" : "file")} · {lines.toLocaleString("en")} lines{read === null || read.testLines === 0 ? "" : `, ${read.testLines.toLocaleString("en")} of them tests`}{checking ? " · reading again…" : ""}</p>;
+  const line = <p className="data project-line" role="status">{counted(files, sourceOnly ? "source file" : "file")} · {lines.toLocaleString("en")} lines{read === null || read.testLines === 0 ? "" : `, ${read.testLines.toLocaleString("en")} of them tests`}{checking ? " · reading again…" : ""}</p>;
+  if (result.estimate?.listing === "none") return <>{line}<p className="note">This folder is not a Git project, so no file is left out as ignored.</p></>;
+  if (result.estimate?.listing !== "off") return line;
+  return <>{line}<div className="state problem-line" data-state="attention"><p>Files that Git ignores are read too, because Git is not asked.</p><button className="button button--small" type="button" onClick={() => onPlainFolder(false)}>Leave ignored files out</button></div></>;
 }
 
 /** What the check found in words, with the recorded code one click down. */
@@ -515,12 +556,20 @@ function Problem({ words, code, tone = "refuted", children }: { readonly words: 
 /** The file a read refused for its size; New run leaves it out with one click. The code ends with its path, which may hold spaces. */
 function tooLarge(code: string): string | null { return /REPOSITORY_FILE_TOO_LARGE:(.+)$/su.exec(code)?.[1] ?? null; }
 
+/** The project whose files Git could not list, "." for the whole one, and what Git said. */
+function unlisted(code: string): { readonly folder: string; readonly reason: string } | null {
+  const match = /REPOSITORY_GIT_LISTING_FAILED:(.+?): .*?so nothing was read: (.*)$/su.exec(code);
+  return match === null ? null : { folder: match[1] ?? ".", reason: match[2] ?? "" };
+}
+
 /** Why the project could not be read, and what to do: the snapshot's refusals in words. */
 export function readFailure(code: string, project: string): string {
   const files = /REPOSITORY_FILE_LIMIT_EXCEEDED:(\d+)/u.exec(code);
   if (files !== null) return `The project has more than ${Number(files[1]).toLocaleString("en")} source files, more than one run reads. Leave out folders under What to read, or read some folders only under More options.`;
   const large = tooLarge(code);
   if (large !== null) return `${large} is larger than 512 KB, more than a run reads in one file.`;
+  const git = unlisted(code);
+  if (git !== null) return `Git could not say which files ${git.folder === "." ? "this project" : git.folder} ignores, so nothing was read. ${/not found on this computer/u.test(git.reason) ? "Install Git" : "Repair the project in Git"}${git.folder === "." ? "" : ", or leave that folder out"}, then check again. Reading ignored files too can send private or generated files to the models.`;
   if (/REPOSITORY_NOT_FOUND/u.test(code)) return `There is no folder at ${project}.`;
   if (/REPOSITORY_NOT_DIRECTORY/u.test(code)) return `${project} is a file, not a folder.`;
   if (/SCOPE_EXCLUSION_COVERS_REPOSITORY/u.test(code)) return "The leave-outs cover the whole project, so there is nothing to read.";
@@ -604,7 +653,7 @@ function LineupChoice({ startKey, graph, loaded, configurations, onChoose }: { r
 async function startingPoint(from: string | null, graph: string | null, apis: ReturnType<typeof useApis>): Promise<Loaded> {
   if (from?.startsWith("config:") === true) {
     const stored = await apis.configurations.load<Draft>(from.slice("config:".length));
-    return { draft: stored.config, name: stored.name, savedId: stored.id, source: `saved lineup ${stored.name}` };
+    return { draft: stored.config, name: stored.name, saved: { id: stored.id, draft: stored.config }, source: `saved lineup ${stored.name}` };
   }
   if (from?.startsWith("run:") === true) {
     const runId = from.slice("run:".length);
@@ -613,17 +662,17 @@ async function startingPoint(from: string | null, graph: string | null, apis: Re
     const draft = overview.configuration ?? { ...SCRIPTED_AUDIT, scope: overview.scope, consensusPolicy: overview.consensusPolicy, maxConsensusRounds: overview.maximumRounds,
       workflow: overview.workflowGraph === null ? { preset: overview.workflowId ?? "audit-three-finders" } : { graph: overview.workflowGraph, ...(overview.checkpointMode === null ? {} : { checkpoints: { mode: overview.checkpointMode } }) } };
     // A rerun reads the project its run read.
-    return { draft, name: `rerun of ${runId.slice(0, 12)}`, savedId: null, source: `the settings run ${runId} was created with`, ...(overview.repository === null ? {} : { repository: overview.repository }) };
+    return { draft, name: `rerun of ${runId.slice(0, 12)}`, saved: null, source: `the settings run ${runId} was created with`, ...(overview.repository === null ? {} : { repository: overview.repository }) };
   }
   if (from === null && graph !== null) {
     const [id, version] = graph.split("@");
     if (id === undefined || version === undefined || id === "" || version === "") throw new Error(`GRAPH_REFERENCE_INVALID:${graph}`);
     const draft = withGraph(setIn(SCRIPTED_AUDIT, ["workflow", "checkpoints"], { mode: "interactive" }), { id, version });
-    return { draft, name: suggestedName("graph", draft), savedId: null, source: `the saved graph ${id} @ ${version}` };
+    return { draft, name: suggestedName("graph", draft), saved: null, source: `the saved graph ${id} @ ${version}` };
   }
   const template = TEMPLATES.find(({ id }) => `template:${id}` === (from ?? DEFAULT_START)) ?? TEMPLATES[0];
   if (template === undefined) throw new Error("NO_TEMPLATES");
-  return { draft: template.config, name: suggestedName(template.id, template.config), savedId: null, source: template.label };
+  return { draft: template.config, name: suggestedName(template.id, template.config), saved: null, source: template.label };
 }
 
 function message(cause: unknown): string { return cause instanceof Error ? cause.message : String(cause); }

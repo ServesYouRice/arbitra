@@ -44,7 +44,9 @@ function nodeOnPath() {
 
 function openBrowser(url) {
   const [command, args] = process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : process.platform === "darwin" ? ["open", [url]] : ["xdg-open", [url]];
-  try { spawn(command, args, { detached: true, stdio: "ignore", windowsHide: true }).unref(); } catch { say(`open ${url} in your browser`); }
+  // A command that is not there is an event, not a throw, and unheard it would stop the app.
+  const byHand = () => say(`open ${url} in your browser`);
+  try { spawn(command, args, { detached: true, stdio: "ignore", windowsHide: true }).on("error", byHand).unref(); } catch { byHand(); }
 }
 
 async function main() {

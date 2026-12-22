@@ -141,8 +141,13 @@ provider request exists (exit `2`, reason `preflight_failed`; HTTP `400`). See t
 
 ### Server
 
-`apps/server/src/main.ts` builds the Fastify instance. Every request whose `Host` or `Origin`
-is not a loopback address is refused with 403 (`NON_LOCAL_CONTROL_PLANE_REQUEST`), and an error
+`apps/server/src/main.ts` builds the Fastify instance. A request whose `Host` is not a loopback
+address, whose `Origin` is not exactly the address it was sent to, or whose `Sec-Fetch-Site`
+says another site or port sent it (other than a navigation) is refused with 403
+(`NON_LOCAL_CONTROL_PLANE_REQUEST`): a page another program serves on another port of this
+computer is another origin. The Vite dev server forwards its own address as the host, so its
+pages pass. A program on this computer that sends neither header passes too. There is no
+per-launch session credential yet: such a program can read the state directory anyway. An error
 whose message contains a secret is answered with `HTTP_SECRET_EGRESS_BLOCKED` instead. The route
 families in `apps/server/src/routes/` take their canonical schemas from
 `packages/schemas/src/http-control-plane.ts`; a route with no schema entry throws
@@ -159,10 +164,28 @@ creation and last-event times (the modification times of its once-written `conte
 its append-only `events.jsonl`), whether this process is executing it, the operator
 decisions it waits on, and, once it has completed, the same gate the CLI turns into an exit
 code (`Orchestrator.gate`). A running state with `live: false` means another process (such as
-the CLI) is executing the run or it was interrupted; no lock tells the two apart, so the UI
-says so and leaves resuming to the operator. A run whose records cannot be read is listed
-with the reason rather than dropped. An entry is recomputed only when the run's context,
-event log, artifact index or liveness changes, and at most eight runs are read at once. `GET /runs/:id/overview`
+the CLI) is executing the run or it was interrupted. A process that runs, resumes or changes a
+run holds `<state>/run-owners/<runId>.json` (`packages/runtime/src/run-lease.ts`), so a second
+process is refused (`RUN_OWNED_ELSEWHERE`, 409). Its status names the owner (`owner`: process,
+computer, since when) and shows the run as not resumable, and the run page says who owns it and
+why Resume is missing, while the run can still be read. A lease records the computer by a hash
+of an ID that outlasts a change of its name, the computer's current start, and its process's
+start time. A lease of this computer is taken over once its process has ended, the computer has
+started again, or its pid belongs to another process now; age never frees one, since a laptop
+sleeps through long runs. Neither does a change of the clock or the time zone: a start is
+compared by the ID Linux and macOS draw at each start. Windows keeps none, so there a lease is
+freed by its process's end, by an uptime shorter than when it was taken, or by its pid running
+a program of another name (`tasklist`). A lease file another program holds when its run is given
+up is deleted once it can be, and holds nothing for this process meanwhile. Of any
+number of processes that find the same ended lease, only the one that holds its takeover, a
+second file beside it, moves it out of the way. A lease another computer left on a shared state
+directory is never taken by itself, since nothing here can tell whether that process still runs.
+Its run page offers Take over, which warns that work still going on there would be paid for
+twice and, once confirmed, frees the run (`POST /runs/:id/take-over`) without resuming it. The
+request names the owner the page showed, so a run another process has taken since is refused, as
+is one a living process of this computer holds. Deleting the lease file by hand does the same. A run whose records cannot be read is
+listed with the reason rather than dropped. An entry is recomputed only when the run's
+context, event log, artifact index or liveness changes, and at most eight runs are read at once. `GET /runs/:id/overview`
 adds the settings the run was created with from its stored context: scope, peer review policy
 and rounds, critic, checkpoint mode, saved graph, and the configuration of a model-backed run.
 `GET /repositories/selected` names the repository a run reads when it names none.
