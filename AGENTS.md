@@ -30,3 +30,9 @@ Set by the owner in the handbook (GitHub: `ServesYouRice/handbook`; read its `RE
   it holds only as hashes; add a new private project's there the same way. It can refuse an ordinary phrase that reads
   like one of the names: reword the sentence, do not weaken the check.
 - Ask before destructive, hard-to-reverse or externally visible actions: a release, a tag, a push to `main`.
+
+## Work that is left
+
+End every pull request description with a `## Backlog` section: what this change finished, what it leaves open
+and why, and questions for the maintainer. Without a pull request, put it in your last message.
+Do not describe an unfixed security problem there: tell the maintainer directly.
