@@ -36,10 +36,13 @@ export const openAiResponsesCodec: ProtocolCodec = {
         }
       }
     }
-    const usage = object(root["usage"] ?? {}, "usage");
     return response(request, { text: text ?? convenienceText, toolCalls: calls, refusal, continuation: string(root["id"]),
-      usage: { inputTokens: number(usage["input_tokens"]), outputTokens: number(usage["output_tokens"]),
-        cacheReadTokens: number(object(usage["input_tokens_details"] ?? {}, "input details")["cached_tokens"]) }, requestId: headers["x-request-id"] ?? null });
+      usage: openAiResponsesCodec.usage(body), requestId: headers["x-request-id"] ?? null });
+  },
+  usage(body) {
+    const usage = object(object(body, "openai-responses response")["usage"] ?? {}, "usage");
+    return { inputTokens: number(usage["input_tokens"]), outputTokens: number(usage["output_tokens"]),
+      cacheReadTokens: number(object(usage["input_tokens_details"] ?? {}, "input details")["cached_tokens"]) };
   },
 };
 export class OpenAiResponsesTransport extends JsonProtocolTransport {

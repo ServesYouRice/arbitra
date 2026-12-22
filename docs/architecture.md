@@ -299,7 +299,10 @@ a file from it, and refuses a path outside its root.
 ### The run helper's model calls
 
 The run helper (`packages/runtime/src/run-helper.ts`) is code first; it calls a model only where its
-code cannot decide. Those calls go through `HelperCalls` (`packages/runtime/src/helper-calls.ts`):
+code cannot decide, and for one thing no meter says: whether Claude has room before the reset a run
+waits for. That look (`hasUsageRoom` in `usage-windows.ts`), every hour of a wait of more than about an
+hour, asks Claude Code's cheapest model for one word, with nothing of the project in it; Codex's meters
+answer it without a call. The other calls go through `HelperCalls` (`packages/runtime/src/helper-calls.ts`):
 the model is `helper.model` in `<state>/settings.json`, selected for each call; the transport is built
 from `BUILTIN_TRANSPORT_FACTORIES` and sent through the provider runtime, which retries, times out
 and reads a usage limit as a run's calls do; the system prompt is a bundled, versioned protocol; the

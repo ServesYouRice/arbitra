@@ -37,8 +37,6 @@ and how the project's own testing runs, the vendors' terms and how to pick the w
   high, 527 medium), a plan of 483 tasks, 261.2M tokens; written up in [real runs](docs/qa/real-runs.md#the-runs). Its
   plan is in the owner's checkout. Fixed on `main` while it ran: the artifact index's rename on Windows and its reads
   (05a8d7c), and a planner section whose repair could not fit beside its input (a12606a). Open from it:
-  - A long wait for a usage limit never reads the meter again: Claude's weekly limit reset five days early and the run
-    sat 13 h (placed under "Run helper").
   - Sol found 412 confirmed issues alone on 22.0M tokens, Opus 142 on 94.9M: deep's defaults should weigh what each
     finder costs a confirmed issue.
   - Tokens a line were 1,892, above every earlier run; New run's deep estimate counts it since December 22.
@@ -296,11 +294,6 @@ real runs' Summary and every other place measured 0 px at 390 px. It owns:
 
 ## Need design
 
-- **Dollar limits count only a call's last answer** (found December 21 by reading the code): a call's tries share one
-  dollar hold, settled on the last answer (`packages/providers/src/runtime.ts`, `model-routes.ts`), so an API answer
-  that breaks off and is sent again, or one stopped with `schema_enforcement_failed` (only the run helper asks for a
-  schema today), is billed and not counted. The token budget keeps each failed try's reservation. Next: a failing test
-  with a stream cut after its first usage, then the usage carried on `TransportError` and charged for each try.
 - **Depths and steps (owner's design, October 25; presets, effort words and the critic switch built the same day):** Gemini, when chosen, runs at
   high at every depth, since many people have it at little cost and unused while Opus and Sol must be used
   sparingly, but only on optional work (the third finder, the variant search), never a core role: the owner does not
@@ -397,11 +390,10 @@ the run's status, the report's lines that matter), never the whole run.
    with no reset given when calls were answered since; the same reset met again, or a limit met again after two
    resumes in a row that no call was answered after, is left to the owner (`limitResumes` in the record).
    Measured on the property-management app (November 21–25): it resumed ten usage-limit stops by itself and the run
-   finished; its two failures went to the owner, as they should. Open from it: a wait for a reset days away never
-   reads the meter again. Claude's weekly limit reset five days early (the meter read 0% on November 22 at 20:59) and
-   the run sat 13 h until resumed by hand, since Claude's meter is read only from a model call and none runs during
-   a wait. Next: during a wait longer than about an hour, read the meters hourly (Codex's from its session files, at
-   no cost; Claude's from the smallest call on its cheapest model) and resume once one shows room.
+   finished; its two failures went to the owner, as they should. Built December 22, after Claude's weekly limit
+   reset five days early there and the run sat 13 h: a wait of more than about an hour looks every hour whether the
+   limit has room. Open from it: seen on made-up limits only; at the next early reset, check on the run's page that it
+   resumed within the hour.
 3. **The interview for Feature requests.** A model step before Feature mode's own requirements step
    (`model-requirements.ts`): from the owner's first sentence and the project's snapshot it asks at most about 5
    questions at a time, in plain words, each with a proposed answer, over at most 3 rounds; then it writes the

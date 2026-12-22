@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunEvent, RunState } from "@arbitra/core/runner/events.js";
 import { runConfigSchema } from "@arbitra/schemas/config.js";
 import type { RunObserver } from "../src/orchestrator.js";
-import { AFTER_RESET_MS, MAXIMUM_IDLE_LIMIT_RESUMES, RETRY_WAIT_MS, RunHelper, WINDOW_RECHECK_MS, type HelperClock, type HelperOrchestrator } from "../src/run-helper.js";
+import { AFTER_RESET_MS, EARLY_LOOK_MS, MAXIMUM_IDLE_LIMIT_RESUMES, RETRY_WAIT_MS, RunHelper, WINDOW_RECHECK_MS, type HelperClock, type HelperOrchestrator } from "../src/run-helper.js";
 import { listRunIds, RunStore, runsDirectoryOf } from "../src/run-store.js";
 import type { UsageWindows, VendorUsage } from "../src/usage-windows.js";
 import { syntheticTrace } from "./trace-fixture.js";
@@ -318,6 +318,132 @@ describe("the run helper", () => {
     expect(orchestrator.resumed).toEqual(["run-1", "run-1"]);
     expect((await actions("run-1")).at(-1)?.result).toBe("The helper resumed this run 2 times in a row after a usage limit with no call answered since, so it waits for you.");
     expect((await made.record("run-1")).limitResumes?.map(({ idle }) => idle)).toEqual([0, 1]);
+  });
+
+  // Observed live (November 22, 2026): Claude's weekly limit reset five days early, and the run waited 13 hours more.
+  it.each([["Claude Code", "claude"], ["Codex CLI", "codex"]])("looks each hour whether %s's limit reset early, and resumes once it did", async (cli, vendor) => {
+    let room = false;
+    const hasRoom = vi.fn(async () => room);
+    const made = await helper({ hasRoom });
+    await orchestrator.stops("run-1", "SUSPENDED_RATE_LIMIT", usage(at(120 * HOUR), cli));
+    expect((await waiting(made, "run-1")).wait).toMatchObject({ until: at(120 * HOUR + AFTER_RESET_MS), then: "resume", vendor });
+    for (const looks of [1, 2]) {
+      clock.advance(EARLY_LOOK_MS);
+      await vi.waitFor(() => { expect(hasRoom).toHaveBeenCalledTimes(looks); });
+      await made.idle("run-1");
+    }
+    expect(hasRoom).toHaveBeenLastCalledWith(vendor);
+    expect(orchestrator.resumed).toEqual([]);
+    room = true;
+    clock.advance(EARLY_LOOK_MS);
+    await vi.waitFor(() => { expect(orchestrator.resumed).toEqual(["run-1"]); });
+    // The looks between are not actions: the run page says once that the helper waits, and that it looks.
+    expect(await actions("run-1")).toMatchObject([
+      { action: "wait", until: at(120 * HOUR + AFTER_RESET_MS), result: "The helper resumes the run a minute after the limit resets, and looks every hour whether it reset early." },
+      { action: "resume", at: at(3 * HOUR), result: "The helper resumed the run before the limit was due to reset: it had room again." }]);
+  });
+
+  it("waits for the reset as before where the hourly look fails, or the wait is too short for one", async () => {
+    const hasRoom = vi.fn(async (): Promise<boolean> => { throw new Error("Claude Code did not answer"); });
+    const made = await helper({ hasRoom });
+    await orchestrator.stops("run-1", "SUSPENDED_RATE_LIMIT", usage(at(90 * MINUTE), "Claude Code"));
+    await orchestrator.stops("run-2", "SUSPENDED_RATE_LIMIT", usage(at(60 * MINUTE), "Claude Code"));
+    // Antigravity's limits cannot be read, so nothing is asked.
+    await orchestrator.stops("run-3", "SUSPENDED_RATE_LIMIT", usage(at(90 * MINUTE), "Antigravity CLI"));
+    for (const runId of ["run-1", "run-2", "run-3"]) await waiting(made, runId);
+    clock.advance(EARLY_LOOK_MS);
+    await vi.waitFor(() => { expect(hasRoom).toHaveBeenCalledTimes(1); });
+    await made.idle("run-1");
+    expect(orchestrator.resumed).toEqual([]);
+    clock.advance(AFTER_RESET_MS);
+    await vi.waitFor(() => { expect(orchestrator.resumed).toEqual(["run-2"]); });
+    clock.advance(30 * MINUTE);
+    await vi.waitFor(() => { expect(new Set(orchestrator.resumed)).toEqual(new Set(["run-1", "run-2", "run-3"])); });
+    expect(hasRoom).toHaveBeenCalledTimes(1);
+    expect((await actions("run-1")).map(({ action }) => action)).toEqual(["wait", "resume"]);
+  });
+
+  it("goes back to waiting for the reset, and looks no more, when a run resumed early meets the limit again", async () => {
+    // A weekly limit of one model leaves the vendor's others room: the look says yes, and the run's own model still refuses.
+    const hasRoom = vi.fn(async () => true);
+    const made = await helper({ hasRoom });
+    const limited = usage(at(50 * HOUR), "Claude Code");
+    orchestrator.afterResume = resumedThen([limited], false);
+    await orchestrator.stops("run-1", "SUSPENDED_RATE_LIMIT", limited);
+    await waiting(made, "run-1");
+    clock.advance(EARLY_LOOK_MS);
+    await vi.waitFor(async () => { expect((await actions("run-1")).map(({ action }) => action)).toEqual(["wait", "resume", "wait"]); });
+    await made.idle("run-1");
+    expect((await actions("run-1")).at(-1)).toMatchObject({ until: at(50 * HOUR + AFTER_RESET_MS), result: "The helper resumes the run a minute after the limit resets." });
+    clock.advance(10 * HOUR);
+    await made.idle("run-1");
+    expect(hasRoom).toHaveBeenCalledTimes(1);
+    expect(orchestrator.resumed).toEqual(["run-1"]);
+    clock.advance(39 * HOUR + AFTER_RESET_MS);
+    await vi.waitFor(() => { expect(orchestrator.resumed).toEqual(["run-1", "run-1"]); });
+    // The early resume does not count against the run.
+    await vi.waitFor(async () => { expect((await made.record("run-1")).limitResumes?.map(({ idle }) => idle)).toEqual([0, 0]); });
+  });
+
+  it("takes a limit that resets sooner than the one it resumed early for as another limit", async () => {
+    const hasRoom = vi.fn(async () => true);
+    const made = await helper({ hasRoom });
+    orchestrator.afterResume = resumedThen([usage(at(6 * HOUR), "Claude Code")]);
+    await orchestrator.stops("run-1", "SUSPENDED_RATE_LIMIT", usage(at(120 * HOUR), "Claude Code"));
+    await waiting(made, "run-1");
+    clock.advance(EARLY_LOOK_MS);
+    // The week began again early, and its first five-hour window filled.
+    await waitingUntil(made, "run-1", at(6 * HOUR + AFTER_RESET_MS));
+    expect((await actions("run-1")).at(-1)?.result).toMatch(/looks every hour/u);
+  });
+
+  it("lets the owner cancel while it looks, and does not resume after", async () => {
+    let answer: (room: boolean) => void = () => undefined;
+    const hasRoom = vi.fn(() => new Promise<boolean>((resolve) => { answer = resolve; }));
+    const made = await helper({ hasRoom });
+    await orchestrator.stops("run-1", "SUSPENDED_RATE_LIMIT", usage(at(50 * HOUR), "Claude Code"));
+    await waiting(made, "run-1");
+    clock.advance(EARLY_LOOK_MS);
+    await vi.waitFor(() => { expect(hasRoom).toHaveBeenCalledTimes(1); });
+    expect(await orchestrator.cancel("run-1")).toBe(true);
+    answer(true);
+    await made.idle("run-1");
+    expect(orchestrator.resumed).toEqual([]);
+    expect((await actions("run-1")).map(({ action }) => action)).toEqual(["wait", "wait-ended"]);
+    expect(clock.pending()).toBe(0);
+  });
+
+  it("does not take one limit's room for another's, met while it looked", async () => {
+    let answer: (room: boolean) => void = () => undefined;
+    const hasRoom = vi.fn(() => new Promise<boolean>((resolve) => { answer = resolve; }));
+    const made = await helper({ hasRoom });
+    await orchestrator.stops("run-1", "SUSPENDED_RATE_LIMIT", usage(at(50 * HOUR), "Claude Code"));
+    await waiting(made, "run-1");
+    clock.advance(EARLY_LOOK_MS);
+    await vi.waitFor(() => { expect(hasRoom).toHaveBeenCalledTimes(1); });
+    // The owner resumed the run meanwhile, and it stopped on Codex's limit.
+    orchestrator.afterResume = resumedThen([usage(at(30 * HOUR), "Codex CLI")]);
+    await orchestrator.resume("run-1");
+    await vi.waitFor(async () => { expect((await made.record("run-1")).wait?.vendor).toBe("codex"); });
+    answer(true);
+    await made.idle("run-1");
+    expect(orchestrator.resumed).toEqual(["run-1"]);
+    expect((await made.record("run-1")).wait?.until).toBe(at(30 * HOUR + AFTER_RESET_MS));
+  });
+
+  it("does not look while automatic resume is off, and keeps the wait for when it is on again", async () => {
+    let on = true;
+    const hasRoom = vi.fn(async () => true);
+    const made = await helper({ hasRoom, settings: { autoResume: async () => on } });
+    await orchestrator.stops("run-1", "SUSPENDED_RATE_LIMIT", usage(at(50 * HOUR), "Claude Code"));
+    await waiting(made, "run-1");
+    on = false;
+    clock.advance(EARLY_LOOK_MS);
+    await made.idle("run-1");
+    expect(hasRoom).not.toHaveBeenCalled();
+    on = true;
+    clock.advance(EARLY_LOOK_MS);
+    await vi.waitFor(() => { expect(orchestrator.resumed).toEqual(["run-1"]); });
   });
 
   it("reads a record written before usage limits were told apart by their reset", async () => {

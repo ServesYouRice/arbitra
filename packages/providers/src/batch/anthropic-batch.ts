@@ -1,9 +1,10 @@
 import type { TransportConfiguration, TransportRequest, TransportResponse, TransportUsage } from "../transport-contract.js";
 import { anthropicMessagesCodec } from "../transports/anthropic-messages.js";
+import { statedUsage } from "../transports/json-transport.js";
 import type {
   BatchCapabilityDeclaration, BatchDriver, BatchJobStatus, BatchLookup, BatchRawItemResult, BatchSubmitInput,
 } from "./contract.js";
-import { BatchHttp, encodeBeforeSend, jsonLines, record, requiredText, text, usageOf, type BatchHttpOptions } from "./http.js";
+import { BatchHttp, encodeBeforeSend, jsonLines, record, requiredText, text, type BatchHttpOptions } from "./http.js";
 
 export const ANTHROPIC_BATCH_DECLARATION: BatchCapabilityDeclaration = Object.freeze({
   capability: "batch", driverId: "anthropic-message-batches", transport: "anthropic-messages", status: "declared_unverified",
@@ -72,7 +73,7 @@ export class AnthropicBatchDriver implements BatchDriver {
   }
 
   usage(body: unknown): TransportUsage | null {
-    return usageOf(() => this.parse(body, { modelId: "usage", messages: [], maximumOutputTokens: 1 }));
+    return statedUsage(anthropicMessagesCodec, body);
   }
 
   async #batch(providerJobId: string, signal: AbortSignal): Promise<Record<string, unknown>> {

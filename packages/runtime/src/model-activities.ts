@@ -8,7 +8,7 @@ import { ContinuationStateStore } from "@arbitra/providers/continuation/store.js
 import { ProviderBudgetSuspendedError, ProviderInvocationFailure, ProviderTimeLimitError, ProviderUsageLimitError, type InvocationTrace, type TraceSink } from "@arbitra/providers/runtime.js";
 import { BatchItemFailedError, BatchLane, type BatchResolution, type BatchSubmissionRecord, type BatchSubmissionView } from "@arbitra/providers/batch/lane.js";
 import { inputBytesPerToken, ModelOutputLimitError, ModelTimeLimitError, outputCeiling, requestCeiling } from "./context-budget.js";
-import type { TransportMessage, TransportTool } from "@arbitra/providers/transport-contract.js";
+import { sumUsage, type TransportMessage, type TransportTool } from "@arbitra/providers/transport-contract.js";
 import { runConfigSchema, type RunConfig } from "@arbitra/schemas/config.js";
 import { AFTER_RESET_MS, DEFAULT_FALLBACK_WAIT_MS, providerExecutionSchema } from "@arbitra/schemas/provider-execution.js";
 import { redactSecrets } from "@arbitra/security/redaction";
@@ -360,9 +360,28 @@ export class ModelActivities {
     let outputValidated = false;
     let failure: unknown = null;
     let outputArtifactRef: string | null = null;
-    let costUsd: number | null = null;
     // The waits this call made for a usage limit to reset: how many, the resets they waited for, and how long they took.
     const waited: Waited = { count: 0, resetsMs: 0, ms: 0 };
+    // Each try sent is paid for, so each is settled by itself, by what it said it used; what one held is let go only
+    // where it provably used nothing. A try sent again is held anew, and the dollar limit decides whether it fits.
+    const costs: (number | null)[] = [];
+    let settled = 0;
+    const settle = async (): Promise<void> => {
+      for (const sent of (this.#traces.get(input.activityId) ?? []).slice(settled)) {
+        settled += 1;
+        if (sent.released !== undefined) continue;
+        const holding = held;
+        held = 0;
+        costs.push(await this.#routes.charge(route, sent.usage, input.effort, holding));
+      }
+    };
+    const beforeResend = async (): Promise<void> => {
+      await settle();
+      if (held > 0) return;
+      const next = await this.#routes.readmit(route, estimate);
+      if (next === null) throw new NoRoomForTryError(route);
+      held = next;
+    };
     const startedAt = Date.now();
     try {
       // A call refused because its account ran out is sent again to the profile's fallback, when it has one: the
@@ -376,10 +395,13 @@ export class ModelActivities {
       for (;;) {
         const pending = waited.count === 0 ? this.#waits.pending(route) : undefined;
         if (pending !== undefined && this.#mayWait(waited, pending.resetsAt - this.#clock.now())) { await this.#waitForReset(input, route, pending, "", waited); continue; }
-        try { result = await this.#send(input, messages, route, estimatedTokens, maximumOutputTokens, fingerprint, key); break; }
+        try { result = await this.#send(input, messages, route, estimatedTokens, maximumOutputTokens, fingerprint, key, beforeResend); break; }
         catch (error) {
+          // The dollar limit has no room for another try: the call goes to the fallback, or the run pauses here.
+          if (error instanceof NoRoomForTryError && !input.signal.aborted) { ({ route, heldUsd: held } = await this.#routes.admit(input.modelProfileId, input.effort, estimate)); continue; }
           if (!(error instanceof ProviderUsageLimitError) || input.signal.aborted) throw error;
-          // Refused for its account's limit, the call used nothing: what it held is let go.
+          // Refused for its account's limit, the try used nothing: what it held is let go.
+          await settle();
           await this.#routes.release(route, held);
           held = 0;
           const resetIn = error.retryAfterMs;
@@ -390,8 +412,7 @@ export class ModelActivities {
           await this.#waitForReset(input, route, { resetsAt: now + (resetIn ?? 0), until: now + (resetIn ?? 0) + AFTER_RESET_MS }, error.message, waited);
         }
       }
-      costUsd = await this.#routes.charge(route, result.response.usage, input.effort, held);
-      held = 0;
+      await settle();
       const harnessTurn = input.responseMode === "harness_turn";
       if (!harnessTurn && result.response.refusal !== null) throw new Error("MODEL_ACTIVITY_REFUSED");
       if (!harnessTurn && result.response.toolCalls.length > 0) throw new Error("MODEL_ACTIVITY_UNEXPECTED_TOOL_CALLS");
@@ -408,13 +429,10 @@ export class ModelActivities {
       outputArtifactRef = (await this.store.artifacts.put({ fingerprint, value }, "json", { durability: "expensive" })).relativePath;
     } catch (error) {
       failure = error;
-      // A call that failed after it was sent may have been charged, unless each attempt provably used nothing.
-      if (held > 0) {
-        const attempts = this.#traces.get(input.activityId) ?? [];
-        const usedNothing = error instanceof ProviderBudgetSuspendedError || attempts.every((entry) => entry.outcome === "completed" || entry.released !== undefined);
-        await (usedNothing ? this.#routes.release(route, held) : this.#routes.unknown(route, held)).catch(() => undefined);
-        held = 0;
-      }
+      // A try that failed after it was sent may have been charged. What is still held then is for one that used nothing.
+      await settle().catch(() => undefined);
+      await this.#routes.release(route, held).catch(() => undefined);
+      held = 0;
       // A response cut at the output ceiling is incomplete, not merely malformed.
       if (error instanceof ProviderInvocationFailure && error.causeCode === "OUTPUT_LIMIT" || error instanceof BatchItemFailedError && error.code === "OUTPUT_LIMIT") throw new ModelOutputLimitError(input.activityId);
       // A call past its time limit that the provider did not send again: the stage that made it splits it.
@@ -429,8 +447,10 @@ export class ModelActivities {
       const endpoint = this.#execution.endpoints.find(({ id }) => id === endpointId);
       const refusal = result?.response.refusal ?? null;
       const outcome = input.signal.aborted ? "cancelled" : refusal !== null ? "refusal" : failure !== null ? "error" : "success";
-      // Known only when every failed attempt provably consumed nothing (its reservation was released).
-      const usage = traces.some((entry) => entry.outcome !== "completed" && entry.released === undefined) ? null : result?.response.usage ?? null;
+      // Known only when each failed attempt said what it used, or provably used nothing (its reservation was released).
+      const used = traces.flatMap((entry) => entry.outcome === "completed" ? result?.response.usage ?? null : entry.released === undefined ? entry.usage : []);
+      const usage = used.includes(null) ? null : sumUsage(used.filter((each) => each !== null));
+      const costUsd = costs.length === 0 || costs.includes(null) ? null : costs.reduce<number>((sum, cost) => sum + (cost ?? 0), 0);
       const fullTrace: ModelActivityTraceRecord = {
         schemaVersion: 1, runId: this.store.runId, nodeId: input.activityId.split("/")[0] ?? input.activityId, activityId: input.activityId, attempt: executions,
         modelId: answering.modelId, modelProfileVersion: hash(answering), transportId: answering.transport, transportVersion: result?.response.transportVersion ?? "1.0.0",
@@ -479,7 +499,7 @@ export class ModelActivities {
    * request keeps its identity (what the stage asked, of which profile); only what the answering profile cannot take
    * is fitted to it: system messages, when it reads none, and the output ceiling, when its own is lower.
    */
-  async #send(input: ModelActivityRequest<unknown>, messages: readonly TransportMessage[], route: string, estimatedTokens: number, maximumOutputTokens: number, fingerprint: string, key: string): Promise<ModelInvocationResult> {
+  async #send(input: ModelActivityRequest<unknown>, messages: readonly TransportMessage[], route: string, estimatedTokens: number, maximumOutputTokens: number, fingerprint: string, key: string, beforeResend: () => Promise<void>): Promise<ModelInvocationResult> {
     const asked = route === input.modelProfileId;
     const answering = this.#config.models[route];
     if (answering === undefined) throw new Error(`UNKNOWN_MODEL_PROFILE:${route}`);
@@ -488,7 +508,7 @@ export class ModelActivities {
     const invocation = {
       activityId: input.activityId, modelProfileId: route, estimatedTokens: estimatedTokens - maximumOutputTokens + ceiling,
       maximumRetries: this.#execution.maximumRetries, timeoutMs: this.#execution.timeoutMs,
-      signal: input.signal, ...(input.effort === undefined ? {} : { effort: input.effort }), ...(input.splitOnTimeLimit === true ? { retryTimeouts: false } : {}),
+      signal: input.signal, beforeResend, ...(input.effort === undefined ? {} : { effort: input.effort }), ...(input.splitOnTimeLimit === true ? { retryTimeouts: false } : {}),
     };
     const request = { messages: sent, maximumOutputTokens: ceiling, ...(input.tools === undefined ? {} : { tools: input.tools }) };
     // Only explicitly configured (model, node) pairs use the batch lane; tool-bearing
@@ -612,6 +632,11 @@ export class UsageLimitAfterWaitError extends ProviderUsageLimitError {
     super(`${error.message} The call had already waited ${minutes} minute${minutes === 1 ? "" : "s"} in place for its limit to reset.`, error.attempts, error.retryAfterMs);
     this.name = "ProviderUsageLimitError";
   }
+}
+
+/** A call that failed is not sent to `profile` again: its dollar limit has no room for another try. Never leaves this module. */
+class NoRoomForTryError extends Error {
+  constructor(profile: string) { super(`MODEL_COST_CAP_REACHED:${profile}`); this.name = "NoRoomForTryError"; }
 }
 
 /** The waits one call made for a usage limit to reset: how many, the resets they waited for, and how long they took. */

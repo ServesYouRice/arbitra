@@ -15,6 +15,7 @@ export interface BudgetReservation { readonly allowed: boolean; readonly reason?
 export interface InvocationTrace {
   readonly activityId: string; readonly providerId: string; readonly modelId: string; readonly transportId: string;
   readonly attempt: number; readonly outcome: "completed" | "retry" | "failed"; readonly errorCode: string | null;
+  /** What the attempt used. A failed attempt's is there when its provider said all of it with an answer arbitra could not use. */
   readonly usage: TransportResponse["usage"] | null;
   /** Present on a failed attempt whose reservation was released: the rule that proved it consumed nothing. */
   readonly released?: string;
@@ -40,6 +41,11 @@ export interface ProviderInvocationContext {
   /** False when the caller sends less work instead: a call that ran past `timeoutMs` and stopped is not sent again,
    * and fails with ProviderTimeLimitError. Every other failure is retried as usual. Default true. */
   readonly retryTimeouts?: boolean;
+  /**
+   * Called before a call that failed is sent again, the failed attempt already traced, so its caller can count what that
+   * attempt cost and whether another fits. When it rejects, the call is not sent again and fails with that error.
+   */
+  readonly beforeResend?: () => Promise<void>;
 }
 export interface ProviderRuntimeOptions {
   readonly transports: Readonly<Record<string, ProviderTransport>>;
@@ -139,6 +145,7 @@ export class ProviderInvocationRuntime {
       // No call starts until the computer has been awake a while after a sleep, so none starts in a dark wake.
       try { await this.suspends.awake(context.signal); }
       catch (error) { if (context.signal.aborted) throw new ProviderInvocationFailure("Provider request cancelled before dispatch", attempts, "CANCELLED"); throw error; }
+      if (attempt > 1 || resent > 0) await context.beforeResend?.();
       const reservation = await this.options.budget.reserve(context.activityId, context.estimatedTokens);
       if (!reservation.allowed) throw new ProviderBudgetSuspendedError(reservation.reason ?? "Provider budget preflight refused dispatch");
       let lease: SchedulerLease | undefined;
@@ -174,9 +181,12 @@ export class ProviderInvocationRuntime {
         if (evidence?.consumption === "none" && reservation.reservationId !== undefined && this.options.budget.release !== undefined) {
           try { await this.options.budget.release(context.activityId, reservation.reservationId, evidence.rule); released = evidence.rule; } catch { released = undefined; }
         }
+        // An answer the provider billed and arbitra could not use is charged what the provider said it used.
+        const usage = released === undefined && error instanceof TransportError ? error.usage : null;
+        if (usage !== null) try { await this.options.budget.recordActual(context.activityId, usage, reservation.reservationId); } catch { /* It stays charged at its estimate. */ }
         const stream = error instanceof TransportError ? error.stream : null;
         this.options.traces.record({ ...trace(context, attempt, resend || retryable ? "retry" : "failed",
-          error instanceof TransportError ? error.code : "UNKNOWN", null), ...(released === undefined ? {} : { released }),
+          error instanceof TransportError ? error.code : "UNKNOWN", usage), ...(released === undefined ? {} : { released }),
           ...(interruption === null ? {} : { suspended: { from: new Date(interruption.from).toISOString(), to: new Date(interruption.to).toISOString() } }), ...(stream === null ? {} : { stream }) });
         // Sent again under the same attempt number, with no backoff: the wait for the computer to be awake is the wait.
         if (resend) { resent += 1; attempt -= 1; continue; }

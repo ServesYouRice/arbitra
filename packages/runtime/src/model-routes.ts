@@ -27,7 +27,7 @@ export interface ModelRouteState {
   readonly pricesAsOf: string;
   /** Dollars each priced API profile has spent in this run, from its calls' reported usage. */
   readonly spentUsd: Readonly<Record<string, number>>;
-  /** Calls of a priced profile whose usage did not say what they read, so their cost is not in `spentUsd`. */
+  /** Tries of a priced profile's calls that failed or gave no usage, so their cost is not in `spentUsd`. */
   readonly unpricedCalls: Readonly<Record<string, number>>;
   /**
    * Dollars held for calls sent and not answered yet: the most each could cost, by its request's size and its output
@@ -35,7 +35,7 @@ export interface ModelRouteState {
    */
   readonly reservedUsd?: Readonly<Record<string, number>>;
   /**
-   * Dollars that may have been charged and are not known: calls that gave no usage, failed after they were sent, or
+   * Dollars that may have been charged and are not known: tries that gave no usage, failed after they were sent, or
    * were in flight when the run stopped, each at the most it could cost. A dollar limit counts them as spent.
    */
   readonly uncertainUsd?: Readonly<Record<string, number>>;
@@ -66,6 +66,10 @@ export interface Admission { readonly route: string; readonly heldUsd: number }
  * call could cost is arbitra's estimate from its request's size and its output ceiling, by the price table's date, not
  * the provider's bill. Observed in review (December 12, 2026): checked only after each reply, eight calls side by side
  * recorded $4.80 against $1.50.
+ *
+ * Each try of a call is held and settled by itself: a call sent again is paid for again. Found by reading the code
+ * (December 21, 2026): a call's tries shared one hold, settled on its last answer, so a try that broke off and was sent
+ * again was billed and not counted.
  */
 export class ModelRoutes {
   #state: ModelRouteState | undefined;
@@ -83,31 +87,25 @@ export class ModelRoutes {
   /**
    * The profile a call of `requested` goes to now, with what is held for it there: a profile with a dollar limit takes
    * it only if the most it could cost fits beside what the profile has spent, may have been charged and holds, and else
-   * hands it to its fallback. Settle the hold with `charge`, `release` or `unknown`.
+   * hands it to its fallback. Settle the hold with `charge` or `release`.
    */
   admit(requested: string, effort: string | undefined, estimate: CallEstimate): Promise<Admission> {
     return this.#serial(async () => {
       const route = await this.#reachable(requested, new Set(), effort, estimate);
       if (route === null) throw this.#paused(requested);
-      const heldUsd = this.execution.maximumCostUsd?.[route] === undefined ? 0 : this.#bound(route, estimate);
-      if (heldUsd > 0) { const state = await this.#load(); await this.#save({ ...state, reservedUsd: add(state.reservedUsd, route, heldUsd) }); }
-      return { route, heldUsd };
+      return { route, heldUsd: await this.#hold(route, estimate) };
     });
+  }
+
+  /** Holds what another try of a call could cost on `profile`, once its failed try is settled; null when its dollar limit has no room for one. */
+  readmit(profile: string, estimate: CallEstimate): Promise<number | null> {
+    return this.#serial(async () => { await this.#load(); return this.#capReached(profile, this.#bound(profile, estimate)) ? null : await this.#hold(profile, estimate); });
   }
 
   /** Lets go of what was held for a call that provably used nothing (refused before it was answered). */
   release(profile: string, heldUsd: number): Promise<void> {
     if (heldUsd <= 0) return Promise.resolve();
     return this.#serial(async () => { const state = await this.#load(); await this.#save({ ...state, reservedUsd: add(state.reservedUsd, profile, -heldUsd) }); });
-  }
-
-  /** A call that failed after it was sent: what it held may have been charged, so it stays counted. */
-  unknown(profile: string, heldUsd: number): Promise<void> {
-    if (heldUsd <= 0) return Promise.resolve();
-    return this.#serial(async () => {
-      const state = await this.#load();
-      await this.#save({ ...state, reservedUsd: add(state.reservedUsd, profile, -heldUsd), uncertainUsd: add(state.uncertainUsd, profile, heldUsd) });
-    });
   }
 
   /**
@@ -150,8 +148,9 @@ export class ModelRoutes {
   }
 
   /**
-   * Counts what a call answered on `profile` cost, when it is a priced API profile, and lets go of what was held for it;
-   * returns the dollars, or null. A reply that gave no usage counts what was held for it as possibly charged.
+   * Counts what one try sent to `profile` cost, when it is a priced API profile, and lets go of what was held for it;
+   * returns the dollars, or null. A try that gave no usage, or failed after it was sent, counts what was held for it as
+   * possibly charged.
    */
   charge(profile: string, usage: TransportUsage | null, effort?: string, heldUsd = 0): Promise<number | null> {
     const prices = this.#price(profile);
@@ -172,6 +171,13 @@ export class ModelRoutes {
 
   /** What the run has recorded: its spend and its switches. */
   async state(): Promise<ModelRouteState> { return this.#serial(() => this.#load()); }
+
+  /** Holds what a call could cost on a profile with a dollar limit; 0 on one without. */
+  async #hold(profile: string, estimate: CallEstimate): Promise<number> {
+    const heldUsd = this.execution.maximumCostUsd?.[profile] === undefined ? 0 : this.#bound(profile, estimate);
+    if (heldUsd > 0) { const state = await this.#load(); await this.#save({ ...state, reservedUsd: add(state.reservedUsd, profile, heldUsd) }); }
+    return heldUsd;
+  }
 
   async #route(requested: string, effort?: string): Promise<string> {
     const target = await this.#reachable(requested, new Set(), effort);

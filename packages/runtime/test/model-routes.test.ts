@@ -21,6 +21,9 @@ afterEach(async () => { await Promise.all(directories.splice(0).map((path) => rm
 /** Usage worth $1.80 on Opus 5.5: 100K uncached input ($0.40), 200K cache writes ($1.00), 1M cache reads ($0.20), 10K output ($0.20). */
 const PRICED_USAGE = { input_tokens: 100_000, cache_creation_input_tokens: 200_000, cache_read_input_tokens: 1_000_000, output_tokens: 10_000 };
 
+/** An answer that broke off: its input is known, and what it had written is not. */
+const CUT_STREAM = [{ type: "message_start", message: { id: "msg-0", usage: { input_tokens: 1_000, output_tokens: 1 } } }, { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }];
+
 /** A reply of the stand-in CLI: an answer, or its usage limit resetting in `quotaInMs` (null: no reset given), with `detail` in its words. */
 type CliReply = { readonly text: string } | { readonly quotaInMs: number | null; readonly detail?: string };
 
@@ -270,6 +273,66 @@ describe("fallbacks between an API profile and a subscription profile of one mod
     expect(state?.spentUsd["opus-api"] ?? 0).toBe(0);
     expect(state?.uncertainUsd?.["opus-api"]).toBeGreaterThan(1.2);
     expect(await f.switches()).toMatchObject([{ from: "opus-api", to: "opus-cc", reason: "cost_cap" }]);
+  });
+
+  // Found by reading the code, December 21, 2026: a call's tries shared one hold, settled on the last answer alone.
+  it("charges each try of a call that was sent again by what it said it used", async () => {
+    const f = await fixture({ maximumCostUsd: { "opus-api": 5 }, maximumOutputTokens: 30_000, maximumRetries: 1 });
+    f.setApiUsage({ input_tokens: 1_000, output_tokens: 20_000 });
+    f.send.mockResolvedValueOnce({ status: 200, headers: {}, body: { id: "msg-0", stop_reason: "schema_enforcement_failed", content: [], usage: { input_tokens: 1_000, output_tokens: 10_000 } } });
+    expect(await f.create().invoke(request("planner/1"))).toEqual({ answer: "api:planner/1" });
+    expect(f.send).toHaveBeenCalledTimes(2);
+    // $0.204 for the answer that was discarded, $0.404 for the one that was kept.
+    const state = await f.routes();
+    expect(state?.spentUsd["opus-api"]).toBeCloseTo(0.608, 6);
+    expect(state?.uncertainUsd?.["opus-api"] ?? 0).toBe(0);
+    expect(state?.reservedUsd?.["opus-api"] ?? 0).toBe(0);
+    const [trace] = await loadActivityTraces(f.directory, "run-1");
+    expect(trace?.costUsd).toBeCloseTo(0.608, 6);
+    expect(trace?.tokenUsage).toMatchObject({ inputTokens: 2_000, outputTokens: 30_000 });
+  });
+
+  it("counts a try whose stream was cut at the most it could have cost, beside the answer that followed", async () => {
+    const f = await fixture({ maximumCostUsd: { "opus-api": 5 }, maximumOutputTokens: 30_000, maximumRetries: 1 });
+    f.setApiUsage({ input_tokens: 1_000, output_tokens: 20_000 });
+    f.send.mockResolvedValueOnce({ status: 200, headers: {}, body: CUT_STREAM });
+    expect(await f.create().invoke(request("planner/1"))).toEqual({ answer: "api:planner/1" });
+    const state = await f.routes();
+    expect(state?.spentUsd["opus-api"]).toBeCloseTo(0.404, 6);
+    expect(state?.uncertainUsd?.["opus-api"]).toBeGreaterThan(0.6);
+    expect(state?.unpricedCalls["opus-api"]).toBe(1);
+    expect(state?.reservedUsd?.["opus-api"] ?? 0).toBe(0);
+    // What the call cost in all is not known.
+    expect((await loadActivityTraces(f.directory, "run-1"))[0]).toMatchObject({ costUsd: null, tokenUsage: null });
+  });
+
+  it("sends a try the dollar limit has no room for to the fallback, and pauses the run where there is none", async () => {
+    const limits = { maximumCostUsd: { "opus-api": 1 }, maximumOutputTokens: 30_000, maximumRetries: 2 };
+    const f = await fixture({ ...limits, fallbacks: { "opus-api": "opus-cc" } });
+    f.send.mockResolvedValue({ status: 200, headers: {}, body: CUT_STREAM });
+    expect(await f.create().invoke(request("planner/1"))).toEqual({ answer: "cc:planner/1" });
+    expect(f.send).toHaveBeenCalledTimes(1);
+    expect(await f.switches()).toMatchObject([{ from: "opus-api", to: "opus-cc", reason: "cost_cap" }]);
+    expect((await f.answer("planner/1"))?.answeredBy).toBe("opus-cc");
+    const alone = await fixture(limits);
+    alone.send.mockResolvedValue({ status: 200, headers: {}, body: CUT_STREAM });
+    await expect(alone.create().invoke(request("planner/1"))).rejects.toThrow("MODEL_COST_CAP_REACHED:opus-api");
+    expect(alone.send).toHaveBeenCalledTimes(1);
+    for (const each of [f, alone]) {
+      const state = await each.routes();
+      expect(state?.uncertainUsd?.["opus-api"]).toBeGreaterThan(0.6);
+      expect(state?.reservedUsd?.["opus-api"] ?? 0).toBe(0);
+    }
+  });
+
+  it("keeps a try counted when the run's token limit refuses the next one", async () => {
+    const f = await fixture({ maximumCostUsd: { "opus-api": 5 }, maximumOutputTokens: 30_000, maximumRetries: 1, maximumTokens: 40_000 });
+    f.send.mockResolvedValue({ status: 200, headers: {}, body: CUT_STREAM });
+    await expect(f.create().invoke(request("planner/1"))).rejects.toBeInstanceOf(ProviderBudgetSuspendedError);
+    expect(f.send).toHaveBeenCalledTimes(1);
+    const state = await f.routes();
+    expect(state?.uncertainUsd?.["opus-api"]).toBeGreaterThan(0.6);
+    expect(state?.reservedUsd?.["opus-api"] ?? 0).toBe(0);
   });
 
   it("keeps what a call in flight held when the run stopped as spent that may have been charged", async () => {

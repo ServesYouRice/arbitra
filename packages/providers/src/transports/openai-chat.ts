@@ -27,12 +27,14 @@ const codec: ProtocolCodec = {
       const extra = call["extra_content"];
       return { id: string(call["id"]) ?? "", name: string(fn["name"]) ?? "", arguments: args, ...(extra !== null && typeof extra === "object" ? { providerState: { extra_content: extra } } : {}) };
     });
-    const usage = object(root["usage"] ?? {}, "usage");
-    return response(request, { text, toolCalls: calls, refusal: string(message["refusal"]),
-      usage: { inputTokens: number(usage["prompt_tokens"]), outputTokens: number(usage["completion_tokens"]),
-        cacheReadTokens: number(object(usage["prompt_tokens_details"] ?? {}, "details")["cached_tokens"]) },
+    return response(request, { text, toolCalls: calls, refusal: string(message["refusal"]), usage: codec.usage(body),
       // Compatible services (observed live: Gemini's OpenAI endpoint, P13) send no x-request-id; the completion id is their identity.
       requestId: headers["x-request-id"] ?? string(root["id"]) ?? null });
+  },
+  usage(body) {
+    const usage = object(object(body, "openai-chat response")["usage"] ?? {}, "usage");
+    return { inputTokens: number(usage["prompt_tokens"]), outputTokens: number(usage["completion_tokens"]),
+      cacheReadTokens: number(object(usage["prompt_tokens_details"] ?? {}, "details")["cached_tokens"]) };
   },
 };
 function chatExtraContent(state: unknown): { extra_content?: unknown } {
