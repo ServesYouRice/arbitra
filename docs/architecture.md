@@ -173,8 +173,10 @@ of an ID that outlasts a change of its name, the computer's current start, and i
 start time. A lease of this computer is taken over once its process has ended, the computer has
 started again, or its pid belongs to another process now; age never frees one, since a laptop
 sleeps through long runs. Neither does a change of the clock or the time zone: a start is
-compared by the ID Linux and macOS draw at each start, and on Windows, which keeps none, a
-lease is freed only by its process's end or by an uptime shorter than when it was taken. Of any
+compared by the ID Linux and macOS draw at each start. Windows keeps none, so there a lease is
+freed by its process's end, by an uptime shorter than when it was taken, or by its pid running
+a program of another name (`tasklist`). A lease file another program holds when its run is given
+up is deleted once it can be, and holds nothing for this process meanwhile. Of any
 number of processes that find the same ended lease, only the one that holds its takeover, a
 second file beside it, moves it out of the way. A lease another computer left on a shared state
 directory is never taken: delete its file once that computer runs no arbitra. Taking a run over

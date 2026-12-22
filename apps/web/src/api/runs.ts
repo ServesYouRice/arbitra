@@ -209,6 +209,15 @@ export function useRehydratedRun(api: RunApi, runId: string | null, refreshKey: 
   const [reason, setReason] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const subscribed = useRef<string | null>(null);
+  const [letGo, setLetGo] = useState(0);
+  const ownedElsewhere = resource?.owner !== undefined;
+  // No event tells this page that another process let go of the run, so it asks, and subscribes afresh once it did.
+  useEffect(() => {
+    if (runId === null || !ownedElsewhere) return;
+    let active = true;
+    const timer = setInterval(() => { void api.status(runId).then(({ owner }) => { if (active && owner === undefined) setLetGo((count) => count + 1); }, () => undefined); }, OWNER_ASKED_MS);
+    return () => { active = false; clearInterval(timer); };
+  }, [api, runId, ownedElsewhere]);
   useEffect(() => {
     // Re-subscribing to the same run (after a decision, a cancel or a resume) keeps its last
     // known state on screen until the new read answers, so the page does not blank and lose
@@ -274,9 +283,12 @@ export function useRehydratedRun(api: RunApi, runId: string | null, refreshKey: 
       listen();
     }, (cause: unknown) => { if (active) setError(cause instanceof Error ? cause.message : String(cause)); });
     return () => { active = false; source?.close(); if (timer !== null) clearTimeout(timer); };
-  }, [api, runId, refreshKey]);
+  }, [api, runId, refreshKey, letGo]);
   return { resource, events, reason, error };
 }
+
+/** How often a run another process owns is asked about, while its page is open. */
+export const OWNER_ASKED_MS = 10_000;
 
 /** The states the run helper acts on (packages/runtime/src/run-helper.ts): a failed run, and one paused for usage. */
 const HELPER_STOPS = new Set(["FAILED", "SUSPENDED_RATE_LIMIT"]);

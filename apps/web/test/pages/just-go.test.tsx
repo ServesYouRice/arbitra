@@ -89,6 +89,27 @@ describe("Just go", () => {
     await waitFor(() => expect(bodies.at(-1)?.config["auditDepth"]).toBe("balanced"));
   });
 
+  // Review of December 22, 2026: the click counted as an edit, so a project too large for deep kept the depth it had, and
+  // Start stayed disabled under "Ready to start.".
+  it("still chooses how thorough, and lets the run start, after a project Git cannot list is read with its ignored files", async () => {
+    stubBrowser();
+    const bodies: Body[] = [];
+    const big = [{ path: "src/big.ts", lines: 84_380, test: false, leftOut: false }];
+    stubControlPlane({ ...BASE_ROUTES, "GET /diagnostics/environment": SIGNED_IN, "GET /diagnostics/usage-windows": NOT_READ, "POST /preflight": ({ body }: { body: Body }) => {
+      bodies.push(body);
+      return getIn(body.config, ["scope", "plainFolder"]) === true ? { ...preflight(big), estimate: { ...preflight(big).estimate, listing: "off" } }
+        : { ...preflight(), ready: false, estimate: null, estimateError: "REPOSITORY_GIT_LISTING_FAILED:.: Git could not say which files of this project it ignores, so nothing was read: Git was not found on this computer" };
+    } });
+    visit("?page=new-run");
+    render(<App />);
+    await screen.findByRole("heading", { level: 2, name: "Just go" });
+    project("/work/fixture");
+    fireEvent.click(await screen.findByRole("button", { name: "Read ignored files too" }, AFTER_CHECK));
+    await waitFor(() => expect(row("How thorough")).toContain("Cheap"), AFTER_CHECK);
+    await waitFor(() => expect(bodies.at(-1)?.config["auditDepth"]).toBe("cheap"), AFTER_CHECK);
+    await waitFor(() => expect((screen.getByRole("button", { name: "Start audit" }) as HTMLButtonElement).disabled).toBe(false), AFTER_CHECK);
+  });
+
   it("says which CLI is not signed in, and does not start another lineup by itself", async () => {
     stubBrowser();
     const codexOut = { ...SIGNED_IN, clis: [cli("claude-code-cli", "Claude Code"), cli("codex-cli", "Codex CLI", "not_signed_in")] };

@@ -295,6 +295,9 @@ describe("runtime repository snapshots", () => {
       const plain = await snapshotRepository(root, 10, { git, scope: { kind: "repository", plainFolder: true } });
       expect(plain.files.map(({ path }) => path)).toEqual(["app.ts", "inner/a.ts", "scratch.ts"]);
       expect(plain.listing).toBe("off");
+      // A run saved before such a project was refused had read it whole: its resume reads the same files (review of
+      // December 22, 2026: a stopped run of v0.5.0 was refused though no file had changed).
+      expect((await snapshotRepository(root, 10, { git, rules: 1 })).files.map(({ path }) => path)).toEqual(["app.ts", "inner/a.ts", "scratch.ts"]);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 

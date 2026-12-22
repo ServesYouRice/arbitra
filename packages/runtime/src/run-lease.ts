@@ -33,6 +33,8 @@ export interface RunOwner { readonly pid: number; readonly host: string; readonl
 export class RunLeases {
   readonly #directory: string;
   readonly #held = new Map<string, string>();
+  /** The tokens of leases given up whose file is still there: they hold nothing, though their process lives. */
+  readonly #givenUp = new Set<string>();
   readonly #computer: LeaseComputer;
 
   constructor(stateDirectory: string, computer: LeaseComputer = HERE) { this.#directory = join(stateDirectory, "run-owners"); this.#computer = computer; }
@@ -48,7 +50,7 @@ export class RunLeases {
       writeFileSync(temporary, JSON.stringify(owner), { encoding: "utf8", flag: "wx" });
       this.#take(runId, this.#path(runId), temporary);
       this.#held.set(runId, owner.token);
-    } finally { removeFile(temporary); }
+    } finally { removeLeftover(temporary); }
   }
 
   /**
@@ -76,8 +78,8 @@ export class RunLeases {
         if (now === undefined || now?.token !== found?.token) continue;
         // Renamed before it is deleted: on Windows a file another process is reading keeps its name until it is closed.
         renameSync(path, `${temporary}.ended`);
-        removeFile(`${temporary}.ended`);
-      } finally { removeFile(takeover); }
+        removeLeftover(`${temporary}.ended`);
+      } finally { removeLeftover(takeover); }
     }
     throw ownedElsewhere(runId, null);
   }
@@ -87,7 +89,20 @@ export class RunLeases {
     const token = this.#held.get(runId);
     if (token === undefined) return;
     this.#held.delete(runId);
-    if (readOwner(this.#path(runId))?.token === token) removeFile(this.#path(runId));
+    this.#givenUp.add(token);
+    this.#drop(this.#path(runId), token, 1);
+  }
+
+  /**
+   * Deletes the file of a lease given up, unless another one is there by now. On Windows a virus scan or a backup can hold
+   * a file for a moment, and deleting it is refused: it is tried again for about half a minute, without keeping the
+   * process from ending.
+   */
+  #drop(path: string, token: string, attempt: number): void {
+    try {
+      if (readOwner(path)?.token === token) removeFile(path);
+      this.#givenUp.delete(token);
+    } catch { if (attempt < DROP_ATTEMPTS) setTimeout(() => this.#drop(path, token, attempt + 1), Math.min(1_000, 50 * attempt)).unref(); }
   }
 
   /** The live process that holds the run, other than this lease set; null when none does. */
@@ -96,9 +111,9 @@ export class RunLeases {
     return this.#living(readOwner(this.#path(runId)));
   }
 
-  /** The process a lease names, unless it has ended on this computer. */
+  /** The process a lease names, unless it has ended on this computer or is this one and gave the run up. */
   #living(owner: LeaseOwner | null | undefined): RunOwner | null {
-    if (owner === null || owner === undefined) return null;
+    if (owner === null || owner === undefined || this.#givenUp.has(owner.token)) return null;
     const computer = this.#computer.wrote(owner) ? "this" : "another";
     if (computer === "this" && !this.#computer.lives(owner)) return null;
     return { pid: owner.pid, host: owner.host, since: owner.since, computer };
@@ -127,6 +142,10 @@ function readOwner(path: string): LeaseOwner | null | undefined {
 function removeFile(path: string): void {
   try { unlinkSync(path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
 }
+
+const DROP_ATTEMPTS = 40;
+/** Deletes a file no other process goes by; one that cannot be deleted now is left there and does no harm. */
+function removeLeftover(path: string): void { try { removeFile(path); } catch { /* left there */ } }
 
 /** What a lease asks of the system it runs on; tests answer as a Mac or Windows does. */
 export interface LeaseSystem {
@@ -168,6 +187,8 @@ const SYSTEM: LeaseSystem = {
 export class LeaseComputer {
   readonly #system: LeaseSystem;
   #identity: { readonly machine: string; readonly boot: string | null } | undefined;
+  /** The uptime at which the system was asked for its ID and gave none; null once it gave one. */
+  #unanswered: number | null = null;
 
   constructor(system: LeaseSystem = SYSTEM) { this.#system = system; }
 
@@ -179,9 +200,17 @@ export class LeaseComputer {
     return { pid, host: this.#system.hostname(), machine, ...start, started: this.startedAt(pid) };
   }
 
-  /** This computer's ID, hashed, which outlasts a change of its name, and an ID of its current start, null where it keeps none. Read once. */
+  /**
+   * This computer's ID, hashed, which outlasts a change of its name, and an ID of its current start, null where it keeps
+   * none. Read once, and again after a while where the system gave none: on a busy computer its program can run out of
+   * time, and by arbitra's own ID this computer's leases read as another's.
+   */
   identity(): { readonly machine: string; readonly boot: string | null } {
-    this.#identity ??= { machine: hashed(this.#machine()), boot: this.#boot() };
+    if (this.#identity === undefined || this.#unanswered !== null && this.#system.uptime() - this.#unanswered >= ASK_AGAIN_SECONDS) {
+      const own = this.#systemId();
+      this.#unanswered = own === null ? this.#system.uptime() : null;
+      this.#identity = { machine: hashed(own ?? this.#keptId()), boot: this.#boot() };
+    }
     return this.#identity;
   }
 
@@ -206,12 +235,14 @@ export class LeaseComputer {
   lives(owner: LeaseOwner): boolean {
     if (changed(owner.boot, this.identity().boot)) return false;
     if (owner.uptime !== undefined && this.#system.uptime() < owner.uptime) return false;
-    return this.#system.lives(owner.pid) && !changed(owner.started, this.startedAt(owner.pid));
+    return this.#system.lives(owner.pid) && !(typeof owner.started === "string" && changed(owner.started, this.startedAt(owner.pid)));
   }
 
   /**
-   * When a process started: on Linux in ticks since the computer's start, on a Mac as the system wrote it down then, read
-   * in UTC and English. Null where neither is known (Windows), and the pid decides.
+   * What tells a process from another that has its pid later. When it started: on Linux in ticks since the computer's
+   * start, on a Mac as the system wrote it down then, read in UTC and English. On Windows, which gives a start only to
+   * slower programs, the name of the program it runs, which a process never changes. Null where neither is known, and the
+   * pid decides.
    */
   startedAt(pid: number): string | null {
     const { platform, read, run } = this.#system;
@@ -221,19 +252,29 @@ export class LeaseComputer {
       return stat === null ? null : `ticks:${stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? ""}`;
     }
     if (platform === "darwin") { const started = run("/bin/ps", ["-o", "lstart=", "-p", String(pid)], { TZ: "UTC", LC_ALL: "C" }); if (started !== null) return `utc:${started}`; }
+    if (platform === "win32") {
+      // Only a name in plain letters: how another one is written depends on the window arbitra was started from.
+      const [, program, listed] = /^"([\w .()+-]+)","(\d+)"/u.exec(run(windowsProgram("tasklist.exe"), ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"]) ?? "") ?? [];
+      if (program !== undefined && Number(listed) === pid) return `program:${program.toLowerCase()}`;
+    }
     return null;
   }
 
   #keptPath(): string { return join(this.#system.home(), ".arbitra", "machine-id"); }
 
-  #machine(): string {
+  /** The ID the system keeps of this computer; null where it keeps none or did not answer. */
+  #systemId(): string | null {
     const { platform, read, run } = this.#system;
     let id: string | null = null;
     if (platform === "linux") id = read("/etc/machine-id") ?? read("/var/lib/dbus/machine-id");
     else if (platform === "darwin") id = /"IOPlatformUUID" = "([^"]+)"/u.exec(run("/usr/sbin/ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"]) ?? "")?.[1] ?? null;
-    else if (platform === "win32") id = /MachineGuid\s+REG_SZ\s+(\S+)/u.exec(run(`${process.env["SystemRoot"] ?? "C:\\Windows"}\\System32\\reg.exe`, ["query", "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid"]) ?? "")?.[1] ?? null;
-    if (id !== null) return `${platform}:${id}`;
-    // No ID the system keeps: one of arbitra's own, kept in the home folder.
+    else if (platform === "win32") id = /MachineGuid\s+REG_SZ\s+(\S+)/u.exec(run(windowsProgram("reg.exe"), ["query", "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid"]) ?? "")?.[1] ?? null;
+    return id === null ? null : `${platform}:${id}`;
+  }
+
+  /** An ID of arbitra's own, kept in the home folder, for a computer whose system gives none. */
+  #keptId(): string {
+    const { read } = this.#system;
     const path = this.#keptPath();
     const kept = read(path);
     if (kept !== null) return `arbitra:${kept}`;
@@ -257,6 +298,9 @@ export class LeaseComputer {
  */
 const HASHED = "sha256:";
 function hashed(machine: string): string { return `${HASHED}${createHmac("sha256", machine).update("arbitra run lease").digest("hex")}`; }
+
+const ASK_AGAIN_SECONDS = 60;
+const windowsProgram = (name: string): string => `${process.env["SystemRoot"] ?? "C:\\Windows"}\\System32\\${name}`;
 
 /** The computer this process runs on. */
 const HERE = new LeaseComputer();

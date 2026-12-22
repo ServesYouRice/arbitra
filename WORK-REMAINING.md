@@ -69,8 +69,10 @@ and how the project's own testing runs, the vendors' terms and how to pick the w
   - Whether a person may take over from the page a run that another process or computer holds: the owner's decision.
   - Who owns a run was tried live on Linux only. On a Mac and on Windows, once: start arbitra twice on one state folder,
     see the second refuse the first's live run, also after a change of the clock or the time zone, and take it once the
-    first is killed. Known on Windows: after a crash and a restart, a run stays held while another program has the
-    ended process's number.
+    first is killed; on Windows also with another program running under the ended process's number (read from
+    `tasklist`, tried only against stand-ins). Known on Windows: a run stays held while another arbitra has that number.
+  - A stopped run of v0.5.0 on a folder that is no Git project but holds one, with a source file that project ignores,
+    is refused on resume as changed: finish it on v0.5.0. Left so, since such runs are few.
 
 ## Order of work
 

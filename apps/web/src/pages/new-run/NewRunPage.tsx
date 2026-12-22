@@ -264,6 +264,12 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
     const target = document.getElementById(section);
     target?.scrollIntoView({ block: "start" }); target?.focus({ preventScroll: true });
   }, [quick]);
+  // What the person answers the project's own line with, in Just go, is one of its choices too: the page stays unedited, so
+  // how thorough is still chosen once the project is read (else Start waited for that choice, unexplained).
+  const changeOwn = (change: (value: Draft) => Draft): void => {
+    if (justGo) setLoaded((start) => start !== null && stableJson(start.draft) === stableJson(draftRef.current) ? { ...start, draft: change(start.draft) } : start);
+    setDraft(change);
+  };
   const changeChoices = (section: string): void => { changeAt.current = section; setQuick(false); };
 
   const save = async (name: string, target: Draft, update: string | null): Promise<string | null> => {
@@ -330,7 +336,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
   };
   const onSuggestion = (path: string, leave: boolean): void => {
     if (leave) readAnyway.current.delete(path); else readAnyway.current.add(path);
-    setDraft((current) => withExclude(current, withPath(excludeOf(current), path, leave)));
+    changeOwn((current) => withExclude(current, withPath(excludeOf(current), path, leave)));
   };
 
   const startKey = from ?? (graph === null ? DEFAULT_START : "graph");
@@ -367,7 +373,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
       </div>
       <datalist id="recent-projects">{recentRepositories().map((path) => <option key={path} value={path} />)}</datalist>
       {recentRepositories().length === 0 ? null : <div className="recent"><span className="note">Recent</span>{recentRepositories().map((path) => <button className="button" key={path} title={path} type="button" onClick={() => setRepository(path)}>{projectName(path)}</button>)}</div>}
-      <ProjectLine project={project} checking={checking && !fresh} error={checkError} result={result} read={read} sourceOnly={alsoReadOf(draft).length === 0} onLeaveOut={(path) => onSuggestion(path, true)} onPlainFolder={(on) => setDraft((current) => withPlainFolder(current, on))} />
+      <ProjectLine project={project} checking={checking && !fresh} error={checkError} result={result} read={read} sourceOnly={alsoReadOf(draft).length === 0} onLeaveOut={(path) => onSuggestion(path, true)} onPlainFolder={(on) => changeOwn((current) => withPlainFolder(current, on))} />
     </Section>
     {choosing ? <FolderChooser typed={repository} onChoose={(path) => { setRepository(path); closeChooser(); }} onClose={closeChooser} /> : null}
 

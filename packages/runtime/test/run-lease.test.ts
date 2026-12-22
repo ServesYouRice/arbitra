@@ -124,6 +124,10 @@ interface StandIn extends LeaseSystem {
   up: number;
   /** When each of its processes started, by pid. */
   readonly processes: Map<number, number>;
+  /** The program each of its processes runs, by pid, as a Windows PC lists them. */
+  readonly programs: Map<number, string>;
+  /** How many times the program that gives its ID runs out of time before it answers. */
+  busy: number;
   /** The folders its programs are looked for in when they are named without one. */
   path: readonly string[];
 }
@@ -135,7 +139,15 @@ const WINDOWS_ID = "2f1c7a52-6f0e-4d3e-9a55-0d6a4a1b7c11";
 /** A Mac's or a Windows PC's answers, as its own programs give them. */
 function standIn(platform: "darwin" | "win32"): StandIn {
   const programs: Readonly<Record<string, (args: readonly string[], zone: string) => string | null>> = platform === "win32"
-    ? { "C:\\Windows\\System32\\reg.exe": () => `HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography\n    MachineGuid    REG_SZ    ${WINDOWS_ID}` }
+    ? {
+      "C:\\Windows\\System32\\reg.exe": () => (computer.busy -= 1) >= 0 ? null : `HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography\n    MachineGuid    REG_SZ    ${WINDOWS_ID}`,
+      // As a German Windows answers: only the line that says there is none is in its language.
+      "C:\\Windows\\System32\\tasklist.exe": (args) => {
+        const pid = Number(/^PID eq (\d+)$/u.exec(args[args.indexOf("/FI") + 1] ?? "")?.[1]);
+        const program = computer.programs.get(pid);
+        return program === undefined ? "INFORMATION: Es werden keine Aufgaben mit den angegebenen Kriterien ausgeführt." : `"${program}","${pid}","Console","1","85.432 K"`;
+      },
+    }
     : {
       "/usr/sbin/ioreg": () => `  | {\n  |   "IOPlatformUUID" = "${MAC_ID}"\n  | }`,
       // The start time the kernel gives moves with the clock; the session's ID does not.
@@ -150,6 +162,8 @@ function standIn(platform: "darwin" | "win32"): StandIn {
   const computer: StandIn = {
     platform, zone: "Europe/Berlin", clock: 0, session: "11111111-1111-4111-8111-111111111111", up: 40_000,
     processes: new Map([[process.pid, MORNING + 60_000]]),
+    programs: new Map([[process.pid, "arbitra-0.6.0-windows.exe"]]),
+    busy: 0,
     path: platform === "win32" ? ["C:\\Windows\\System32\\"] : ["/usr/bin/", "/bin/", "/usr/sbin/", "/sbin/"],
     hostname: () => "studio",
     home: () => home,
@@ -240,6 +254,30 @@ describe("a live run when the clock or the time zone changes", () => {
       end(windows);
       freed(second());
     }
+  });
+
+  // Review of the merged branch, December 22, 2026: closing the window leaves the lease, and once any program had the
+  // ended arbitra's pid, the run stayed owned. A shut-down with Windows' fast start-up does not start its uptime again.
+  it("is freed on Windows once another program has its process's number, and stays owned where the program cannot be read", () => {
+    const windows = standIn("win32");
+    const { second } = ownedOn(windows);
+    windows.programs.delete(process.pid);
+    refused(second());
+    windows.programs.set(process.pid, "chrome.exe");
+    freed(second());
+  });
+
+  // The same review: one query of the computer's ID that ran out of time made this computer's own leases another's for as
+  // long as arbitra ran.
+  it("asks for the computer's ID again when it was not given one, so a busy start does not lock this computer's own runs", () => {
+    const windows = standIn("win32");
+    const { second } = ownedOn(windows);
+    windows.processes.delete(process.pid);
+    windows.busy = 1;
+    const leases = second();
+    expect(leases.holder("run")).toMatchObject({ computer: "another" });
+    windows.up += 61;
+    freed(leases);
   });
 
   // Second check, December 21, 2026: the programs that give a computer's ID were looked for on PATH. A run started without

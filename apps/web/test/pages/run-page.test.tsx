@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { HumanCheckpointResource, PlanQuestionsCheckpointResource } from "../../src/api/runs.js";
+import { OWNER_ASKED_MS, type HumanCheckpointResource, type PlanQuestionsCheckpointResource, type RunOwner } from "../../src/api/runs.js";
 import { App } from "../../src/app/App.js";
 import { ARTIFACT_CONTENT } from "../views/fixtures.js";
 import { address, json, pressable, stubBrowser, stubControlPlane, visit } from "../support.js";
@@ -722,6 +722,25 @@ describe("the run page", () => {
     expect(screen.queryByText(/Resume it from the header/u)).toBeNull();
     expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+  });
+
+  // Review of December 22, 2026: "Resume shows here once that process ends" came true only after a reload.
+  it("shows Resume by itself once the arbitra that owns the run lets go of it", async () => {
+    stubBrowser();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      let owner: RunOwner | undefined = { pid: 4242, host: "studio", since: "2026-12-20T09:00:00.000Z", computer: "this" };
+      stubControlPlane({ "GET /runs/run-1": () => json(resource({ state: "PEER_REVIEW_RUNNING", resumable: owner === undefined, ...(owner === undefined ? {} : { owner }) })), "GET /runs/run-1/overview": overview({ state: "PEER_REVIEW_RUNNING", gate: null, live: false }), ...artifactRoutes("run-1") });
+      visit("?run=run-1");
+      render(<App />);
+      expect((await screen.findAllByText(/^This run is open in another arbitra on this computer/u)).length).toBeGreaterThan(0);
+      await act(async () => { await vi.advanceTimersByTimeAsync(OWNER_ASKED_MS); });
+      expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+      owner = undefined;
+      await act(async () => { await vi.advanceTimersByTimeAsync(OWNER_ASKED_MS); });
+      expect(await screen.findByRole("button", { name: "Resume" })).toBeTruthy();
+      expect(screen.queryByText(/^This run is open in another arbitra/u)).toBeNull();
+    } finally { vi.useRealTimers(); }
   });
 
   it("says so in words when the run cannot be opened, with the recorded error one click down", async () => {

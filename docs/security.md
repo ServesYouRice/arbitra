@@ -64,7 +64,7 @@ one: the registry never looks there.
 | Guarantee | Where |
 |---|---|
 | No path escapes the repository root | `packages/security/src/path-guard.ts` — `RepositoryPathGuard`, `resolveInsideRoot`, `PathOutsideRootError` |
-| The snapshot reads only source a person would commit | `packages/runtime/src/repository.ts` — files Git tracks or would track; `.git`, `node_modules`, `dist`, `build`, `coverage`, `.pnpm-store`, `.runs`, `.vite` and dot-directories other than `.github` are skipped, in the walk and in every diff; `scope.exclude` applies on top. A Git project whose files Git cannot list is refused (`REPOSITORY_GIT_LISTING_FAILED`), never read whole |
+| The snapshot reads only source a person would commit | `packages/runtime/src/repository.ts` — files Git tracks or would track; `.git`, `node_modules`, `dist`, `build`, `coverage`, `.pnpm-store`, `.runs`, `.vite` and dot-directories other than `.github` are skipped, in the walk and in every diff; `scope.exclude` applies on top. A Git project whose files Git cannot list is refused (`REPOSITORY_GIT_LISTING_FAILED`), never read whole; only the resume of a run saved before that rule, which read and sent it whole, reads the same files again |
 | Private keys never leave a file whole | `repository.ts` masks private key blocks across lines before any later redaction |
 | A resumed run reads the same repository | the snapshot digest; resume refuses a changed repository with `RUN_REPOSITORY_CHANGED` (409), naming the changed files from the run's snapshot identity (`packages/runtime/src/orchestrator.ts`) |
 
