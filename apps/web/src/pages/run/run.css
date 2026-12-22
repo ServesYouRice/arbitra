@@ -7,6 +7,8 @@
 .raise-limit { display: flex; flex-wrap: wrap; align-items: end; gap: var(--s2); }
 .raise-limit input { width: 12rem; }
 .run-header__title .actions { margin-inline-start: auto; }
+.take-over { display: grid; gap: var(--s2); }
+.take-over p { margin: 0; overflow-wrap: anywhere; }
 /* Until the run is read its title is its ID, one long word: it wraps, so it cannot widen a phone's page. */
 .run-header__title .page-title { min-width: 0; overflow-wrap: anywhere; }
 .run-header__meta { margin: 0; color: var(--body); font: 400 var(--t-micro)/var(--lh-body) var(--font-data); overflow-wrap: anywhere; }

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
@@ -14,7 +15,9 @@ test.describe("Browse", () => {
   test("walks into a folder, chooses it, and the project's field and the check have it", async ({ page, request }) => {
     const { repository } = await (await request.post("/__fixture/repositories/audit")).json() as { repository: string };
     const project = join(repository, "apps", "web app");
-    await mkdir(join(project, ".git"), { recursive: true });
+    await mkdir(project, { recursive: true });
+    // A real one: a project whose files Git cannot list, as with an empty .git, is refused, not read.
+    execFileSync("git", ["init", "--quiet"], { cwd: project });
     await writeFile(join(project, "main.ts"), "export const answer = 42;\n", "utf8");
     await guard(page);
     await page.goto("/?page=new-run");

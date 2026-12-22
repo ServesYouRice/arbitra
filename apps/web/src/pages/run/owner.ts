@@ -9,6 +9,6 @@ import { formatTime } from "../../app/format.js";
 export function ownerWords(owner: RunOwner): string {
   const who = owner.computer === "this" ? `another arbitra on this computer (process ${owner.pid})` : `arbitra on ${owner.host} (process ${owner.pid})`;
   const since = owner.since === "" ? "" : ` since ${formatTime(owner.since)}`;
-  const after = owner.computer === "this" ? "Resume shows here once that process ends." : "Resume shows here once that computer's arbitra lets go of it.";
+  const after = owner.computer === "this" ? "Resume shows here once that process ends." : "Resume shows here once that computer's arbitra lets go of it. If that computer crashed or will not come back, use Take over at the top of the page.";
   return `This run is open in ${who}${since}, so it is read here, not resumed. ${after}`;
 }

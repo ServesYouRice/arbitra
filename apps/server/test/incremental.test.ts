@@ -11,7 +11,7 @@ it("accepts an explicit incremental base on POST /runs, serves the incremental r
   const core: ServerCore = {
     configurations: { list: async () => [], save: none, load: none, update: none, duplicate: none, validate: () => ({}), export: none },
     repositories: { select: none, selected: none },
-    runs: { list: async () => [], overview: none, estimate: none, preflight: none, async start(body) { started.push(body); return { runId: "run-2" }; }, status: none, resume: none, async *events() { /* none */ }, cancel: none, respondCheckpoint: none, artifacts: async () => [], artifact: none },
+    runs: { list: async () => [], overview: none, estimate: none, preflight: none, async start(body) { started.push(body); return { runId: "run-2" }; }, status: none, resume: none, takeOver: none, async *events() { /* none */ }, cancel: none, respondCheckpoint: none, artifacts: async () => [], artifact: none },
     incremental: {
       async report(runId) { reports.push(runId); if (runId === "run-absent") throw Object.assign(new Error("INCREMENTAL_CONTRACT_ABSENT:run-absent"), { statusCode: 404 }); return { baseRunId: "run-1", strategy: "incremental" }; },
       async start(baseRunId) { bases.push(baseRunId); if (baseRunId === "run-scripted") throw Object.assign(new Error("INCREMENTAL_BASE_MODE_MISMATCH:scripted_audit"), { statusCode: 409 }); return { runId: "run-3", state: "CREATED" }; },

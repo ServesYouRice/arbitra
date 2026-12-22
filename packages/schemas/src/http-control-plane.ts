@@ -69,6 +69,8 @@ export const HTTP_ROUTE_SCHEMAS = Object.freeze({
   // Read-only: what the run has done so far (`RunProgress` in run-progress.ts).
   "GET /runs/:id/progress": { params: idParams, response: jsonResponse },
   "POST /runs/:id/resume": { params: idParams, response: jsonResponse },
+  // Frees a run another computer left owned; the body is the owner the page showed, so no other is freed.
+  "POST /runs/:id/take-over": { params: idParams, body: { type: "object", additionalProperties: false, required: ["pid", "host", "since"], properties: { pid: { type: "integer" }, host: { type: "string", maxLength: 256 }, since: { type: "string", maxLength: 64 } } }, response: jsonResponse },
   "GET /runs/:id/events": { params: idParams },
   "POST /runs/:id/cancel": { params: idParams, response: jsonResponse },
   // A generic human checkpoint takes a decision; the reserved plan-questions checkpoint takes answers.
