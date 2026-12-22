@@ -42,6 +42,12 @@ export interface TransportUsage {
   readonly cacheReadTokens: number | null;
   readonly cacheWriteTokens: number | null;
 }
+/** What several tries used together; a count one of them did not give is unknown. */
+export function sumUsage(usages: readonly TransportUsage[]): TransportUsage | null {
+  if (usages.length === 0) return null;
+  const sum = (field: keyof TransportUsage): number | null => usages.reduce<number | null>((total, usage) => total === null || usage[field] === null ? null : total + usage[field], 0);
+  return { inputTokens: sum("inputTokens"), outputTokens: sum("outputTokens"), cacheReadTokens: sum("cacheReadTokens"), cacheWriteTokens: sum("cacheWriteTokens") };
+}
 /**
  * `providerState` is opaque data the provider requires back verbatim when the call is
  * replayed in history (Gemini thought signatures, natively or through its OpenAI-compatible
@@ -85,6 +91,8 @@ export class TransportError extends Error {
     readonly evidence: UsageEvidence = USAGE_UNKNOWN,
     /** What the call's streams showed until it failed, when its transport read them (a CLI). */
     readonly stream: StreamTrace | null = null,
+    /** What the provider said an answer it billed but arbitra could not use had read and written; null when it did not say both. */
+    readonly usage: TransportUsage | null = null,
   ) { super(message); this.name = "TransportError"; }
 }
 /**
@@ -99,7 +107,7 @@ export interface StreamTrace {
 }
 /** The same failure with its stream's trace. A timeout says in its message what the stream showed, so the run's failed calls do. */
 export function withStreamTrace(error: TransportError, stream: StreamTrace): TransportError {
-  return new TransportError(error.code, error.code === "TIMEOUT" ? `${error.message}; ${streamSummary(stream)}` : error.message, error.retryable, error.retryAfterMs, error.evidence, stream);
+  return new TransportError(error.code, error.code === "TIMEOUT" ? `${error.message}; ${streamSummary(stream)}` : error.message, error.retryable, error.retryAfterMs, error.evidence, stream, error.usage);
 }
 /** "stream: no event in the 25.0 min it ran" or "stream: 48 events in 15.0 min, the last (assistant) 0.2 min before it stopped", with the end of stderr. */
 export function streamSummary(stream: StreamTrace): string {
@@ -116,7 +124,11 @@ export function leftProcessesRunning(error: unknown): error is TransportError {
 }
 /** The same failure, with its usage evidence stated. */
 export function withUsageEvidence(error: TransportError, evidence: UsageEvidence): TransportError {
-  return new TransportError(error.code, error.message, error.retryable, error.retryAfterMs, evidence, error.stream);
+  return new TransportError(error.code, error.message, error.retryable, error.retryAfterMs, evidence, error.stream, error.usage);
+}
+/** The same failure, with what its answer used. */
+export function withUsage(error: TransportError, usage: TransportUsage | null): TransportError {
+  return usage === null ? error : new TransportError(error.code, error.message, error.retryable, error.retryAfterMs, error.evidence, error.stream, usage);
 }
 
 export interface TransportConfiguration {

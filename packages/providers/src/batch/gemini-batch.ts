@@ -1,9 +1,10 @@
 import type { TransportConfiguration, TransportRequest, TransportResponse, TransportUsage } from "../transport-contract.js";
 import { geminiNativeCodec } from "../transports/gemini-native.js";
+import { statedUsage } from "../transports/json-transport.js";
 import type {
   BatchCapabilityDeclaration, BatchDriver, BatchJobStatus, BatchLookup, BatchRawItemResult, BatchSubmitInput,
 } from "./contract.js";
-import { BatchHttp, assertBatchId, encodeBeforeSend, record, requiredText, text, usageOf, type BatchHttpOptions } from "./http.js";
+import { BatchHttp, assertBatchId, encodeBeforeSend, record, requiredText, text, type BatchHttpOptions } from "./http.js";
 
 export const GEMINI_BATCH_DECLARATION: BatchCapabilityDeclaration = Object.freeze({
   capability: "batch", driverId: "gemini-batch", transport: "gemini-native", status: "declared_unverified",
@@ -96,7 +97,7 @@ export class GeminiBatchDriver implements BatchDriver {
   }
 
   usage(body: unknown): TransportUsage | null {
-    return usageOf(() => this.parse(body, { modelId: "usage", messages: [], maximumOutputTokens: 1 }));
+    return statedUsage(geminiNativeCodec, body);
   }
 
   async #operation(providerJobId: string, signal: AbortSignal): Promise<Record<string, unknown>> {

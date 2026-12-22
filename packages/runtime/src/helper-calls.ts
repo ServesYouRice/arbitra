@@ -6,7 +6,7 @@ import { ProviderRegistry, type ProviderEndpoint, type TransportFactory, type Tr
 import { ProviderInvocationFailure, ProviderInvocationRuntime, ProviderUsageLimitError, type InvocationTrace } from "@arbitra/providers/runtime.js";
 import { RateLimitScheduler } from "@arbitra/providers/scheduler.js";
 import { cliTransportSupport } from "@arbitra/providers/transports/cli/support.js";
-import type { TransportUsage } from "@arbitra/providers/transport-contract.js";
+import { sumUsage, type TransportUsage } from "@arbitra/providers/transport-contract.js";
 import { frameUntrusted } from "@arbitra/security/framing";
 import { redactSecrets } from "@arbitra/security/redaction";
 import { readHelperSettings, type HelperModel } from "./run-helper.js";
@@ -149,13 +149,15 @@ export class HelperCalls {
     const messages = [{ role: "system" as const, content: redactSecrets(system).text }, { role: "user" as const, content: redactSecrets(user).text }];
     const estimated = estimateTokens(system.length + user.length) + question.maximumOutputTokens;
     const traces: InvocationTrace[] = [];
-    let used: Pick<TransportUsage, "inputTokens" | "outputTokens"> | null = null;
+    // What the call's answers used, one that could not be used and was asked for again included.
+    const billed: TransportUsage[] = [];
+    const used = (): Pick<TransportUsage, "inputTokens" | "outputTokens"> | null => { const sum = sumUsage(billed); return sum === null ? null : { inputTokens: sum.inputTokens, outputTokens: sum.outputTokens }; };
     const runtime = new ProviderInvocationRuntime({
       transports: registry.transports,
       scheduler: new RateLimitScheduler({ [route.providerId]: { rpm: 60, tpm: 10_000_000, maxConcurrent: 1 } }),
       budget: {
         reserve: (_activity, tokens) => tokens <= HELPER_CALL_TOKEN_LIMIT ? { allowed: true } : { allowed: false, reason: `HELPER_CALL_TOO_LARGE: about ${tokens} tokens, above the ${HELPER_CALL_TOKEN_LIMIT} a helper call may use` },
-        recordActual: (_activity, usage) => { used = { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens }; },
+        recordActual: (_activity, usage) => { billed.push(usage); },
       },
       // Each helper call sends its whole input; nothing carries over to another.
       continuation: new ContinuationStateStore({ async load() { return null; }, async save() {} }, { enabled: false, now: () => 0 }),
@@ -171,17 +173,17 @@ export class HelperCalls {
           maximumRetries: this.#options.maximumRetries ?? 1, timeoutMs: this.#options.timeoutMs ?? HELPER_CALL_TIMEOUT_MS, signal,
         });
       } catch (error) {
-        if (error instanceof ProviderUsageLimitError) throw new HelperCallError("usage_limit", "HELPER_CALL_USAGE_LIMIT", error.message, model, used);
+        if (error instanceof ProviderUsageLimitError) throw new HelperCallError("usage_limit", "HELPER_CALL_USAGE_LIMIT", error.message, model, used());
         if (error instanceof ProviderInvocationFailure) {
           if (error.causeCode === "AUTH" || ["CLI_NOT_INSTALLED", "CLI_NOT_LOGGED_IN", "CLI_VERSION_UNSUPPORTED", "CLI_TOO_OLD_FOR_MODEL"].includes(error.transportCode ?? "")) {
-            throw new HelperCallError("setup", "HELPER_CALL_SETUP", error.message, model, used);
+            throw new HelperCallError("setup", "HELPER_CALL_SETUP", error.message, model, used());
           }
-          if (error.causeCode === "MALFORMED_RESPONSE") throw new HelperCallError("malformed", "HELPER_CALL_NOT_JSON", error.message, model, used);
+          if (error.causeCode === "MALFORMED_RESPONSE") throw new HelperCallError("malformed", "HELPER_CALL_NOT_JSON", error.message, model, used());
         }
         const code = error instanceof ProviderInvocationFailure ? `HELPER_CALL_FAILED:${error.causeCode}` : "HELPER_CALL_FAILED";
-        throw new HelperCallError("provider", code, message(error), model, used);
+        throw new HelperCallError("provider", code, message(error), model, used());
       }
-      const usage = { inputTokens: response.usage.inputTokens, outputTokens: response.usage.outputTokens };
+      const usage = used() ?? { inputTokens: response.usage.inputTokens, outputTokens: response.usage.outputTokens };
       if (response.refusal !== null) throw new HelperCallError("refused", "HELPER_CALL_REFUSED", `The model declined: ${response.refusal}`, model, usage);
       let reply: unknown = response.structured;
       if (reply === null || reply === undefined) {

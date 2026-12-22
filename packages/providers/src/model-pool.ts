@@ -23,6 +23,8 @@ export interface ModelInvocation {
   readonly effort?: EffortLevel;
   /** False: a call past `timeoutMs` is not sent again, since its caller sends less work (see ProviderInvocationContext). */
   readonly retryTimeouts?: boolean;
+  /** Called before a failed call is sent again (see ProviderInvocationContext). A batch item is never sent again here. */
+  readonly beforeResend?: () => Promise<void>;
 }
 
 export interface ModelInvocationResult {
@@ -73,6 +75,7 @@ export class ModelPool {
       timeoutMs: invocation.timeoutMs,
       signal: invocation.signal,
       ...(invocation.retryTimeouts === undefined ? {} : { retryTimeouts: invocation.retryTimeouts }),
+      ...(invocation.beforeResend === undefined ? {} : { beforeResend: invocation.beforeResend }),
     });
     return Object.freeze({ response, modelProfileId: model.id, endpointId: binding.id,
       providerId: binding.providerId, transport: binding.transport, modelId: profile.modelId, effort });

@@ -522,8 +522,10 @@ per model under "when a model runs out".
 A dollar limit is kept before a call is sent, not after its reply: the call holds the most it could cost (its input,
 estimated from its bytes, at the dearest input price, and its whole output ceiling, by the price table's date), and a
 profile takes it only while what it has spent, what may have been charged and what its calls in flight hold fit within
-the limit; otherwise the call goes to the fallback, or the run pauses. A reply's usage settles the hold. A reply with no
-usage, a call that failed after it was sent, and a hold left when the run stopped count as `uncertainUsd` at that most.
+the limit; otherwise the call goes to the fallback, or the run pauses. A reply's usage settles the hold. Each try of a
+call counts by itself: one that failed is charged for the usage its provider stated before it broke off, and the next
+try is held anew, so a retry cannot pass the limit either. A reply with no usage, a try that failed after it was sent
+without stating any, and a hold left when the run stopped count as `uncertainUsd` at that most.
 The limit is arbitra's estimate, not the provider's bill. New run offers a limit for a subscription's paid fallback
 beside the choice that adds it.
 

@@ -66,7 +66,7 @@ export interface BatchDriver {
   results(providerJobId: string, signal: AbortSignal): Promise<readonly BatchRawItemResult[]>;
   cancel(providerJobId: string, signal: AbortSignal): Promise<void>;
   parse(body: unknown, request: TransportRequest): TransportResponse;
-  /** Usage reported for a succeeded item, or null when the provider body carries none. */
+  /** Usage reported for a succeeded item, one whose answer `parse` refuses included; null when the body does not say what it read and wrote. */
   usage(body: unknown): TransportUsage | null;
 }
 

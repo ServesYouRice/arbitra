@@ -122,6 +122,21 @@ export function messageFromEvents(events: readonly unknown[]): Record<string, un
   return message;
 }
 
+/**
+ * What a stream says its answer used, one that broke off included. `message_start` gives the input, and an output count
+ * of the first token or so; what was written comes with `message_delta`, near the end. A stream cut before that was
+ * billed for an output nobody was told, so its output is left out rather than taken for that first count.
+ */
+function usageFromEvents(events: readonly unknown[]): Record<string, unknown> {
+  let usage: Record<string, unknown> = {};
+  for (const event of events) {
+    const entry = object(event, "anthropic stream event");
+    if (entry["type"] === "message_start") usage = { ...object(object(entry["message"], "message_start message")["usage"] ?? {}, "usage"), output_tokens: undefined };
+    if (entry["type"] === "message_delta") usage = { ...usage, ...object(entry["usage"] ?? {}, "usage") };
+  }
+  return usage;
+}
+
 export const anthropicMessagesCodec: ProtocolCodec = {
   id: "anthropic-messages", path: "messages",
   // Streamed, so a long answer is not cut off. Node's fetch gives up on a reply whose headers take more than five
@@ -179,7 +194,12 @@ export const anthropicMessagesCodec: ProtocolCodec = {
     }
     const state = stateOf(blocks);
     if (calls[0] !== undefined && state !== undefined) calls[0] = { ...calls[0], providerState: state };
-    const usage = object(root["usage"] ?? {}, "usage");
+    const refusal = root["stop_reason"] === "refusal" ? string(root["refusal"]) ?? "refused" : null;
+    // A refusal can cut a call off part-way through its input, so none of that turn's calls is run.
+    return response(request, { text, toolCalls: refusal === null ? calls : [], refusal, usage: anthropicMessagesCodec.usage(root), requestId: headers["request-id"] ?? null });
+  },
+  usage(body) {
+    const usage = Array.isArray(body) ? usageFromEvents(body) : object(object(body, "anthropic response")["usage"] ?? {}, "usage");
     const input = number(usage["input_tokens"]);
     const cacheRead = number(usage["cache_read_input_tokens"]);
     const cacheWrite = number(usage["cache_creation_input_tokens"]);
@@ -188,12 +208,7 @@ export const anthropicMessagesCodec: ProtocolCodec = {
     const completeCacheUsage = (usage["cache_read_input_tokens"] === undefined || cacheRead !== null)
       && (usage["cache_creation_input_tokens"] === undefined || cacheWrite !== null);
     const totalInput = input === null || !completeCacheUsage ? null : input + (cacheRead ?? 0) + (cacheWrite ?? 0);
-    const refusal = root["stop_reason"] === "refusal" ? string(root["refusal"]) ?? "refused" : null;
-    // A refusal can cut a call off part-way through its input, so none of that turn's calls is run.
-    return response(request, { text, toolCalls: refusal === null ? calls : [], refusal,
-      usage: { inputTokens: totalInput, outputTokens: number(usage["output_tokens"]),
-        cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite },
-      requestId: headers["request-id"] ?? null });
+    return { inputTokens: totalInput, outputTokens: number(usage["output_tokens"]), cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite };
   },
 };
 export class AnthropicMessagesTransport extends JsonProtocolTransport {

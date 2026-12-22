@@ -1,5 +1,5 @@
 import {
-  FetchHttpClient, noUsage, TransportError, type HttpClient, type HttpResponse, type ProviderTransport,
+  FetchHttpClient, noUsage, TransportError, withUsage, type HttpClient, type HttpResponse, type ProviderTransport,
   type StructuredOutputTier, type TransportConfiguration, type TransportId, type TransportRequest,
   type TransportResponse, type TransportToolCall, type TransportUsage,
 } from "../transport-contract.js";
@@ -12,6 +12,8 @@ export interface ProtocolCodec {
   readonly path: string | ((request: TransportRequest) => string);
   encode(request: TransportRequest): unknown;
   parse(body: unknown, request: TransportRequest, headers: Readonly<Record<string, string>>): TransportResponse;
+  /** What the provider says an answer used, whether or not `parse` takes that answer. */
+  usage(body: unknown): Partial<TransportUsage>;
   authHeaders(apiKey: string): Readonly<Record<string, string>>;
   /** Asks for the answer as a server-sent event stream (`stream: true`), whose events `parse` is given in order. */
   readonly stream?: boolean;
@@ -68,10 +70,20 @@ export class JsonProtocolTransport implements ProviderTransport {
     assertHttpSuccess(response);
     try { return this.codec.parse(response.body, request, response.headers); }
     catch (error) {
-      if (error instanceof TransportError) throw error;
-      throw new TransportError("MALFORMED_RESPONSE", error instanceof Error ? error.message : "Malformed provider response", false);
+      // The provider bills an answer arbitra cannot use as it does one it can, so what it used goes with the failure.
+      throw withUsage(error instanceof TransportError ? error : new TransportError("MALFORMED_RESPONSE", error instanceof Error ? error.message : "Malformed provider response", false), statedUsage(this.codec, response.body));
     }
   }
+}
+
+/** What an answer says it used, in and out; null when it does not say both, or cannot be read. */
+export function statedUsage(codec: Pick<ProtocolCodec, "usage">, body: unknown): TransportUsage | null {
+  let usage: TransportUsage;
+  try { usage = wholeUsage(codec.usage(body)); } catch { return null; }
+  return usage.inputTokens === null || usage.outputTokens === null ? null : usage;
+}
+function wholeUsage(usage: Partial<TransportUsage> | undefined): TransportUsage {
+  return Object.freeze({ inputTokens: usage?.inputTokens ?? null, outputTokens: usage?.outputTokens ?? null, cacheReadTokens: usage?.cacheReadTokens ?? null, cacheWriteTokens: usage?.cacheWriteTokens ?? null });
 }
 
 /** A response stopped by the requested output ceiling is incomplete, even when its
@@ -95,8 +107,7 @@ export function response(
   }
   return Object.freeze({
     text, structured, toolCalls: Object.freeze([...(values.toolCalls ?? [])]), refusal: values.refusal ?? null,
-    usage: Object.freeze({ inputTokens: values.usage?.inputTokens ?? null, outputTokens: values.usage?.outputTokens ?? null,
-      cacheReadTokens: values.usage?.cacheReadTokens ?? null, cacheWriteTokens: values.usage?.cacheWriteTokens ?? null }),
+    usage: wholeUsage(values.usage),
     continuation: values.continuation ?? null,
     structuredOutputTier: values.tier ?? (request.responseSchema === undefined ? "prompt_json" : "native_structured"),
     providerRequestId: values.requestId ?? null,

@@ -1,10 +1,11 @@
 import type { TransportConfiguration, TransportRequest, TransportResponse, TransportUsage } from "../transport-contract.js";
 import { openAiResponsesCodec } from "../transports/openai-responses.js";
+import { statedUsage } from "../transports/json-transport.js";
 import {
   type BatchCapabilityDeclaration, type BatchDriver, type BatchJobStatus, type BatchLookup,
   type BatchRawItemResult, type BatchSubmitInput,
 } from "./contract.js";
-import { BatchHttp, encodeBeforeSend, jsonLines, record, requiredText, text, usageOf, type BatchHttpOptions } from "./http.js";
+import { BatchHttp, encodeBeforeSend, jsonLines, record, requiredText, text, type BatchHttpOptions } from "./http.js";
 
 export const OPENAI_BATCH_DECLARATION: BatchCapabilityDeclaration = Object.freeze({
   capability: "batch", driverId: "openai-batch", transport: "openai-responses", status: "declared_unverified",
@@ -99,7 +100,7 @@ export class OpenAiBatchDriver implements BatchDriver {
   }
 
   usage(body: unknown): TransportUsage | null {
-    return usageOf(() => this.parse(body, { modelId: "usage", messages: [], maximumOutputTokens: 1 }));
+    return statedUsage(openAiResponsesCodec, record(body, "openai batch item")["body"]);
   }
 
   async #batch(providerJobId: string, signal: AbortSignal): Promise<Record<string, unknown>> {

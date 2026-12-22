@@ -36,6 +36,26 @@ describe("provider invocation runtime", () => {
     expect(traces).toHaveBeenCalledWith(expect.objectContaining({ outcome: "retry", released: "http_429_rate_limited" }));
   });
 
+  it("charges a failed attempt what its answer said it used, and asks its caller before sending another", async () => {
+    const usage = { inputTokens: 2, outputTokens: 1, cacheReadTokens: null, cacheWriteTokens: null };
+    const send = vi.fn(async () => { throw new TransportError("MALFORMED_RESPONSE", "answer discarded", true, 0, undefined, null, usage); });
+    const traces = vi.fn();
+    const budget = new DurableTokenBudget(1_000, { async load() { return null; }, async save() {} });
+    const runtime = new ProviderInvocationRuntime({
+      transports: { fixture: { id: "fixture", send } }, scheduler: scheduler(), budget,
+      continuation: new ContinuationStateStore({ async load() { return null; }, async save() {} }, { enabled: false, now: () => 0 }),
+      traces: { record: traces }, timer: { timeout: () => () => {}, sleep: async () => {} },
+    });
+    const traced: number[] = [];
+    const beforeResend = vi.fn(async () => { traced.push(traces.mock.calls.length); if (traced.length === 2) throw new Error("NO_ROOM"); });
+    await expect(runtime.invoke(request(), context({ maximumRetries: 5, beforeResend }))).rejects.toThrow("NO_ROOM");
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(traced).toEqual([1, 2]);
+    expect(traces).toHaveBeenCalledWith(expect.objectContaining({ outcome: "retry", usage }));
+    // Each attempt is charged what it used, and the one that was not sent reserves nothing.
+    expect((await budget.snapshot()).reservations.map((reservation) => reservation.usage)).toEqual([usage, usage]);
+  });
+
   it("does not dispatch when cancelled during asynchronous budget persistence", async () => {
     const controller = new AbortController();
     const send = vi.fn(async () => successfulResponse());

@@ -74,6 +74,19 @@ describe("Anthropic answers as a stream", () => {
     expect(anthropicMessagesCodec.parse(cut.map((event) => event.type === "message_delta" ? { ...event, delta: { stop_reason: "refusal" } } : event), request(), {})).toMatchObject({ refusal: "refused", toolCalls: [] });
   });
 
+  it("says what an answer it cannot use had used, and leaves out an output the stream never gave", async () => {
+    // Found by reading the code, December 21, 2026: such an answer is billed, and nothing counted it.
+    const failure = async (body: unknown): Promise<unknown> => await new AnthropicMessagesTransport({ endpoint: "https://api.anthropic.example/v1", apiKeyEnv: "KEY" }, new ScriptedHttpClient([{ status: 200, headers: {}, body }]), () => "key").send(request(), signal()).then(() => null, (error: unknown) => error);
+    const usage = { inputTokens: 100, outputTokens: 42, cacheReadTokens: 90, cacheWriteTokens: 0 };
+    expect(await failure(streamed("max_tokens"))).toMatchObject({ code: "OUTPUT_LIMIT", usage });
+    expect(await failure(streamed("schema_enforcement_failed"))).toMatchObject({ code: "MALFORMED_RESPONSE", retryable: true, usage });
+    // Cut after its last count, before its end: what it wrote is known.
+    expect(await failure(streamed().slice(0, -1))).toMatchObject({ code: "HTTP", retryable: true, usage });
+    // Cut before it: the one output token `message_start` counts is not what the answer wrote.
+    expect(await failure(streamed().slice(0, 9))).toMatchObject({ code: "HTTP", retryable: true, usage: null });
+    expect(await failure({ content: "not a list", usage: { input_tokens: 10, output_tokens: 4 } })).toMatchObject({ code: "MALFORMED_RESPONSE", usage: { inputTokens: 10, outputTokens: 4 } });
+  });
+
   it("reads a server-sent event stream split anywhere, and an error that is not a stream as JSON", async () => {
     const wire = `event: message_start\r\ndata: ${JSON.stringify({ type: "message_start", message: { id: "m" } })}\r\n\r\n: a comment\n\nevent: ping\ndata: {"type":"ping"}\n\ndata: {"type":"message_stop"}\n\n`;
     const bytes = new TextEncoder().encode(wire);

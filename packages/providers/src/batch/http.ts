@@ -1,4 +1,4 @@
-import { FetchHttpClient, type HttpClient, type HttpResponse, type TransportConfiguration, type TransportResponse, type TransportUsage } from "../transport-contract.js";
+import { FetchHttpClient, type HttpClient, type HttpResponse, type TransportConfiguration } from "../transport-contract.js";
 import { isQuotaRefusal, providerErrorDetail } from "../transports/json-transport.js";
 import { BatchRequestError } from "./contract.js";
 
@@ -106,12 +106,6 @@ export function jsonLines(value: unknown, label: string): readonly Record<string
       throw new BatchRequestError("MALFORMED_RESPONSE", `${label} line ${index + 1} is not JSON`, "no", false);
     }
   });
-}
-
-export function usageOf(parse: () => TransportResponse): TransportUsage | null {
-  let usage: TransportUsage;
-  try { usage = parse().usage; } catch { return null; }
-  return usage.inputTokens === null && usage.outputTokens === null ? null : usage;
 }
 
 export function assertBatchId(value: string, pattern: RegExp, label: string): string {
