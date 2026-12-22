@@ -67,10 +67,11 @@ and how the project's own testing runs, the vendors' terms and how to pick the w
 - **The review of December 12** (on the branch `codex/architecture-security-ux-review`, `docs/review-2026-12-12.md`):
   its plans, budgets and screens parts were merged on December 20 and its run safety part on December 22. Open from it:
   - Take over, for a run another computer left locked, was tried with a made-up lock, not over a real shared folder.
-  - Who owns a run was tried live on Linux only. On a Mac and on Windows, once: start arbitra twice on one state folder,
-    see the second refuse the first's live run, also after a change of the clock or the time zone, and take it once the
-    first is killed; on Windows also with another program running under the ended process's number (read from
-    `tasklist`, tried only against stand-ins). Known on Windows: a run stays held while another arbitra has that number.
+  - Who owns a run on a Mac and on Windows is tried by `.github/workflows/run-owner.yml` on GitHub's machines
+    (`tooling/run-owner/try.mjs`: two arbitras over one state folder, the clock and the time zone changed, the first
+    killed, another program under its number). Those machines cannot show a restart, real sleep or a folder two
+    computers share: once, by hand, on real ones. Known on Windows: a run stays held while another arbitra has that
+    number.
   - A stopped run of v0.5.0 on a folder that is no Git project but holds one, with a source file that project ignores,
     is refused on resume as changed: finish it on v0.5.0. Left so, since such runs are few.
 

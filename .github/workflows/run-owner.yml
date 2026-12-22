@@ -1,0 +1,44 @@
+# Who owns a run, tried on a real Mac and a real Windows: platforms the full check does not run on. Everything else is
+# checked locally (AGENTS.md). It holds no secret, starts no run and makes no model call.
+name: Run owner on Mac and Windows
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - packages/runtime/src/run-lease.ts
+      - packages/runtime/test/run-lease.test.ts
+      - packages/runtime/test/run-ownership.test.ts
+      - tooling/run-owner/**
+      - .github/workflows/run-owner.yml
+
+permissions:
+  contents: read
+
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install
+        run: |
+          npm install --global pnpm@10.24.0
+          pnpm install --frozen-lockfile
+      - name: The run owner's tests
+        working-directory: packages/runtime
+        run: pnpm exec vitest run test/run-lease.test.ts test/run-ownership.test.ts
+      # Last, and also after a failed test: it sets the machine's clock and time zone, and sets them back.
+      - name: Two arbitras over one state folder, with the clock and the time zone changed
+        if: ${{ !cancelled() }}
+        run: node --experimental-strip-types --no-warnings tooling/run-owner/try.mjs --change-clock
