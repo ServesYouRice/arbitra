@@ -31,7 +31,6 @@ and how the project's own testing runs, the vendors' terms and how to pick the w
   leave-outs; the two sides also read a leave-out differently, now one function). Open from it:
   - Sol's Plus window ran out three times (27 and 44 minutes of Sol at xhigh); a project this size needs more than one.
   - Checking confirmed 96% (Sol's issues 100%): leniency cannot be told from precise finders until the plan is carried out.
-  - Tokens a line were 1,482, above New run's deep basis (1,290 to 1,330).
   - The `claude` on PATH (npm 2.0.51) is refused by current models; the run used the VS Code extension's 2.1.322
     through ARBITRA_CLAUDE_CODE_EXECUTABLE.
 - **A property-management app, November 21–25** (`run-5fd4c0d4`, 977 files, 138,051 lines, tests left out): Opus 5.5,
@@ -43,7 +42,7 @@ and how the project's own testing runs, the vendors' terms and how to pick the w
     sat 13 h (placed under "Run helper").
   - Sol found 412 confirmed issues alone on 22.0M tokens, Opus 142 on 94.9M: deep's defaults should weigh what each
     finder costs a confirmed issue.
-  - Tokens a line were 1,892, above every earlier run and New run's deep basis (1,290 to 1,482).
+  - Tokens a line were 1,892, above every earlier run; New run's deep estimate counts it since December 22.
   - Merging left near-duplicates among the confirmed issues (under "Compare the right pairs for duplicates").
   - It ran four calls at a time and never met the Gemini fallback: both were built after it started.
 - **Default lineup:** New run starts on Claude Code and Codex (`subscription-audit`: two finders at depth deep, no
@@ -184,7 +183,7 @@ From the research review; each decides a cut or a build.
   limitations where the budget ran out and half of Opus's units at their last turn. It stays. Built November 1:
   `repo_symbol`, search context, asking for all lookups in one reply, the turns left in the last result of a turn,
   tool-turn limits by depth (deep 8, balanced 6, cheap 5). On the next runs: `toolUseOfUnits` (turns, calls by tool,
-  names looked up), whether the citations hold, tokens a line against 1,330, and whether New run's estimate and
+  names looked up), whether the citations hold, tokens a line against 1,290 to 1,892, and whether New run's estimate and
   `PLAN_WINDOWS` need new figures.
 - **Test files packed with their source:** whether claims about production code that cite only tests go away, and
   what the 9% more discovery units cost.

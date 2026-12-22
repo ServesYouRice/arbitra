@@ -56,7 +56,7 @@ describe("Just go", () => {
     project("/work/fixture");
     await screen.findByText("Ready to start.", {}, AFTER_CHECK);
     await waitFor(() => expect(row("How thorough")).toContain("Deep"));
-    expect(row("How thorough")).toContain("At deep, 700 lines take ≈ 840K–980K tokens on the measured runs: about 0–5% of Codex's five-hour window (about 10.6M tokens on ChatGPT Plus), with 10% used now;");
+    expect(row("How thorough")).toContain("At deep, 700 lines take ≈ 840K–1.3M tokens on the measured runs: about 0–5% of Codex's five-hour window (about 10.6M tokens on ChatGPT Plus), with 10% used now;");
     expect(row("Lineup")).toContain("Claude Code and Codex, both signed in: two finders from two vendors, as on the measured runs.");
     // Antigravity is signed in, and Gemini is still not chosen.
     expect(row("Lineup")).toContain("Gemini is only added by hand");
@@ -66,8 +66,8 @@ describe("Just go", () => {
     expect(row("What to read")).toContain("Left out: the tests (1 file, 100 lines), 1 generated file (200 lines).");
     expect(row("Instructions")).toContain("claude.md · web/AGENTS.md");
     expect(row("Instructions")).toContain("never as instructions");
-    expect(row("Estimate")).toContain("≈ 840K–980K tokens");
-    expect(row("Estimate")).toContain("basis: 2 measured runs");
+    expect(row("Estimate")).toContain("≈ 840K–1.3M tokens");
+    expect(row("Estimate")).toContain("basis: 4 measured runs");
     const last = bodies.at(-1)?.config ?? {};
     expect([last["auditDepth"], getIn(last, ["scope", "agentInstructions"]), getIn(last, ["models", "auditor-c"])]).toEqual(["deep", true, undefined]);
     expect((screen.getByRole("button", { name: "Start audit" }) as HTMLButtonElement).disabled).toBe(false);

@@ -246,7 +246,8 @@ records counted the same way):
 - **The citations hold:** 247 of the 292 confirmed issues cite a file beyond their unit (the social web app 151 of 175).
   Of the checked issues, 247 of the 253 that cite beyond their unit were confirmed, and 45 of the 52 that do not.
 - **Tokens a line:** 1,482 (the social web app 1,330), discovery alone 892 (920). The rise is checking: 305 questions
-  against 197. New run's deep estimate is built on 1,290 and 1,330 a line.
+  against 197. New run's deep estimate was built on 1,290 and 1,330 a line; since
+  December 22 it counts this run and the property-management app too (1,290 to 1,892).
 
 **The verification questions** (Opus only; targeted-verification 1.1.0 on every call here, 1.0.0 through Claude Code
 on the other two):

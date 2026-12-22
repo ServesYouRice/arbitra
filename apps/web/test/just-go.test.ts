@@ -23,8 +23,8 @@ describe("Just go: how thorough, from the project's size and the usage windows",
   it("runs deep when deep's measured tokens fit every measured window, and says a meter it did not read was taken as empty", () => {
     const choice = chooseDepth(10_000, null, NOW);
     expect(choice?.depth).toBe("deep");
-    // Codex: 156–182 tokens a line of 10.6M, Claude Code: 1,044–1,218 a line of at least 315M.
-    expect(choice?.reasons).toEqual(["At deep, 10,000 lines take ≈ 12M–14M tokens on the measured runs: about 10–20% of Codex's five-hour window (about 10.6M tokens on ChatGPT Plus); Codex's meter was not read, so the window is taken as empty; up to 5% of Claude Code's weekly window (at least 315M tokens on Claude Max 20x); Claude Code's meter is not read. It fits, so it runs at the depth the measured runs used."]);
+    // Codex: 150–190 tokens a line of 10.6M, Claude Code: 1,100–1,700 a line of at least 315M.
+    expect(choice?.reasons).toEqual(["At deep, 10,000 lines take ≈ 12M–19M tokens on the measured runs: about 10–20% of Codex's five-hour window (about 10.6M tokens on ChatGPT Plus); Codex's meter was not read, so the window is taken as empty; up to 10% of Claude Code's weekly window (at least 315M tokens on Claude Max 20x); Claude Code's meter is not read. It fits, so it runs at the depth the measured runs used."]);
     expect(chooseDepth(10_000, codexAt(40), NOW)?.reasons[0]).toContain("about 10–20% of Codex's five-hour window (about 10.6M tokens on ChatGPT Plus), with 40% used now;");
   });
 
@@ -40,11 +40,11 @@ describe("Just go: how thorough, from the project's size and the usage windows",
     for (const windows of [null, codexAt(0)]) {
       const choice = chooseDepth(70_000, windows, NOW);
       expect(choice?.depth).toBe("cheap");
-      expect(choice?.reasons[0]).toContain("deep would take about 100–125% of Codex's five-hour window (about 10.6M tokens on ChatGPT Plus): more than a whole window, so it pauses whatever is used now");
+      expect(choice?.reasons[0]).toContain("deep would take about 95–130% of Codex's five-hour window (about 10.6M tokens on ChatGPT Plus): more than a whole window, so it pauses whatever is used now");
       expect(choice?.reasons[1]).toContain("so whether they fit is not known");
     }
-    // 58,000 lines take at most 10.56M of Codex's: deep still fits an empty window.
-    expect(chooseDepth(58_000, codexAt(0), NOW)?.depth).toBe("deep");
+    // 55,000 lines take at most 10.45M of Codex's: deep still fits an empty window.
+    expect(chooseDepth(55_000, codexAt(0), NOW)?.depth).toBe("deep");
   });
 
   it("says when Codex names a plan other than the one its window was measured on", () => {

@@ -151,13 +151,13 @@ describe("the new-run page", () => {
     // An audit leaves the tests out until they are ticked in.
     expect(screen.getByText("3 source files · 900 lines")).toBeTruthy();
     const deep = screen.getByRole("radio", { name: "Deep" }).closest(".lineup-card")?.textContent ?? "";
-    expect(deep).toContain("≈ 1.1M–1.3M tokens");
-    expect(deep).toContain("Claude Code ≈ 940K–1.1M · Codex ≈ 140K–164K");
+    expect(deep).toContain("≈ 1.1M–1.7M tokens");
+    expect(deep).toContain("Claude Code ≈ 990K–1.5M · Codex ≈ 135K–171K");
     expect(deep).toContain("time not measured at this size: the smallest measured, a comments service, 11,719 lines, took 40 min");
-    expect(deep).toContain("basis: 2 measured runs, 1,290–1,330 tokens a line");
+    expect(deep).toContain("basis: 4 measured runs, 1,290–1,892 tokens a line");
     // The whole basis is one click down, below the cards.
-    expect(screen.getByText("How the estimates are made").closest("details")?.textContent).toContain("basis: 2 runs at deep since finders read beyond their unit for the tokens, 4 runs for the time, 11,719 to 84,380 lines");
-    expect(screen.getByText("How the estimates are made").closest("details")?.textContent).toContain("Tokens are split as a desktop automation app (two finders) and nextra (three, Gemini 3.8 Flash the third) split");
+    expect(screen.getByText("How the estimates are made").closest("details")?.textContent).toContain("basis: 4 runs at deep since finders read beyond their unit for the tokens, 6 runs for the time, 11,719 to 138,051 lines");
+    expect(screen.getByText("How the estimates are made").closest("details")?.textContent).toContain("Each vendor's tokens are what it used a line on the runs that recorded them");
     expect(screen.getByRole("radio", { name: "Cheap" }).closest(".lineup-card")?.textContent).toContain("not measured yet");
   });
 
@@ -509,7 +509,7 @@ describe("the new-run page", () => {
     project("/work/big");
     expect(await screen.findByText("Ready to start.", {}, AFTER_CHECK)).toBeTruthy();
     const codex = await screen.findByText(/^A run this size is likely to pause on Codex's five-hour window/u);
-    expect(codex.textContent).toBe("A run this size is likely to pause on Codex's five-hour window: about 120–145% of it, from 1.5–1.7% of a window per 1,000 lines on the measured runs. A window held about 10.6M tokens on ChatGPT Plus; on your plan it may hold more or less. A run that pauses carries on by itself after the reset.");
+    expect(codex.textContent).toBe("A run this size is likely to pause on Codex's five-hour window: about 115–155% of it, from 1.4–1.8% of a window per 1,000 lines on the measured runs. A window held about 10.6M tokens on ChatGPT Plus; on your plan it may hold more or less. A run that pauses carries on by itself after the reset.");
     expect(screen.queryByText(/on Claude Code's five-hour window/u)).toBeNull();
     expect((screen.getByRole("button", { name: "Start audit" }) as HTMLButtonElement).disabled).toBe(false);
     // Where each window was measured is one click down.
