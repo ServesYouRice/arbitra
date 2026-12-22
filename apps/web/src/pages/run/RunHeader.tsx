@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactElement } from "react";
 import type { RunOverview, RunResource } from "../../api/runs.js";
 import { useApis } from "../../app/apis.js";
 import { basename, formatTime, isActive } from "../../app/format.js";
+import { ownerWords } from "./owner.js";
 import { StateChip } from "../../app/marks.js";
 import { Link } from "../../app/router.js";
 import { raisedTokenLimit, tokens } from "../../app/token-limit.js";
@@ -87,6 +88,7 @@ export function RunHeader({ runId, mode, resource, overview, overviewError = nul
       </div>
     </div>
     {facts.length === 0 ? overviewError === null ? <p className="run-header__meta" role="status">reading the run's settings</p> : null : <p className="run-header__meta">{facts.join(" · ")}</p>}
+    {resource?.owner === undefined ? null : <p className="run-header__meta" data-owner={resource.owner.computer}>{ownerWords(resource.owner)}</p>}
     {overview === null && overviewError !== null ? <Problem detail={overviewError}>The run's settings could not be read, so its project, models and times are missing here. Reload the page to try again.</Problem> : null}
     {streamError === null ? null : <Problem detail={streamError}>Live updates stopped, so this page may be behind the run. Reload it to see where the run stands.</Problem>}
     {failure === null ? null : /RUN_REPOSITORY_CHANGED/u.test(failure) ? <RepositoryChanged runId={runId} mode={mode} detail={failure} reuse={reusesFinishedWork(mode, overview)} />

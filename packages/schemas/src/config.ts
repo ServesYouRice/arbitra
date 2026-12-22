@@ -36,6 +36,11 @@ export const runScopeSchema = z.object({
    * (packages/runtime/src/agent-instructions.ts). Left out, nothing of them is sent.
    */
   agentInstructions: z.boolean().optional(),
+  /**
+   * Reads the folder as it is, without asking Git which files it ignores: the explicit way on for a Git project whose
+   * files Git cannot list (no Git on the computer, a damaged repository), which is refused otherwise. Ignored files are then read too.
+   */
+  plainFolder: z.boolean().optional(),
 }).strict();
 
 export const runConfigSchema = z.object({

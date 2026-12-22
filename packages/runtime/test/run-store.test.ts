@@ -1,4 +1,4 @@
-import { appendFile, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -9,11 +9,20 @@ import { RunStore } from "../src/run-store.js";
 // record and then fails, as a write to a full disk can; with `failing` set to "sync", the whole record lands and the
 // sync after it fails. `indexReads` counts the reads of an artifact index, and while `refusedRenames` is above zero each
 // rename onto one is refused, as Windows refuses it while a reader or a virus scan holds the file open.
-const partial = vi.hoisted(() => ({ failingWrites: 0, failing: "write" as "write" | "sync", indexReads: 0, refusedRenames: 0 }));
+// `indexBytes` counts what is written to a run's artifact index files, through any handle.
+const partial = vi.hoisted(() => ({ failingWrites: 0, failing: "write" as "write" | "sync", indexReads: 0, refusedRenames: 0, indexBytes: 0 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   const open = (async (...args: Parameters<typeof actual.open>) => {
     const handle = await actual.open(...args);
+    if (/[\\/]artifacts\.json/u.test(String(args[0]))) {
+      if (args[1] === undefined || args[1] === "r") partial.indexReads += 1;
+      return new Proxy(handle, { get(target, name) {
+        if (name === "writeFile") return async (data: string | Uint8Array, ...rest: unknown[]) => { partial.indexBytes += Buffer.byteLength(data); return (target.writeFile as (...a: unknown[]) => Promise<void>)(data, ...rest); };
+        const value: unknown = Reflect.get(target, name);
+        return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      } });
+    }
     if (partial.failingWrites === 0 || !String(args[0]).endsWith("events.jsonl")) return handle;
     partial.failingWrites -= 1;
     const failing = partial.failing;
@@ -29,11 +38,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     return { writeFile, sync, stat: () => handle.stat(), close: () => handle.close() } as unknown as typeof handle;
   }) as typeof actual.open;
   const readFile = (async (...args: Parameters<typeof actual.readFile>) => {
-    if (String(args[0]).endsWith("artifacts.json")) partial.indexReads += 1;
+    if (/artifacts\.jsonl?$/u.test(String(args[0]))) partial.indexReads += 1;
     return actual.readFile(...args);
   }) as typeof actual.readFile;
   const rename = (async (from: Parameters<typeof actual.rename>[0], to: Parameters<typeof actual.rename>[1]) => {
-    if (partial.refusedRenames > 0 && String(to).endsWith("artifacts.json")) {
+    if (partial.refusedRenames > 0 && String(to).endsWith("helper-actions.json")) {
       partial.refusedRenames -= 1;
       throw Object.assign(new Error(`EPERM: operation not permitted, rename '${String(from)}' -> '${String(to)}'`), { code: "EPERM" });
     }
@@ -106,25 +115,27 @@ describe("run store paths", () => {
       expect(partial.indexReads).toBe(0);
       const listed = await store.listArtifacts();
       expect(Object.isFrozen(listed) && listed.every((descriptor) => Object.isFrozen(descriptor))).toBe(true);
-      // An index another process wrote is read again.
-      await writeFile(join(store.directory, "artifacts.json"), JSON.stringify([second]), "utf8");
-      expect((await store.listArtifacts()).map(({ artifactId }) => artifactId)).toEqual([second.artifactId]);
+      // What another process appended is read, and only that.
+      const third = { ...second, artifactId: "third-0123456789abcdef", kind: "third" };
+      await appendFile(join(store.directory, "artifacts.jsonl"), `${JSON.stringify(third)}\n`, "utf8");
+      expect((await store.listArtifacts()).map(({ artifactId }) => artifactId)).toEqual([first.artifactId, second.artifactId, third.artifactId]);
       expect(partial.indexReads).toBe(1);
       await store.listArtifacts();
       expect(partial.indexReads).toBe(1);
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 
-  it("goes on publishing when Windows refuses the index's rename for longer than half a second", async () => {
+  // The artifact index is appended to now; the run's other whole files are still replaced by a rename.
+  it("goes on saving when Windows refuses a rename for longer than half a second", async () => {
     const directory = await mkdtemp(join(tmpdir(), "arbitra-run-rename-"));
     try {
       const store = new RunStore(directory, "run-rename");
-      await store.publish("first", { value: 1 });
+      await store.saveHelperActions({ value: 1 });
       // Twelve refusals took the earlier ten tries past their end (observed live, November 24, 2026: the run failed).
       partial.refusedRenames = 12;
-      const second = await store.publish("second", { value: 2 });
+      await store.saveHelperActions({ value: 2 });
       expect(partial.refusedRenames).toBe(0);
-      expect((JSON.parse(await readFile(join(store.directory, "artifacts.json"), "utf8")) as { artifactId: string }[]).map(({ artifactId }) => artifactId)).toContain(second.artifactId);
+      expect(await store.loadHelperActions()).toEqual({ value: 2 });
     } finally { partial.refusedRenames = 0; await rm(directory, { recursive: true, force: true }); }
   });
 
@@ -155,4 +166,69 @@ describe("run store paths", () => {
       expect((await store.times()).createdAt).toBe(created);
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
+
+  // Review, December 12, 2026: each publication rewrote the whole index, so the bytes written grew with the square of the
+  // artifacts (about 80 GB for one large run, by the project's own estimate).
+  it("writes each publication once, so what a run writes to its index grows with its artifacts, not their square", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "arbitra-run-append-"));
+    try {
+      const store = new RunStore(directory, "run-append");
+      partial.indexBytes = 0;
+      const publications = 600;
+      for (let index = 0; index < publications; index += 1) await store.publish(`kind-${index}`, { index });
+      // A publication's record is about 400 bytes; a rewrite of the whole index each time wrote about 50 MB here.
+      expect(partial.indexBytes).toBeLessThan(publications * 1_000);
+      const listed = await new RunStore(directory, store.runId).listArtifacts();
+      expect(listed).toHaveLength(publications);
+      expect(listed.at(-1)?.kind).toBe(`kind-${publications - 1}`);
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+
+  it("keeps one artifact per kind, the latest last, and reads an index saved before the log as it was", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "arbitra-run-legacy-"));
+    try {
+      const writer = new RunStore(directory, "run-legacy");
+      const first = await writer.publish("first", { value: 1 });
+      const second = await writer.publish("second", { value: 2 });
+      // A run saved by an earlier build: its whole index in artifacts.json, and no log.
+      const legacy = join(directory, "run-legacy-old");
+      const old = new RunStore(directory, "run-legacy-old");
+      await mkdir(legacy, { recursive: true });
+      await writeFile(join(legacy, "artifacts.json"), JSON.stringify([first, second], null, 2), "utf8");
+      expect((await old.listArtifacts()).map(({ artifactId }) => artifactId)).toEqual([first.artifactId, second.artifactId]);
+      // A later publication of a kind replaces it and goes last, in a run of either kind.
+      const again = await old.publish("first", { value: 3 });
+      const third = await old.publish("third", { value: 4 });
+      expect((await new RunStore(directory, old.runId).listArtifacts()).map(({ artifactId }) => artifactId)).toEqual([second.artifactId, again.artifactId, third.artifactId]);
+      expect(JSON.parse(await readFile(join(legacy, "artifacts.json"), "utf8"))).toEqual([first, second].map((descriptor) => JSON.parse(JSON.stringify(descriptor)) as unknown));
+      const replaced = await writer.publish("first", { value: 5 });
+      expect((await writer.listArtifacts()).map(({ artifactId }) => artifactId)).toEqual([second.artifactId, replaced.artifactId]);
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+
+  it("leaves out a record a crash cut short, and writes the next one whole after it", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "arbitra-run-torn-"));
+    try {
+      const store = new RunStore(directory, "run-torn");
+      const first = await store.publish("first", { value: 1 });
+      await appendFile(join(store.directory, "artifacts.jsonl"), '{"artifactId":"second-', "utf8");
+      expect((await new RunStore(directory, store.runId).listArtifacts()).map(({ artifactId }) => artifactId)).toEqual([first.artifactId]);
+      const next = new RunStore(directory, store.runId);
+      const second = await next.publish("second", { value: 2 });
+      expect((await new RunStore(directory, store.runId).listArtifacts()).map(({ artifactId }) => artifactId)).toEqual([first.artifactId, second.artifactId]);
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+
+
+  // Second reading, December 20, 2026: two stores of one run publishing at once in one process lost entries and left
+  // lines that did not parse (57 of 100 kept). Nothing does this today; the log is written through one chain anyway.
+  it("keeps every publication when two stores of one run publish at once", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "arbitra-run-two-stores-"));
+    try {
+      const [left, right] = [new RunStore(directory, "run-two"), new RunStore(directory, "run-two")];
+      await Promise.all(Array.from({ length: 100 }, (_, index) => (index % 2 === 0 ? left : right).publish(`kind-${index}`, { index })));
+      expect(await new RunStore(directory, "run-two").listArtifacts()).toHaveLength(100);
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+
 });

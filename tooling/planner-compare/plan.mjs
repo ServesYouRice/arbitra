@@ -12,7 +12,7 @@
 // run's model configuration; its subscription CLIs must be signed in on this host.
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const [source, output, variant, perSectionText = "13", ...rest] = process.argv.slice(2);
@@ -26,7 +26,8 @@ const { SNAPSHOT_FILE_LIMIT, snapshotRepository } = await load("packages/runtime
 const { ModelAuditPipeline } = await load("packages/runtime/dist/src/model-pipeline.js");
 
 const context = JSON.parse(readFileSync(join(source, "context.json"), "utf8"));
-const list = JSON.parse(readFileSync(join(source, "artifacts.json"), "utf8"));
+// The run store reads the index as the run wrote it: its publication log, or an earlier build's whole index.
+const list = await new RunStore(dirname(source), basename(source)).listArtifacts();
 const stage = (kind) => { const found = list.filter((entry) => entry.kind === kind).at(-1); if (found === undefined) throw new Error(`STAGE_ABSENT:${kind}`); return JSON.parse(readFileSync(join(source, found.ref.relativePath), "utf8")); };
 const config = structuredClone(context.modelConfiguration);
 const execution = config.workflow.modelExecution;
@@ -53,7 +54,7 @@ const pipeline = new ModelAuditPipeline({ snapshot, store, auditors, auditorKind
 const started = Date.now();
 const plan = await pipeline.plan(issues, new AbortController().signal);
 const minutes = (Date.now() - started) / 60_000;
-const index = JSON.parse(readFileSync(join(output, runId, "artifacts.json"), "utf8"));
+const index = await store.listArtifacts();
 const traces = index.filter(({ kind }) => /^model-activity-[0-9a-f]+-trace$/u.test(kind)).map(({ ref }) => JSON.parse(readFileSync(join(output, runId, ref.relativePath), "utf8")));
 const usage = traces.flatMap(({ attempts }) => attempts).reduce((sum, { usage: used }) => ({ calls: sum.calls + 1, input: sum.input + (used?.inputTokens ?? 0), output: sum.output + (used?.outputTokens ?? 0), cacheRead: sum.cacheRead + (used?.cacheReadTokens ?? 0) }), { calls: 0, input: 0, output: 0, cacheRead: 0 });
 const summary = { variant, runId, issues: plan.acceptedIssueIds.length, tasks: plan.tasks.length, minutes: Math.round(minutes * 10) / 10, ...usage, characters: JSON.stringify(plan).length };

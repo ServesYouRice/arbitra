@@ -19,6 +19,9 @@ const workflowParams = { type: "object", additionalProperties: false, required: 
 const workflowVersionParams = { type: "object", additionalProperties: false, required: ["id", "version"], properties: { ...workflowParams.properties, version: { type: "string", pattern: WORKFLOW_GRAPH_VERSION_PATTERN.source } } } as const;
 const jsonResponse = { 200: true, 201: true, 202: true } as const;
 const runBody = { type: "object", additionalProperties: false, required: ["configurationId"], properties: { configurationId: idParams.properties.id, repository: { type: "string", minLength: 1 }, incremental: z.toJSONSchema(incrementalAuditSchema, { target: "draft-7" }) } } as const;
+/** Start also takes the files the check showed, so a run never reads others (`Orchestrator.start`). */
+const selectedPaths = { type: "array", maxItems: 10_000, items: { type: "string", minLength: 1, maxLength: 4_096 } } as const;
+const startBody = { ...runBody, properties: { ...runBody.properties, selection: { type: "object", additionalProperties: false, required: ["files"], properties: { files: selectedPaths, instructions: selectedPaths } } } } as const;
 const comparisonSide = { type: "object", additionalProperties: false, required: ["protocolIdentity"], properties: { protocolIdentity: { type: "string", minLength: 1, maxLength: 512 }, runIds: { type: "array", items: { type: "string", minLength: 1, maxLength: 128 } } } } as const;
 // HTTP query parameters arrive as text. The runtime performs bounded numeric parsing;
 // request body schemas deliberately do not coerce operator-supplied JSON types.
@@ -60,7 +63,7 @@ export const HTTP_ROUTE_SCHEMAS = Object.freeze({
   // The configuration is deliberately not schema-checked here: preflight reports schema problems itself.
   "POST /preflight": { body: { type: "object", additionalProperties: false, required: ["config"], properties: { config: { type: "object" }, repository: { type: "string", minLength: 1 } } }, response: jsonResponse },
   "GET /runs": { response: jsonResponse },
-  "POST /runs": { body: runBody, response: jsonResponse },
+  "POST /runs": { body: startBody, response: jsonResponse },
   "GET /runs/:id": { params: idParams, response: jsonResponse },
   "GET /runs/:id/overview": { params: idParams, response: jsonResponse },
   // Read-only: what the run has done so far (`RunProgress` in run-progress.ts).

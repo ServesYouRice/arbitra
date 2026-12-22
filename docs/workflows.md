@@ -944,7 +944,9 @@ tools). The identity covers:
 - the pinned `production-audit` protocol and its prompt override;
 - the model profile, endpoint and output reserve;
 - the harness;
-- the discovery policy (audit depth, effort, discovery budget, `security`, `contextPolicies`).
+- the discovery policy (audit depth, effort, discovery budget, `security`, `contextPolicies`);
+- the project's instructions for coding agents the unit was sent, masked and cut as sent, when
+  the scope sends them (`scope.agentInstructions`).
 
 Before dispatching a unit, an incremental run compares the unit's identity with the
 base's record of the same unit. It stores the decision as `incremental-unit-<key>` and
@@ -953,6 +955,8 @@ names each component that changed:
 - `changed:footprint:<path>`, `changed:cited_lines:<path>:<a>-<b>`, `changed:imports:<path>`,
   `changed:manifests:<path>`
 - `changed:scope`, `changed:protocol`, `changed:model`, `changed:harness`, `changed:policy`
+- `changed:instructions` (instruction files added, changed, cut differently or removed; a base
+  that sent some, recorded before this was compared, also reads as changed)
 - `base_unit_absent` (for example, allocation changed, or a base that stopped did not finish
   the unit), `base_unit_identity_unavailable`
 - `changed:read_beyond_unit:<path>` (a file the unit read through its tools beyond itself

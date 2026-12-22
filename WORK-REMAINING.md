@@ -45,7 +45,6 @@ and how the project's own testing runs, the vendors' terms and how to pick the w
     finder costs a confirmed issue.
   - Tokens a line were 1,892, above every earlier run and New run's deep basis (1,290 to 1,482).
   - Merging left near-duplicates among the confirmed issues (under "Compare the right pairs for duplicates").
-  - The artifact index is rewritten whole on every publish (under "Need design").
   - It ran four calls at a time and never met the Gemini fallback: both were built after it started.
 - **Default lineup:** New run starts on Claude Code and Codex (`subscription-audit`: two finders at depth deep, no
   peer-review round, plan critic off); balanced and cheap depths, a third finder and the critic are separate
@@ -68,12 +67,12 @@ and how the project's own testing runs, the vendors' terms and how to pick the w
   both measured rates, `check-results.mjs` in every plan folder, and suggested answers to the plan's questions.
 
 - **The review of December 12** (on the branch `codex/architecture-security-ux-review`, `docs/review-2026-12-12.md`):
-  its plans, budgets and screens parts were merged on December 20. Its **run safety part is built but not on `main`**
-  (`claude/review-run-safety`, 16 commits, no pull request): a project whose files Git cannot list is refused instead
-  of read whole, one process owns a run at a time, a refused resume keeps its old limits, changed project instructions
-  are asked again, only the server's own origin is served, and artifact publications are appended to a log instead of
-  rewriting the index. Next: the owner decides on merging it. Still open from the review: New run's estimate, which
-  counts 1,290 to 1,330 tokens a line where the two newest runs took 1,482 and 1,892.
+  its plans, budgets and screens parts were merged on December 20 and its run safety part on December 22. Open from it:
+  - Whether a person may take over from the page a run that another process or computer holds: the owner's decision.
+  - Who owns a run was tried live on Linux only. On a Mac and on Windows, once: start arbitra twice on one state folder,
+    see the second refuse the first's live run, also after a change of the clock or the time zone, and take it once the
+    first is killed. Known on Windows: after a crash and a restart, a run stays held while another program has the
+    ended process's number.
 
 ## Order of work
 
@@ -334,10 +333,6 @@ real runs' Summary and every other place measured 0 px at 390 px. It owns:
   merge in 332), a higher ceiling when batched, and TF-IDF neighbours in other files (the export's version found 4 of
   nextra's 5 overlaps). The property-management app's 634 confirmed issues hold one payment-outbox defect five times
   and one receipt render three times, after merging joined 76 of 1,410 findings.
-- **The artifact index is rewritten whole on every publish:** the property-management app's reached 16,234 entries
-  and 9.9 MB, so a run writes it on the order of n² bytes (about 80 GB here), and its rename is what Windows refused. Reads
-  come from memory since 05a8d7c. Next: an append-only index (a line per artifact, the last line for an ID winning),
-  read once and kept in memory, with a test that a torn last line is ignored.
 - **Re-audit only what changed:** a later run on the same project audits the diff since the last run and the files
   that import it, and carries forward the issues still present. Builds on "Memory across runs". Owner: wanted, later.
 - **Boundary units from a channel map:** socket events, routes and fetch paths, WHIP/WHEP and environment keys found

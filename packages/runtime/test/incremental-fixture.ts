@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { runConfigSchema, type RunConfig } from "@arbitra/schemas/config.js";
 import { planIRSchema } from "@arbitra/schemas/plan.js";
 import type { HttpRequest, HttpResponse } from "@arbitra/providers/transport-contract.js";
-import { Orchestrator } from "../src/orchestrator.js";
+import { Orchestrator, type OrchestratorOptions } from "../src/orchestrator.js";
 
 const run = promisify(execFile);
 
@@ -121,7 +121,7 @@ export async function incrementalFixture(files: Readonly<Record<string, string>>
     }
     return { status: 200, headers: {}, body: { output_text: JSON.stringify(output), usage: { input_tokens: 100, output_tokens: 10 } } };
   };
-  const orchestrator = () => new Orchestrator({ repository: root, stateDirectory: join(root, ".runs"), providerOptions: { client: { send }, credential: () => "fixture-credential" } });
+  const orchestrator = (more: Pick<OrchestratorOptions, "newRunId"> = {}) => new Orchestrator({ repository: root, stateDirectory: join(root, ".runs"), providerOptions: { client: { send }, credential: () => "fixture-credential" }, ...more });
   /** Holds every discovery call over `path` until the returned release is called. */
   const hold = (path: string): (() => void) => {
     let release = (): void => undefined;

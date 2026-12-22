@@ -709,6 +709,21 @@ describe("the run page", () => {
     await waitFor(() => expect(calls).toContain("POST /runs/run-1/resume"));
   });
 
+  // Second reading, December 20, 2026: a run another process owned showed no Resume and no reason, while the Summary
+  // said to resume it from the header.
+  it("names the arbitra that owns a run it cannot resume, and says when Resume comes back", async () => {
+    stubBrowser();
+    const owner = { pid: 4242, host: "studio", since: "2026-12-20T09:00:00.000Z", computer: "this" as const };
+    stubControlPlane({ "GET /runs/run-1": resource({ state: "PEER_REVIEW_RUNNING", resumable: false, owner }), "GET /runs/run-1/overview": overview({ state: "PEER_REVIEW_RUNNING", gate: null, live: false }), ...artifactRoutes("run-1") });
+    visit("?run=run-1");
+    render(<App />);
+    const words = /^This run is open in another arbitra on this computer \(process 4242\) since .+, so it is read here, not resumed\. Resume shows here once that process ends\.$/u;
+    expect((await screen.findAllByText(words)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Resume it from the header/u)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+  });
+
   it("says so in words when the run cannot be opened, with the recorded error one click down", async () => {
     stubBrowser();
     // The control plane answers an absent run with 404 (it answered 500 until October 25, 2026).
