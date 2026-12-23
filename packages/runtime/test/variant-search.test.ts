@@ -70,6 +70,10 @@ async function fixture(options: { readonly variantSearch?: boolean; readonly fai
       calls.push({ stage: "discovery", url: request.url });
       const auditorId = /Every sourceFindingId must start with (.+)\/ and be unique/u.exec(system)?.[1] ?? "";
       reply = text({ findings: [auditorId.startsWith("auditor-a") ? finding(`${auditorId}/1`, "a.ts", "Unchecked JSON.parse") : finding(`${auditorId}/1`, "c.ts", "Parse without a guard")], truncated: false, unexaminedDueToBudget: [], limitations: [] });
+    } else if (system.startsWith("Classify the relationship")) {
+      // The two finders' reports read alike, so merging asks about them: one line in two files, each its own defect.
+      calls.push({ stage: "merging", url: request.url });
+      reply = text({ relationship: "related_but_separate", rationale: "Fixture: each file parses its own input." });
     } else if (system.startsWith("Search this repository for variants")) {
       const parsed = JSON.parse(user) as Record<string, unknown>;
       calls.push({ stage: "variant-search", url: request.url, input: parsed });

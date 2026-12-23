@@ -1,6 +1,6 @@
 # Remaining work
 
-Updated December 22, 2026, on `main`. This file lists open work only, each item with its next step and its place in
+Updated December 23, 2026, on `main`. This file lists open work only, each item with its next step and its place in
 the order below; an item is deleted once it is done, and Git keeps its history. Run records and measurements are in
 [real-project runs](docs/qa/real-runs.md), phase status in the [completion plan](docs/completion-plan.md), the design
 review in the [design audit](docs/design-audit.md), the research behind the pipeline in [research](docs/research.md),
@@ -40,7 +40,7 @@ and how the project's own testing runs, the vendors' terms and how to pick the w
   - Sol found 412 confirmed issues alone on 22.0M tokens, Opus 142 on 94.9M: deep's defaults should weigh what each
     finder costs a confirmed issue.
   - Tokens a line were 1,892, above every earlier run; New run's deep estimate counts it since December 22.
-  - Merging left near-duplicates among the confirmed issues (under "Compare the right pairs for duplicates").
+  - Merging left near-duplicates among the confirmed issues; built since (under "Measure on the next runs").
   - It ran four calls at a time and never met the Gemini fallback: both were built after it started.
 - **Default lineup:** New run starts on Claude Code and Codex (`subscription-audit`: two finders at depth deep, no
   peer-review round, plan critic off); balanced and cheap depths, a third finder and the critic are separate
@@ -142,6 +142,13 @@ From the research review; each decides a cut or a build.
 
 ## Measure on the next runs
 
+- **Merging by likelihood** (built December 23, after the property-management app's 634 confirmed issues held one
+  payment-outbox defect five times and one receipt render three times): findings of different files that read alike are
+  asked about too, each finding's closest partner first and pairs of one answer last, up to 1,000 pairs
+  ([P18 record](docs/qa/p18/README.md)). It was measured on the labelled corpora only. On the next run read the
+  `clustering` artifact: pairs asked, how many were the same defect by `signals` and by `similarity` (raise or lower the
+  0.2 it proposes at), its tokens and time against the 0.54M and 4 minutes of that run, near-duplicates left among the
+  confirmed issues, and any merge that joined two defects.
 - **The API ↔ subscription fallback and dollar caps** (built November 11, from memoria's hand-made `reassign`):
   `workflow.modelExecution.fallbacks`, `maximumCostUsd` (API profiles only) and `fallbackWaitMs` (30 minutes: a
   subscription limit resetting sooner is waited for in place by the call it refused, until a minute after the reset,
@@ -323,10 +330,6 @@ real runs' Summary and every other place measured 0 px at 390 px. It owns:
   redacted copy only as an opt-in, and only if a side-by-side run shows more confirmed issues (results `native:`, not
   pooled). Stay refused: a shell for any vendor, Antigravity's own tools, web search and fetch, writes, MCP servers,
   subagents, skills and the operator's own CLI configuration.
-- **Compare the right pairs for duplicates** (*before veritra*): cross-auditor pairs first, same-answer pairs last (1
-  merge in 332), a higher ceiling when batched, and TF-IDF neighbours in other files (the export's version found 4 of
-  nextra's 5 overlaps). The property-management app's 634 confirmed issues hold one payment-outbox defect five times
-  and one receipt render three times, after merging joined 76 of 1,410 findings.
 - **Re-audit only what changed:** a later run on the same project audits the diff since the last run and the files
   that import it, and carries forward the issues still present. Builds on "Memory across runs". Owner: wanted, later.
 - **Boundary units from a channel map:** socket events, routes and fetch paths, WHIP/WHEP and environment keys found
@@ -339,8 +342,8 @@ real runs' Summary and every other place measured 0 px at 390 px. It owns:
   marked reopened.
 - **Docs and standards as an oracle:** README, docs, `.env.example` and configuration as untrusted claims to check.
 - **The execution rung,** only if the rejection test above shows it is needed (design in the research review).
-- **Duplicates across discovery units,** **partial stages told the rest of the repository exists** and **a critic
-  batched by task** are covered by the items above.
+- **Partial stages told the rest of the repository exists** and **a critic batched by task** are covered by the items
+  above.
 - **Cheap verification steps answer "inconclusive":** keep them as context for the verifier, not as verdicts.
 - **Profile settings that change nothing:** `promptStyle`, `fewShotPolicy`, `documentPlacement`, `historyPolicy` and
   the sampling defaults are set by the templates and ignored. Build them or remove them.

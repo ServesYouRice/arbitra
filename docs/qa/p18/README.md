@@ -100,6 +100,39 @@ scoring (descriptive and in-sample, not a P18 result):
 No false split was added on either corpus. A pair the rule holds apart is first in line for
 the bounded semantic check.
 
+**Changed again (December 23, 2026).** Clustering is now `structural-v4`. The structural rule
+is unchanged (both corpora score as under `structural-v3`); what changed is which pairs the
+semantic check is asked about, and in what order. The cause was the property-management app's
+run: 634 confirmed issues held one payment-outbox defect five times and one receipt render three
+times. Two reports of one defect in two files share no line, so such a pair was never asked about,
+and the pairs of one answer, of which one in 332 was a duplicate in the runs counted by November 1,
+were asked among the first.
+
+- Findings of different answers that read alike are proposed too: each finding's three nearest by
+  the TF-IDF cosine of title and problem, from 0.2.
+- Every finding's closest partner (similarity, plus half the share of cited lines in common) is
+  asked about before any finding's second; pairs of one answer come after those of different
+  answers instead of by their score.
+- The ceiling is 1,000 pairs instead of 300, and pairs of one answer still stop at 300.
+
+Measured on both corpora with every run pooled into one, an answer always right (descriptive and
+in-sample, not a P18 result). A duplicate left is a merge the labels ask for that was not made:
+
+| P06 real models, 149 findings, 134 duplicates | 50 pairs | 100 | 150 | 200 | 300 |
+|---|---|---|---|---|---|
+| Left by `structural-v3`'s order | 107 | 89 | 83 | 80 | 65 |
+| Left by `structural-v4`'s order | 86 | 36 | 14 | 7 | 2 |
+
+With every answer's reports moved to files of their own, so that only the words can bring two together:
+
+| Corpus | Duplicates | Left by the signals alone (every pair asked) | Left by `structural-v4` (pairs asked) |
+|---|---|---|---|
+| P06 real models | 134 | 63 (554) | 2 (303) |
+| Authored | 41 | 10 (102) | 8 (49) |
+
+Neither corpus holds one defect reported in two files, and no model answered here, so how many
+near-duplicates it leaves on a real project is still to be measured.
+
 ## Authored corpus (September 25, 2026)
 
 The sections below record the first evaluation, on the hand-authored corpus.

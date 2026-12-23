@@ -1,4 +1,4 @@
-import { clustersFrom, deterministicClusteringStrategy, mergeParent, parentFrom, SAME_ANSWER_SIGNAL, STRUCTURAL_SIGNAL } from "./deterministic.js";
+import { clustersFrom, deterministicClusteringStrategy, isLikelyPair, mergeParent, parentFrom, SAME_ANSWER_SIGNAL } from "./deterministic.js";
 import type { AmbiguousPair, ClusterOperation, ClusteringMetrics, ClusteringResult, ClusteringStrategy, ClusterRelationship, ValidatedClusterInput } from "./types.js";
 
 export interface SemanticClusteringDecision { readonly relationship: ClusterRelationship; readonly inputTokens: number | null; readonly outputTokens: number | null; readonly cost: number | null }
@@ -6,27 +6,35 @@ export interface SemanticClusteringPair { readonly left: ValidatedClusterInput; 
 export interface SemanticClusteringRuntime { readonly capability: "fast" | "balanced"; classify(pair: SemanticClusteringPair): Promise<SemanticClusteringDecision>;
   /** Optional: classifies several pairs in as few calls as the runtime can. Decisions come back in pair order, with the number of calls made. */
   classifyMany?(pairs: readonly SemanticClusteringPair[]): Promise<{ readonly decisions: readonly SemanticClusteringDecision[]; readonly calls: number }> }
-/** The most pairs `escalateSharedLines` classifies in all, unless `maximumEscalatedPairs` asks for more. Since the
- * structural rule only proposes (October 14, 2026), every pair of findings citing one line is a proposal: 50 findings
- * on one line made 1,225 classifications, about 370,000 output tokens budgeted at 300 a pair. 300 pairs (90,000) is
- * over seven times the 40 overlapping pairs measured among a P20 pilot run's 53 accepted issues. */
-export const MAXIMUM_SHARED_LINE_PAIRS = 300;
-/** `escalateSharedLines`: every pair held back from one answer, every pair the structural rule would have joined,
- * and every pair whose findings cite overlapping lines, is classified too, beyond `maximumEscalatedPairs`, up to
- * `maximumSharedLinePairs` (default `MAXIMUM_SHARED_LINE_PAIRS`) in all. */
-export interface ClusterOptions { readonly strategy?: ClusteringStrategy; readonly semantic?: SemanticClusteringRuntime; readonly maximumEscalatedPairs?: number; readonly escalateSharedLines?: boolean; readonly maximumSharedLinePairs?: number }
+/** The most likely duplicates `escalateLikely` classifies, unless `maximumEscalatedPairs` asks for more. A pair costs
+ * little in a batch and a duplicate left in costs a verification question and a task of its own. Observed (the
+ * property-management app's run, November 2026): merging took 0.54M tokens and 4 minutes under a ceiling of 300 and
+ * left near-duplicates among 634 confirmed issues, and each question after it took 179,000 tokens. At that rate 1,000
+ * pairs are about 1.8M; were every one of two files, sent whole, about 4.5M, which 25 merges pay for. */
+export const MAXIMUM_LIKELY_PAIRS = 1_000;
+/** Pairs two findings of one answer form are classified only while the pairs asked are fewer than this. An auditor
+ * lists a defect once, so they are rarely duplicates (one in 332 in the runs counted by November 1, 2026), and there can be many: 50 findings on
+ * one line made 1,225 such pairs, about 370,000 output tokens budgeted at 300 a pair. */
+export const MAXIMUM_SAME_ANSWER_PAIRS = 300;
+/** `escalateLikely`: every likely duplicate (`isLikelyPair`: the structural rule would join the two, they cite
+ * overlapping lines or they read alike) is classified too, beyond `maximumEscalatedPairs`, up to `maximumLikelyPairs`
+ * (default `MAXIMUM_LIKELY_PAIRS`) in all, and those of one answer up to `MAXIMUM_SAME_ANSWER_PAIRS`. */
+export interface ClusterOptions { readonly strategy?: ClusteringStrategy; readonly semantic?: SemanticClusteringRuntime; readonly maximumEscalatedPairs?: number; readonly escalateLikely?: boolean; readonly maximumLikelyPairs?: number }
 
 export async function cluster(findings: readonly ValidatedClusterInput[], options: ClusterOptions = {}): Promise<ClusteringResult> {
   const strategy = options.strategy ?? deterministicClusteringStrategy;
-  // With shared lines escalated, the structural rule proposes its pairs to the semantic check instead of joining them.
-  const base = strategy.cluster(findings, { proposeStructural: options.escalateSharedLines === true && options.semantic !== undefined }); const bound = options.maximumEscalatedPairs ?? 0;
-  const ceiling = options.maximumSharedLinePairs ?? MAXIMUM_SHARED_LINE_PAIRS;
+  // With the likely pairs escalated, the structural rule proposes its pairs to the semantic check instead of joining them.
+  const base = strategy.cluster(findings, { proposeStructural: options.escalateLikely === true && options.semantic !== undefined }); const bound = options.maximumEscalatedPairs ?? 0;
+  const ceiling = options.maximumLikelyPairs ?? MAXIMUM_LIKELY_PAIRS;
   if (!Number.isSafeInteger(bound) || bound < 0 || !Number.isSafeInteger(ceiling) || ceiling < 0) throw new Error("INVALID_CLUSTERING_ESCALATION_LIMIT");
-  const leading = base.ambiguousPairs.findIndex(({ signals }) => !signals.includes(SAME_ANSWER_SIGNAL) && !signals.includes(STRUCTURAL_SIGNAL) && !signals.includes("overlapping_lines"));
-  // The held pairs come first, then the overlapping ones by score, so a ceiling leaves out the weakest. A pair left
-  // out is not merged: its findings reach verification as separate candidates. No stage after verification merges
-  // accepted issues by the lines they cite; only a peer review round, where the run has one, may still join them.
-  const maximum = options.escalateSharedLines === true ? Math.max(bound, Math.min(ceiling, leading < 0 ? base.ambiguousPairs.length : leading)) : bound;
+  // The likely pairs come first, those of one answer after the others, each most promising first, so a ceiling leaves
+  // out the weakest. A pair left out is not merged: its findings reach verification as separate candidates. No stage
+  // after verification merges accepted issues by the lines they cite; only a peer review round, where the run has one,
+  // may still join them.
+  const leading = (counts: (pair: AmbiguousPair) => boolean): number => { const end = base.ambiguousPairs.findIndex((pair) => !counts(pair)); return end < 0 ? base.ambiguousPairs.length : end; };
+  const maximum = options.escalateLikely === true
+    ? Math.max(bound, Math.min(ceiling, leading((pair) => isLikelyPair(pair) && !pair.signals.includes(SAME_ANSWER_SIGNAL))), Math.min(ceiling, MAXIMUM_SAME_ANSWER_PAIRS, leading(isLikelyPair)))
+    : bound;
   const byId = new Map(base.findings.map((finding) => [finding.finding.sourceFindingId, finding])); const parent = parentFrom(base.clusters); const operations: ClusterOperation[] = [...base.operations]; const pairs: AmbiguousPair[] = [];
   // The escalated pairs are the first `maximum` ambiguous pairs. Their decisions do not depend on one another,
   // so a runtime may take them together.
