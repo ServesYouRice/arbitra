@@ -235,8 +235,9 @@ export function decideUnit(current: UnitIdentity, base: DiscoveryUnitRecord | nu
  * 2: one pass of each review stage unless the run asks for more, and a model question for every undecided candidate.
  * 3: a question reads only the files its candidate cites, and the run orders tasks that write the same files.
  * 4: the verifier gives a reason, a rejected merge is re-asked place by place only across files unless the run says
- * `always`, and the verifier's confidence no longer orders the issues. */
-const STAGE_LOGIC = 4;
+ * `always`, and the verifier's confidence no longer orders the issues.
+ * 5: merging asks about findings of different files that read alike, of up to 1,000 pairs, the likeliest first. */
+const STAGE_LOGIC = 5;
 
 /** Downstream stages recomputed over the union of reused and fresh findings unless their whole input identity matches. */
 export const INCREMENTAL_AUDIT_STAGES: readonly { readonly stage: string; readonly prefixes: readonly string[]; readonly protocols: readonly string[] }[] = Object.freeze([

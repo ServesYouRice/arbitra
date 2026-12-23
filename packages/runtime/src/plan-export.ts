@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { basename, join, relative } from "node:path";
 import { deriveEnvelope, intersectScope, isTestFile, type Envelope } from "@arbitra/security/envelope";
+import { textSimilarities } from "@arbitra/workflow/clustering/text-similarity.js";
 import { isPlannable } from "@arbitra/workflow/nodes/canonical-issues.js";
 import { scopeEntryCovers, SHARED_WRITE_ORDER_NOTE } from "@arbitra/workflow/nodes/planner/traceability.js";
 import { lineSpan } from "./line-span.js";
@@ -540,30 +541,20 @@ function orderNote(line: string): { readonly from: string; readonly files: strin
 
 const RELATED_NOTE = "These reports elsewhere in the plan read like this one and may share its cause or its fix. If one is already done, check whether its change already fixes this issue: if it does, show it with this issue's test and record the issue as `fixed`, naming that work in the proof.";
 /**
- * Clustering never compares findings of different discovery units, so one defect reported twice in other words can
- * reach two tasks, or a task and an unsure check. Each issue is paired with the issues of other work items whose title
- * and description read most like its own (TF-IDF cosine), at most three. Measured on nextra's carried-out plan
- * (October 24, 2026): of the five such pairs the executing agents found, the partner ranked first for four; at 0.35 it
- * marks 16 pairs among 125 items, those four among them, the rest related work in the same code.
+ * Clustering asks about a finding's three nearest by their words, and a model may still judge two of them apart, so one
+ * defect reported twice in other words can reach two tasks, or a task and an unsure check. Each issue is paired with
+ * the issues of other work items whose title and description read most like its own (TF-IDF cosine), at most three.
+ * Measured on nextra's carried-out plan (October 24, 2026): of the five such pairs the executing agents found, the
+ * partner ranked first for four; at 0.35 it marks 16 pairs among 125 items, those four among them, the rest related
+ * work in the same code.
  */
 const RELATED_SIMILARITY = 0.35;
 function relatedReports(items: ReadonlyMap<string, string>, issues: ReadonlyMap<string, ExportIssue>): ReadonlyMap<string, readonly string[]> {
   const ids = [...items.keys()].filter((id) => issues.has(id));
-  const terms = ids.map((id) => { const { title, description } = (issues.get(id) as ExportIssue).claim; return `${title} ${description}`.toLowerCase().match(/[a-z][a-z0-9_]{2,}/gu) ?? []; });
-  const frequency = new Map<string, number>();
-  for (const words of terms) for (const word of new Set(words)) frequency.set(word, (frequency.get(word) ?? 0) + 1);
-  const vectors = terms.map((words) => {
-    const weights = new Map<string, number>();
-    for (const word of words) weights.set(word, (weights.get(word) ?? 0) + 1);
-    for (const [word, count] of weights) weights.set(word, count * Math.log(ids.length / (frequency.get(word) ?? 1)));
-    const norm = Math.sqrt([...weights.values()].reduce((sum, weight) => sum + weight * weight, 0)) || 1;
-    for (const [word, weight] of weights) weights.set(word, weight / norm);
-    return weights;
-  });
-  const cosine = (a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number>) => [...a].reduce((sum, [word, weight]) => sum + weight * (b.get(word) ?? 0), 0);
+  const similarTo = textSimilarities(ids.map((id) => { const { title, description } = (issues.get(id) as ExportIssue).claim; return `${title} ${description}`; }));
   return new Map(ids.map((id, index) => {
-    const own = items.get(id);
-    const scored = ids.flatMap((other, position) => items.get(other) === own ? [] : [{ item: items.get(other) as string, score: cosine(vectors[index] as Map<string, number>, vectors[position] as Map<string, number>) }])
+    const own = items.get(id); const similarity = similarTo(index);
+    const scored = ids.flatMap((other, position) => items.get(other) === own ? [] : [{ item: items.get(other) as string, score: similarity[position] ?? 0 }])
       .filter(({ score }) => score >= RELATED_SIMILARITY).sort((a, b) => b.score - a.score);
     return [id, [...new Set(scored.map(({ item }) => item))].slice(0, 3)];
   }));

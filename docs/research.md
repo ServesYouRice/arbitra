@@ -425,9 +425,9 @@ the page "arbitra Pipeline Review"; the plan of work places each idea ([remainin
 - **Discovery** cannot read outside its unit: 8 of nextra's 97 calls used a tool, and import packing never joins
   client and server. Exploring agents beat one-shot prompts ([RepoAudit](https://arxiv.org/html/2501.18160v3), ICML
   2025); a review split across workers lost cross-section defects ([arXiv 2605.26174](https://arxiv.org/html/2605.26174)).
-- **Deduplication** compares only pairs whose cited lines overlap; the duplicate literature retrieves likely pairs
-  first. **Peer review off** holds: voting explains most of what debate gains
-  ([arXiv 2508.17536](https://arxiv.org/abs/2508.17536)).
+- **Deduplication** compared only pairs whose cited lines overlap; the duplicate literature retrieves likely pairs
+  first, as merging does since December 23 (each finding's nearest by their words, in any file).
+  **Peer review off** holds: voting explains most of what debate gains ([arXiv 2508.17536](https://arxiv.org/abs/2508.17536)).
 - **Severity** is the weakest step: no rubric, the highest member wins, and the verifier never re-rates it, while models
   over-rate severity ([arXiv 2610.24623](https://arxiv.org/abs/2610.24623): 49.6% at best).
 - **Verification** holds where the truth is known; its rejections have never been checked. A question costs about 74K

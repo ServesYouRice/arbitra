@@ -285,8 +285,9 @@ export class ModelAuditPipeline {
     };
     // Several pairs share one call: each finding is listed once and each pair names its two findings.
     // Observed live (P20 pilot): 20 one-pair calls, each with the whole repository attached, were 57% of a
-    // single-auditor run's tokens. A call that does not fit, or stops at the output ceiling, is halved; the
-    // durable marker makes a resumed run halve it the same way. One pair alone keeps its earlier call.
+    // single-auditor run's tokens. A call that does not fit, that would leave out source its findings cite (two
+    // findings of different files bring both), or that stops at the output ceiling, is halved; the durable marker
+    // makes a resumed run halve it the same way. One pair alone keeps its earlier call.
     const classifyMany = async (pairs: readonly SemanticClusteringPair[]) => {
       const decisions = new Map<string, SemanticClusteringDecision>(); let calls = 0;
       const together = async (batch: readonly SemanticClusteringPair[]): Promise<void> => {
@@ -296,26 +297,23 @@ export class ModelAuditPipeline {
         const alias = (finding: SemanticClusteringPair["left"]["finding"]) => { const known = aliases.get(finding.sourceFindingId) ?? `finding-${aliases.size + 1}`; aliases.set(finding.sourceFindingId, known); return known; };
         const listed = batch.map(({ left, right, signals }, index) => ({ pairId: `pair-${index + 1}`, left: alias(left.finding), right: alias(right.finding), signals }));
         const listedIds = listed.map(({ pairId }) => pairId);
+        const question: ModelStageInput<ReturnType<typeof modelClusteringBatchResultSchema.parse>> = {
+          activityId: `semantic-clustering/pairs-${createHash("sha256").update(JSON.stringify(batch.map(pairIdOf))).digest("hex").slice(0, 24)}`, modelProfileId: mergerProfile(this.#roles), signal,
+          protocol: "semantic-clustering", stage: "clustering", instruction: "Classify the relationship between the two findings of each listed pair. Judge every pair on its own. Merge only when source evidence establishes the same root cause and remediation. Shared symptoms, files, or vocabulary are insufficient. Return exactly one decision for every listed pairId, each with its relationship and an explanation; when uncertain keep the findings separate.",
+          // A pair is judged on the files its two findings cite; the rest is a source tool call away.
+          input: { findings: Object.fromEntries(batch.flatMap(({ left, right }) => [left.finding, right.finding]).map((finding) => [alias(finding), anonymous(finding, alias(finding))])), pairs: listed, repository: this.repository() }, sourceScope: "cited",
+          schema: { parse(value: unknown) {
+            const parsed = modelClusteringBatchResultSchema.parse(value);
+            const answered = parsed.decisions.map(({ pairId }) => pairId);
+            if (answered.length !== listedIds.length || new Set(answered).size !== answered.length || answered.some((id) => !listedIds.includes(id))) throw new Error(`CLUSTERING_PAIR_COVERAGE_INVALID: return exactly one decision for each listed pairId (${listedIds.join(", ")})`);
+            return parsed;
+          } }, jsonSchema: modelClusteringBatchResultSchema.toJSONSchema(),
+        };
+        const halves = async (): Promise<void> => { const middle = Math.ceil(batch.length / 2); await together(batch.slice(0, middle)); await together(batch.slice(middle)); };
+        if (!await this.sendable(question, false, true)) return halves();
         let result: ReturnType<typeof modelClusteringBatchResultSchema.parse>;
-        try {
-          result = await this.call({
-            activityId: `semantic-clustering/pairs-${createHash("sha256").update(JSON.stringify(batch.map(pairIdOf))).digest("hex").slice(0, 24)}`, modelProfileId: mergerProfile(this.#roles), signal,
-            protocol: "semantic-clustering", stage: "clustering", instruction: "Classify the relationship between the two findings of each listed pair. Judge every pair on its own. Merge only when source evidence establishes the same root cause and remediation. Shared symptoms, files, or vocabulary are insufficient. Return exactly one decision for every listed pairId, each with its relationship and an explanation; when uncertain keep the findings separate.",
-            // A pair is judged on the files its two findings cite; the rest is a source tool call away.
-            input: { findings: Object.fromEntries(batch.flatMap(({ left, right }) => [left.finding, right.finding]).map((finding) => [alias(finding), anonymous(finding, alias(finding))])), pairs: listed, repository: this.repository() }, sourceScope: "cited",
-            schema: { parse(value: unknown) {
-              const parsed = modelClusteringBatchResultSchema.parse(value);
-              const answered = parsed.decisions.map(({ pairId }) => pairId);
-              if (answered.length !== listedIds.length || new Set(answered).size !== answered.length || answered.some((id) => !listedIds.includes(id))) throw new Error(`CLUSTERING_PAIR_COVERAGE_INVALID: return exactly one decision for each listed pairId (${listedIds.join(", ")})`);
-              return parsed;
-            } }, jsonSchema: modelClusteringBatchResultSchema.toJSONSchema(),
-          });
-        } catch (error) {
-          if (!isCapacityError(error)) throw error;
-          const middle = Math.ceil(batch.length / 2);
-          await together(batch.slice(0, middle)); await together(batch.slice(middle));
-          return;
-        }
+        try { result = await this.call(question); }
+        catch (error) { if (!isCapacityError(error)) throw error; return halves(); }
         calls += 1;
         for (const [index, pair] of batch.entries()) {
           const decision = result.decisions.find(({ pairId }) => pairId === listedIds[index]);
@@ -325,14 +323,18 @@ export class ModelAuditPipeline {
         }
       };
       const maximumPairs = outputRecordLimit(stageBudget(this.config, mergerProfile(this.#roles)).outputCapacity, OUTPUT_TOKENS_PER_RECORD.clusteringPair, "semantic-clustering");
-      for (let start = 0; start < pairs.length; start += maximumPairs) await together(pairs.slice(start, start + maximumPairs));
+      // Pairs that cite the same files sit together, so a call carries few files and most are sent once. No batch reads
+      // another's answer: up to maximumParallelCalls are in flight at a time.
+      const filesOf = ({ left, right }: SemanticClusteringPair) => [...new Set([...left.finding.locations, ...right.finding.locations].map(({ path }) => path))].sort().join("\n");
+      const byFiles = pairs.map((pair) => ({ pair, files: filesOf(pair) })).sort((a, b) => a.files.localeCompare(b.files)).map(({ pair }) => pair);
+      const batches = Array.from({ length: Math.ceil(byFiles.length / maximumPairs) }, (_, index) => byFiles.slice(index * maximumPairs, (index + 1) * maximumPairs));
+      await sideBySide(batches, execution.maximumParallelCalls ?? 1, together);
       return { decisions: pairs.map((pair) => { const decision = decisions.get(pairIdOf(pair)); if (decision === undefined) throw new Error("CLUSTERING_DECISION_ABSENT"); return decision; }), calls };
     };
     const initial = await converge({ ...context, maximumRounds: 0 }, findings, {
-      // Unless the run sets a bound, every pair whose findings cite overlapping lines is classified (300 pairs at most,
-      // MAXIMUM_SHARED_LINE_PAIRS), with the first 20 of the rest: a duplicate left unmerged pays for its own
-      // verification and its own task.
-      maximumEscalatedPairs: execution.maximumClusteringPairs ?? 20, escalateSharedLines: execution.maximumClusteringPairs === undefined,
+      // Unless the run sets a bound, every likely duplicate is classified (MAXIMUM_LIKELY_PAIRS at most), and at least
+      // 20 pairs: a duplicate left unmerged pays for its own verification and its own task.
+      maximumEscalatedPairs: execution.maximumClusteringPairs ?? 20, escalateLikely: execution.maximumClusteringPairs === undefined,
       semantic: { capability: "balanced", classify, classifyMany },
     });
     const issueBoard = new ModelPeerBoard(initial);

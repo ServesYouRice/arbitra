@@ -316,7 +316,7 @@ about it. A model cannot argue a finding into existence.
 bounded follow-up discovery of the code around it, so the report cannot stand in for the
 audit. See [security](security.md#injection-follow-ups).
 
-**Clustering.** `packages/workflow/src/clustering/deterministic.ts` (`structural-v3`) clusters
+**Clustering.** `packages/workflow/src/clustering/deterministic.ts` (`structural-v4`) clusters
 findings deterministically; `clustering/escalate.ts` sends ambiguous pairs to the bounded
 semantic check of a model run and records each decision with its token usage
 (`SemanticClusteringDecision`, `recordSplit`), so the cost of the semantic path is measured
@@ -326,10 +326,12 @@ never the defect beside it. Other category differences stay a scored signal, bec
 duplicates are filed under different categories. The structural rule never puts two findings
 of one answer (one auditor, one scope) in one cluster, directly or through a third finding:
 an auditor lists a defect once, so two findings of one answer are two defects however close
-they sit. Such a pair is first in line for the bounded semantic check, which may still
-establish one root cause. Merges are made strongest first (score, then shared lines), so the
-closer of an answer's two findings joins another auditor's report
-([P18 record](qa/p18/README.md)).
+they sit. The bounded semantic check is asked about such a pair after the likely pairs of
+different answers, and may still establish one root cause. Merges are made strongest first (score,
+then shared lines), so the closer of an answer's two findings joins another auditor's report
+([P18 record](qa/p18/README.md)). Two findings of different answers that share no line but read
+alike (`text-similarity.ts`) are proposed to the semantic check too, never joined by the rule, so
+one defect reported in two files can still become one issue.
 
 **Issue board.** `packages/core/src/issue-board/operations.ts` and `projection.ts` build the
 board from an append-only operation log. Every Audit stores the log with the run as its

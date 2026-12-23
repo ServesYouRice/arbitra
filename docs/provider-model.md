@@ -496,14 +496,19 @@ receives those proposals. These
 conflicts remain explicit coverage gaps, even if verification confirms the underlying
 defect. Reviewer order does not select a winning structural claim.
 Ambiguous finding pairs now use durable semantic classification through the verifier profile,
-reading the files the two findings cite. Unless `maximumClusteringPairs` is set, every pair whose
-findings cite overlapping lines is classified, with the pairs two findings of one answer form and
-the pairs the structural rule would have joined, and the first 20 of the rest; those pairs come
-first, up to 300 in all (`MAXIMUM_SHARED_LINE_PAIRS`): fifty findings on one line would
-otherwise be 1,225 pairs, about 370,000 output tokens. Pairs past the ceiling, the weakest, stay
-unclassified and reach verification as separate candidates. The structural rule then joins only
-exact duplicates and proposes the rest. Set, the bound
-is exact (0 disables escalation; maximum 1000) and the structural rule joins as before. Observed:
+reading the files the two findings cite. Unless `maximumClusteringPairs` is set, every likely
+duplicate is classified, up to 1,000 pairs (`MAXIMUM_LIKELY_PAIRS`), and at least 20 pairs: the
+pairs the structural rule would have joined, those whose findings cite overlapping lines, and
+those whose titles and problems read alike, in one file or two (each finding's three nearest by
+TF-IDF cosine, from 0.2). Each finding's closest partner is asked about before any finding's
+second, and of equal rank two auditors' findings before one auditor's, so a ceiling leaves out the
+least likely; those stay unclassified and reach verification as separate candidates. The pairs two
+findings of one answer form come after these and are asked only while fewer than 300 are
+(`MAXIMUM_SAME_ANSWER_PAIRS`): one in 332 was a duplicate in the runs counted by November 1, and
+fifty findings on one line form 1,225, about 370,000 output tokens. The structural rule then joins
+only exact duplicates and proposes the rest. Set, the bound is exact (0 disables escalation; maximum 1000) and the structural rule joins as before. Pairs that
+cite the same files share a call, calls run side by side up to `maximumParallelCalls`, and a call
+that would leave out a cited file is halved. Observed:
 with the first 20 pairs in id order, 40 pairs of one run's 53 accepted issues overlapped, and
 each duplicate paid for its own verification and task; in a three-model shakedown on October 14
 the structural rule joined a stock leak, an unbounded coupon and missing input checks into one
