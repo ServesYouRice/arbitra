@@ -24,14 +24,7 @@
   },
   "quirks": {
     "systemPromptSupport": "full",
-    "fewShotPolicy": "neutral",
-    "promptStyle": "markdown",
-    "documentPlacement": "leading",
-    "historyPolicy": "strip_reasoning",
-    "samplingDefaults": { "temperature": null, "topP": null, "topK": null },
-    "greedyDecodingSafe": true,
-    "toolLoopLimit": 24,
-    "prefillSupported": false
+    "toolLoopLimit": 24
   },
   "structuredOutputDialect": "openai_strict"
 }

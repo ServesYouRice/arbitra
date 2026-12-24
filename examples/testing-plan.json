@@ -46,18 +46,7 @@
       },
       "quirks": {
         "systemPromptSupport": "full",
-        "fewShotPolicy": "neutral",
-        "promptStyle": "xml",
-        "documentPlacement": "leading",
-        "historyPolicy": "round_trip_opaque",
-        "samplingDefaults": {
-          "temperature": null,
-          "topP": null,
-          "topK": null
-        },
-        "greedyDecodingSafe": true,
-        "toolLoopLimit": 8,
-        "prefillSupported": true
+        "toolLoopLimit": 8
       },
       "structuredOutputDialect": "anthropic_tool"
     },
@@ -95,18 +84,7 @@
       },
       "quirks": {
         "systemPromptSupport": "full",
-        "fewShotPolicy": "neutral",
-        "promptStyle": "markdown",
-        "documentPlacement": "leading",
-        "historyPolicy": "strip_reasoning",
-        "samplingDefaults": {
-          "temperature": null,
-          "topP": null,
-          "topK": null
-        },
-        "greedyDecodingSafe": true,
-        "toolLoopLimit": 8,
-        "prefillSupported": false
+        "toolLoopLimit": 8
       },
       "structuredOutputDialect": "openai_strict"
     }

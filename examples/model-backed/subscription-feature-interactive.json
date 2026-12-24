@@ -47,18 +47,7 @@
       },
       "quirks": {
         "systemPromptSupport": "full",
-        "fewShotPolicy": "neutral",
-        "promptStyle": "markdown",
-        "documentPlacement": "leading",
-        "historyPolicy": "verbatim",
-        "samplingDefaults": {
-          "temperature": null,
-          "topP": null,
-          "topK": null
-        },
-        "greedyDecodingSafe": true,
-        "toolLoopLimit": 8,
-        "prefillSupported": false
+        "toolLoopLimit": 8
       },
       "structuredOutputDialect": "prompt_json"
     },
@@ -97,18 +86,7 @@
       },
       "quirks": {
         "systemPromptSupport": "full",
-        "fewShotPolicy": "neutral",
-        "promptStyle": "xml",
-        "documentPlacement": "leading",
-        "historyPolicy": "verbatim",
-        "samplingDefaults": {
-          "temperature": null,
-          "topP": null,
-          "topK": null
-        },
-        "greedyDecodingSafe": true,
-        "toolLoopLimit": 8,
-        "prefillSupported": true
+        "toolLoopLimit": 8
       },
       "structuredOutputDialect": "prompt_json"
     },
@@ -147,18 +125,7 @@
       },
       "quirks": {
         "systemPromptSupport": "full",
-        "fewShotPolicy": "neutral",
-        "promptStyle": "markdown",
-        "documentPlacement": "leading",
-        "historyPolicy": "verbatim",
-        "samplingDefaults": {
-          "temperature": null,
-          "topP": null,
-          "topK": null
-        },
-        "greedyDecodingSafe": true,
-        "toolLoopLimit": 8,
-        "prefillSupported": false
+        "toolLoopLimit": 8
       },
       "structuredOutputDialect": "prompt_json"
     }
@@ -214,7 +181,8 @@
       },
       "maximumOutputTokens": 32000,
       "maximumContextTokens": 128000,
-      "maximumTokens": 1500000,
+      "estimatedBytesPerToken": 2,
+      "maximumTokens": 3000000,
       "timeoutMs": 600000,
       "maximumRetries": 1,
       "maximumOutputRepairs": 1,

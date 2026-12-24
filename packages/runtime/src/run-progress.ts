@@ -1,6 +1,7 @@
 import type { RunEvent } from "@arbitra/core/runner/events.js";
 import type { RunnerGraph } from "@arbitra/core/runner/workflow-runner.js";
 import type { ModelActivityTraceRecord } from "@arbitra/persistence/trace.js";
+import { sleptSpans } from "./run-host.js";
 import { PROGRESS_SEVERITIES, type AuditorProgress, type FinderCoverage, type FoundIssue, type ProgressSeverity, type ProgressTime, type RunProgress, type StageProgress, type VerificationProgress } from "@arbitra/schemas/run-progress.js";
 
 /** States in which the run is not working: it finished, failed, waits on a person or on a limit. */
@@ -200,18 +201,22 @@ async function checkProgress(input: ProgressInput, execution: Readonly<Record<st
 
 interface Clock { elapsed: number | null; open: string | null; startedAt: string | null; endedAt: string | null }
 const newClock = (): Clock => ({ elapsed: 0, open: null, startedAt: null, endedAt: null });
-const add = (clock: Clock, from: string | null, to: string | undefined): void => {
-  if (clock.elapsed === null) return;
-  const span = from === null || to === undefined ? Number.NaN : Date.parse(to) - Date.parse(from);
-  clock.elapsed = Number.isFinite(span) ? clock.elapsed + Math.max(0, span) : null;
-};
 
 /**
  * Each node's status and working time, and the run's, from the event sequence. A node works from its dispatch to its
  * completion, or to the run's stop when the run paused, failed or was cancelled first. A dispatch whose completion is
- * a replay of an earlier attempt adds no time. A run works from each start or resume to its next stop.
+ * a replay of an earlier attempt adds no time. A run works from each start or resume to its next stop. What the
+ * computer slept in between is no working time: an interval still open that lived through a sleep has its awake part so
+ * far in `elapsedMs` and goes on from the wake.
  */
 export function timeline(events: readonly RunEvent[], nodeIds: readonly string[], state: string, live: boolean): { readonly run: ProgressTime; readonly stages: readonly Omit<StageProgress, "calls" | "tokens">[] } {
+  const sleeps = sleptSpans(events).map(({ from, to }) => ({ from: Date.parse(from), to: Date.parse(to) }));
+  const awake = (from: number, to: number): number => sleeps.reduce((ms, sleep) => ms - Math.max(0, Math.min(to, sleep.to) - Math.max(from, sleep.from)), Math.max(0, to - from));
+  const add = (clock: Clock, from: string | null, to: string | undefined): void => {
+    if (clock.elapsed === null) return;
+    const span = from === null || to === undefined ? Number.NaN : awake(Date.parse(from), Date.parse(to));
+    clock.elapsed = Number.isFinite(span) ? clock.elapsed + span : null;
+  };
   const run = newClock();
   const nodes = new Map(nodeIds.map((id) => [id, { clock: newClock(), completed: false, replayedOnly: true, interrupted: false }]));
   // An open interval's start is its event's time, or "" when that event has none.
@@ -244,8 +249,11 @@ export function timeline(events: readonly RunEvent[], nodeIds: readonly string[]
   const working = !STOPPED.has(state);
   const time = (clock: Clock): ProgressTime => {
     const open = clock.open === null || clock.open === "" ? null : clock.open;
+    const runs = live && working && open !== null;
+    const woke = runs ? sleeps.findLast(({ to }) => to > Date.parse(open))?.to : undefined;
     // An interval still open without its start time leaves the total unknown.
-    return { elapsedMs: clock.open === "" ? null : clock.elapsed, runningSince: live && working ? open : null, startedAt: clock.startedAt ?? open, endedAt: clock.open === null ? clock.endedAt : null };
+    return { elapsedMs: clock.open === "" || clock.elapsed === null ? null : clock.elapsed + (woke === undefined || open === null ? 0 : awake(Date.parse(open), woke)),
+      runningSince: !runs ? null : woke === undefined ? open : new Date(woke).toISOString(), startedAt: clock.startedAt ?? open, endedAt: clock.open === null ? clock.endedAt : null };
   };
   return {
     run: time(run),

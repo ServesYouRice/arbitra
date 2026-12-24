@@ -9,7 +9,7 @@ describe("model profiles", () => {
     expect(profile).toMatchObject({
       id: "custom-a", capabilityTier: "fast", family: "unknown-family",
       supports: { tools: true, reasoning: true },
-      quirks: { systemPromptSupport: "full", historyPolicy: "round_trip_opaque", toolLoopLimit: 8 },
+      quirks: { systemPromptSupport: "full", toolLoopLimit: 8 },
     });
     expect(Object.isFrozen(profile)).toBe(true);
   });
@@ -22,6 +22,13 @@ describe("model profiles", () => {
       collapsedFrom: "xhigh",
       params: { thinking_level: "high" },
     });
+  });
+
+  it("reads a profile saved with the quirks nothing reads as one without them", () => {
+    const input = profileInput();
+    const saved = { ...input, quirks: { ...input.quirks, fewShotPolicy: "neutral", promptStyle: "markdown", documentPlacement: "leading", historyPolicy: "round_trip_opaque",
+      samplingDefaults: { temperature: 0.2, topP: 0.9, topK: null }, greedyDecodingSafe: false, prefillSupported: false } };
+    expect(parseModelProfile(saved)).toEqual(parseModelProfile(input));
   });
 
   it("rejects free-form quirks and undeclared effort collapse", () => {
@@ -59,14 +66,7 @@ function profileInput() {
     },
     quirks: {
       systemPromptSupport: "full",
-      fewShotPolicy: "neutral",
-      promptStyle: "markdown",
-      documentPlacement: "leading",
-      historyPolicy: "round_trip_opaque",
-      samplingDefaults: { temperature: 0.2, topP: 0.9, topK: null },
-      greedyDecodingSafe: false,
       toolLoopLimit: 8,
-      prefillSupported: false,
     },
     structuredOutputDialect: "json_mode",
   };

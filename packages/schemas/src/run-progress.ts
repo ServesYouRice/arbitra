@@ -10,11 +10,11 @@
 export type ProgressSeverity = "critical" | "high" | "medium" | "low" | "informational";
 export const PROGRESS_SEVERITIES: readonly ProgressSeverity[] = Object.freeze(["critical", "high", "medium", "low", "informational"]);
 
-/** Time spent working, summed over the intervals the records show. */
+/** Time spent working, summed over the intervals the records show, less what the computer slept in them. */
 export interface ProgressTime {
-  /** Closed intervals only; null when an event they need has no time. */
+  /** Closed intervals, and an open one up to the last sleep in it; null when an event they need has no time. */
   readonly elapsedMs: number | null;
-  /** The start of the interval still open, while this control plane executes the run; add `readAt − runningSince`. */
+  /** The start of the interval still open, or the last wake in it, while this control plane executes the run; add `readAt − runningSince`. */
   readonly runningSince: string | null;
   readonly startedAt: string | null;
   readonly endedAt: string | null;
