@@ -437,5 +437,6 @@ the page "arbitra Pipeline Review"; the plan of work places each idea ([remainin
   evidence, and a plausible wrong fix direction closed the bug about one time in six
   ([1Password](https://1password.com/blog/why-ai-generated-patches-still-require-human-review), August 6, 2026).
 - **Evaluation:** precision is measured well; recall rests on 21 planted defects and single runs. Capture–recapture over
-  the auditors' overlap puts Opus and Sol together at about 82 to 87% of what the pipeline could confirm (an upper
-  bound).
+  the auditors' overlap puts what a run found at 74 to 91% of what the pipeline could confirm on seven projects and at
+  60 to 65% on two others (an upper bound); every audit's Summary says it since December 24
+  ([how](evaluation.md#how-much-was-missed)).

@@ -1,6 +1,7 @@
 import { redactSecrets } from "@arbitra/security/redaction";
 import type { FinderCoverage } from "@arbitra/schemas/run-progress.js";
 import type { DetectedEnvironment } from "./environment.js";
+import { missedWords } from "./missed-estimate.js";
 import type { Orchestrator } from "./orchestrator.js";
 
 /**
@@ -40,6 +41,7 @@ export async function runReport(orchestrator: Orchestrator, runId: string, envir
     add("", "checked against the source",
       `  ${outcome.candidates} candidates · ${outcome.confirmed} confirmed${severities === "" ? "" : ` (${severities})`} · ${outcome.rejected} rejected · ${outcome.unsettled} the source could not settle · ${outcome.acceptedUnchecked} accepted without a check · ${outcome.notChecked} not checked`,
       `  ${outcome.tokens === null ? "tokens not recorded" : `${tokenCount(outcome.tokens)} tokens`}${outcome.tokensPerConfirmed === null ? "" : ` · ${tokenCount(outcome.tokensPerConfirmed)} per confirmed issue`}`);
+    if (outcome.missed !== null) { const { headline, note } = missedWords(outcome.missed, outcome.confirmed); add(`  missed: ${headline}. ${note}`); }
     // Each finder's units answered of those it sent: a finder that answered 5 of 32 is not an opinion on the other 27.
     const coverage = new Map((await orchestrator.progress(runId).catch(() => null))?.auditors.map(({ auditorId, coverage: units }) => [auditorId, units]) ?? []);
     for (const auditor of outcome.auditors)

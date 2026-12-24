@@ -15,6 +15,8 @@ export default defineConfig({
     "@arbitra/runtime/leave-outs.js": fileURLToPath(new URL("../../packages/runtime/src/leave-outs.ts", import.meta.url)),
     // How lines and places read, shared with the plan export; the module imports nothing.
     "@arbitra/runtime/line-span.js": fileURLToPath(new URL("../../packages/runtime/src/line-span.ts", import.meta.url)),
+    // How many issues a run probably missed, in the words of its text report; the module imports nothing.
+    "@arbitra/runtime/missed-estimate.js": fileURLToPath(new URL("../../packages/runtime/src/missed-estimate.ts", import.meta.url)),
     // How the Summary ranks the issues to worry about first, shared with the server's short summary; the module imports nothing.
     "@arbitra/runtime/short-summary.js": fileURLToPath(new URL("../../packages/runtime/src/short-summary.ts", import.meta.url)),
   } },

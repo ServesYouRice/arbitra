@@ -1,6 +1,7 @@
 import "./evaluation.css";
 import { useState, type ReactElement } from "react";
 import { EvaluationApi, measured, useEvaluationMetrics, type ComparisonRefusal, type ComparisonResult, type ConfirmedYield, type EvaluationRow, type PlanResults } from "./api.js";
+import { missedWords } from "@arbitra/runtime/missed-estimate.js";
 import { modelName } from "../../pages/run/models.js";
 export interface EvaluationViewProps { readonly runId: string | null; readonly api?: EvaluationApi }
 const AUDITOR_COLUMNS: readonly (readonly [string, (row: EvaluationRow) => string])[] = Object.freeze([
@@ -53,12 +54,14 @@ export function EvaluationView({ runId, api = SHARED_EVALUATION_API }: Evaluatio
 }
 /** "Confirmed" is the verifier's answer from the source, so the section says so rather than calling it precision. */
 function Confirmed({ value, carried }: { readonly value: ConfirmedYield; readonly carried: PlanResults | null }): ReactElement {
+  const missed = value.missed == null ? null : missedWords(value.missed, value.confirmed);
   const severities = Object.entries(value.confirmedBySeverity).map(([severity, count]) => `${severity} ${count}`).join(", ");
   return <section aria-labelledby="confirmed-title" className="evaluation-confirmed">
     <h3 className="panel-title" id="confirmed-title">checked against the source</h3>
     <p>{value.confirmed} of {value.candidates} candidates confirmed{severities === "" ? "" : ` · ${severities}`} · {value.tokensPerConfirmed === null ? "tokens per confirmed issue unavailable" : `${tokenCount(value.tokensPerConfirmed)} tokens per confirmed issue`}</p>
     {carried === null ? null : carried.reported === 0 && (carried.foundWhileFixing?.reported ?? 0) === 0 ? <p>plan carried out · not yet: none of the plan's {carried.issues} issues has a result</p> : <p>plan carried out · {carried.reported} of {carried.issues} issues reported · {carried.provenByFailingTest} failed first, as the agent reports{carried.checkedEndToEnd === undefined ? "" : ` · ${carried.checkedEndToEnd} checked end to end`} · {Object.entries(carried.results).map(([result, count]) => `${result.replaceAll("_", " ")} ${count}`).join(" · ")}{(carried.foundWhileFixing?.reported ?? 0) === 0 ? "" : ` · ${carried.foundWhileFixing?.reported ?? 0} more found while fixing`}</p>}
     <p className="evaluation-denominator">{value.rejected} rejected · {value.unsettled} the source could not settle · {value.acceptedUnchecked} accepted without a check · {value.notChecked} not checked. Confirmed means the verifier found the defect in the source; no answer key checked it.</p>
+    {missed === null ? null : <p>{missed.headline}. {missed.note}</p>}
     <div className="table-scroll"><table aria-label="confirmed by auditor"><thead><tr>{["auditor", "findings", "confirmed", "found by it alone", "discovery tokens"].map((label) => <th key={label} scope="col">{label}</th>)}</tr></thead>
       <tbody>{value.auditors.map((auditor) => <tr key={auditor.auditorId}><td>{auditor.modelId === null ? auditor.auditorId : modelName(auditor.modelId)}</td><td>{auditor.findings}</td><td>{auditor.confirmed}</td><td>{auditor.confirmedAlone}</td>
         <td className={auditor.discoveryTokens === null ? "state" : undefined} data-state={auditor.discoveryTokens === null ? "unexamined" : undefined}>{auditor.discoveryTokens === null ? "unavailable" : tokenCount(auditor.discoveryTokens)}</td></tr>)}</tbody></table></div>

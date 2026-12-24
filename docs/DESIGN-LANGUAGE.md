@@ -138,7 +138,9 @@ A run page reads top to bottom:
   When it is done: at most three issues to worry about first, ranked by code, each its title,
   its two plain sentences once the run helper's model has written them and the code has
   checked them, and its evidence one click down; then the plan, with saving it into the
-  project as the page's one primary action, then what needs the person, the issues by verdict, and how it ran, which says
+  project as the page's one primary action, then what needs the person, the issues by verdict, how many were probably
+  missed (the confirmed issues as a solid bar beside the missed ones in a dashed outline, each part named, and no bar
+  where the count cannot be trusted), and how it ran, which says
   whether the plan was reviewed (also when Review the plan was off) and how many of its parts
   each finder read (`27 of 32 parts read (5 not read: 3 calls failed, 2 with no usable reply)`),
   so a finder that read few does not pass for a whole opinion.

@@ -160,7 +160,7 @@ dark or system theme. A run's page shows its state in words, what executed it
 the tabs its mode has: Summary (while it works, the stage it is in and for how long, what it
 has read and found and the tokens; when done, at most three issues to worry about first,
 each with two plain sentences once the run helper's model has written them, then the plan to
-save into the project),
+save into the project, the issues by verdict and a rough count of how many were missed),
 Issues or Requirements, Plan, Results or Execution, and How it ran, with the run's records,
 Activity (the graph, every model attempt and every artifact) and Evaluation, one click
 down. Every place is an address: `?run=<id>&view=<tab>&item=<kind>:<id>` opens a run on a

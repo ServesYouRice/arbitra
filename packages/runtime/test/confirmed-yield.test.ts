@@ -39,6 +39,17 @@ describe("what a run confirmed against the source", () => {
     ]);
   });
 
+  it("estimates what the auditors missed from their own discovery of the confirmed issues, and nothing else", () => {
+    const many = (count: number, name: string, sources: string[], outcome: Issue["verificationOutcome"] = "CONFIRMED", disposition: Issue["disposition"] = "accepted") => Array.from({ length: count }, (_, index) => issue(`${name}-${index}`, sources, disposition, outcome));
+    const found = [...many(20, "a", ["auditor-a/scope-1/x"]), ...many(8, "b", ["auditor-b/scope-2/y"]), ...many(9, "ab", ["auditor-a/scope-1/x", "auditor-b/scope-2/y"])];
+    expect(confirmedYield(set(found), models, []).missed).toEqual({ status: "estimated", missed: 16, shared: 9 });
+    // A reviewer's own addition and a variant are issues the auditors missed; a rejected or unchecked issue is none.
+    expect(confirmedYield(set([...found, ...many(2, "review", ["auditor-b/review-1/op-2/evidence"]), ...many(3, "variant", ["variant-search/batch-1/z"]),
+      ...many(30, "rejected", ["auditor-b/scope-2/y"], "REJECTED", "rejected"), ...many(30, "low", ["auditor-b/scope-2/y"], null)]), models, []).missed).toEqual({ status: "estimated", missed: 11, shared: 9 });
+    // Scripted detectors each look for other things, so how far they overlap says nothing.
+    expect(confirmedYield(set(found), {}, []).missed).toBeNull();
+  });
+
   it("reports no price when nothing was confirmed or no usage was recorded", () => {
     expect(confirmedYield(set([issue("i1", ["auditor-a/scope-1/x"], "rejected", "REJECTED")]), models, [trace("auditor-a", 10, 10)]).tokensPerConfirmed).toBeNull();
     expect(confirmedYield(set([issue("i1", ["auditor-a/scope-1/x"], "accepted", "CONFIRMED")]), models, []).tokens).toBeNull();
