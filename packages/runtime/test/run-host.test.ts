@@ -127,7 +127,7 @@ describe("a run on a host", () => {
     expect(report).toContain("  the computer slept from 2026-10-26T10:37:05.000Z to 2026-10-26T11:56:00.000Z (79 min); calls in flight were sent again");
   });
 
-  it("does not count a call a sleep cut among the calls that ran past their time limit, and times a run that slept", () => {
+  it("does not count a call a sleep cut among the calls that ran past their time limit, and leaves the sleep out of the stage's time", () => {
     const trace = (suspended: boolean) => digestArtifact(`model-activity-${"a".repeat(64)}-trace`, { activityId: "auditor-a/discovery/scope-1", attempts: [
       { attempt: 1, outcome: "retry", errorCode: "TIMEOUT", ...(suspended ? { suspended: { from: "2026-10-26T10:37:05.000Z", to: "2026-10-26T11:52:10.000Z" } } : {}) }, { attempt: 1, outcome: "completed", errorCode: null }] }, null);
     expect(trace(true)).toMatchObject({ kind: "trace", timedOutAndRetried: false });
@@ -135,7 +135,8 @@ describe("a run on a host", () => {
     const run = timeline([{ t: "run_transition", runId: "r", state: "CREATED", at: "2026-10-26T10:00:00.000Z" }, { t: "node_dispatched", runId: "r", nodeId: "auditor-a", activityId: "x", at: "2026-10-26T10:00:01.000Z" },
       { t: "host_suspended", runId: "r", from: "2026-10-26T10:37:05.000Z", to: "2026-10-26T11:52:10.000Z", at: "2026-10-26T11:52:10.000Z" },
       { t: "node_completed", runId: "r", nodeId: "auditor-a", activityId: "x", replayed: false, at: "2026-10-26T12:00:01.000Z" }], ["auditor-a"], "DISCOVERY_COMPLETE", true);
-    expect(run.stages).toEqual([expect.objectContaining({ nodeId: "auditor-a", status: "done", elapsedMs: 7_200_000 })]);
+    // Two hours from start to end, 75 minutes and 5 seconds of them asleep.
+    expect(run.stages).toEqual([expect.objectContaining({ nodeId: "auditor-a", status: "done", elapsedMs: 7_200_000 - 4_505_000 })]);
   });
 
   it("holds nothing without a host, and gives its suspends to every model call", async () => {

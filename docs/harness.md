@@ -306,7 +306,7 @@ How the four newer paths compose:
 These fail explicitly and name the record or stage. None is resolved by silent omission.
 
 **Required input.** The byte estimate counts one token a byte. For calls after discovery a run
-can set another rate, `estimatedBytesPerToken` (1 to 4; the shipped model-backed audits set 2,
+can set another rate, `estimatedBytesPerToken` (1 to 4; the shipped model-backed audits and Features set 2,
 see [one pass per review stage](provider-model.md#one-pass-per-review-stage)). One byte a
 token is about twice what providers count (prompts measured 1.9 to 2.4 bytes a token). That
 keeps calls small, but a unit that cannot be made smaller and is a few percent over would fail

@@ -47,18 +47,7 @@
       },
       "quirks": {
         "systemPromptSupport": "full",
-        "fewShotPolicy": "neutral",
-        "promptStyle": "markdown",
-        "documentPlacement": "leading",
-        "historyPolicy": "verbatim",
-        "samplingDefaults": {
-          "temperature": null,
-          "topP": null,
-          "topK": null
-        },
-        "greedyDecodingSafe": true,
-        "toolLoopLimit": 8,
-        "prefillSupported": false
+        "toolLoopLimit": 8
       },
       "structuredOutputDialect": "prompt_json"
     },
@@ -97,18 +86,7 @@
       },
       "quirks": {
         "systemPromptSupport": "full",
-        "fewShotPolicy": "neutral",
-        "promptStyle": "xml",
-        "documentPlacement": "leading",
-        "historyPolicy": "verbatim",
-        "samplingDefaults": {
-          "temperature": null,
-          "topP": null,
-          "topK": null
-        },
-        "greedyDecodingSafe": true,
-        "toolLoopLimit": 8,
-        "prefillSupported": true
+        "toolLoopLimit": 8
       },
       "structuredOutputDialect": "prompt_json"
     }

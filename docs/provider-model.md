@@ -15,9 +15,7 @@ provider · modelId · transport · servedBy · family · independenceGroup · c
 supports { tools, parallelToolCalls, structuredOutput, reasoning, promptCaching, batch, vision }
 limits   { contextTokens, maxOutputTokens }          # nullable — null means unknown
 effort   { supported, collapse, params }
-quirks   { systemPromptSupport, fewShotPolicy, promptStyle, documentPlacement,
-           historyPolicy, samplingDefaults, greedyDecodingSafe, toolLoopLimit,
-           prefillSupported }
+quirks   { systemPromptSupport, toolLoopLimit }
 structuredOutputDialect
 ```
 
@@ -197,7 +195,8 @@ without counting an attempt, up to three times a call. It is never taken for a r
 time limit, so a discovery unit is not split for it. A call the sleep still stops fails as
 `HostSuspendedError`, which names the sleep and its times, not the provider. The composition
 root keeps the computer from idle sleep while any run is live and records each suspend as a
-`host_suspended` run event; the run page and the run report say when the computer slept.
+`host_suspended` run event; the run page and the run report say when the computer slept, and the
+times of the run and its stages leave the sleep out.
 
 A failed CLI call keeps a trace of its streams in its attempt's record (`stream`): when it
 started and stopped, how many events came, when the last came and its type, and the last
@@ -267,16 +266,17 @@ are never repaired.
 
 ## Quirks
 
-`packages/providers/src/quirks.ts` parses the per-model behavioural differences that
-otherwise become folklore: whether a system prompt helps or hurts, whether few-shot
-examples help, XML versus Markdown prompt style, where documents belong in the context,
-what to do with reasoning content in history, sampling defaults, whether greedy decoding is
-safe, the tool-loop limit, and whether prefill is supported.
+A profile states two per-model differences as data: `systemPromptSupport` (unless `full`, a
+system message is sent as a user message) and `toolLoopLimit` (the most tool turns a call may
+take). Encoding them as data rather than as conditionals is what lets one prompt compiler serve
+every provider. `structuredOutputDialect` is validated and recorded with the run, but no
+renderer or transport reads it yet, so setting it changes no request.
 
-Encoding these as data rather than as conditionals is what lets one prompt compiler serve
-every provider. Today only `systemPromptSupport` and `toolLoopLimit` change what is sent:
-the others, and `structuredOutputDialect`, are validated and recorded with the run but no
-renderer or transport reads them yet, so setting one changes no request.
+Seven more were in every profile until December 24, 2026 and changed no request either:
+`fewShotPolicy`, `promptStyle`, `documentPlacement`, `historyPolicy`, `samplingDefaults`,
+`greedyDecodingSafe` and `prefillSupported`. A configuration saved with them still opens, and
+they stay in it unread: a recorded call is identified by its whole profile, so a stopped run
+resumes, and an incremental audit reuses its base, as before.
 
 ## Budget, scheduling and continuation
 
@@ -670,9 +670,9 @@ The depth presets are in [setup](setup.md#depths-finders-and-the-plan-critic).
 `estimatedBytesPerToken` (1 to 4, default 1) is how many bytes of a prompt count as one token
 when a call after discovery is sized. Real prompts measured 1.9 to 2.5 bytes a token, so the
 default counts about twice what a provider reads and halves what a call may carry; the shipped
-model-backed audits set 2. Discovery units stay at one byte a token, because the size of a unit
-is how finely the audit reads the source. A transport that takes only so many bytes of a prompt
-(the Antigravity CLI) bounds a call at that size whatever the setting.
+model-backed audits and Features set 2. Discovery units stay at one byte a token, because the
+size of a unit is how finely the audit reads the source. A transport that takes only so many
+bytes of a prompt (the Antigravity CLI) bounds a call at that size whatever the setting.
 
 `maximumParallelCalls` (default 1, maximum 8) is the number of independent calls one auditor has in flight
 at a time within a stage: the units of a discovery (however they split), the batches of a peer review, the conflicts that share

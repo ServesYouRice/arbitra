@@ -41,6 +41,21 @@ describe("a run's progress, read from its records", () => {
     expect(paused.stages.map(({ status, elapsedMs }) => [status, elapsedMs])).toEqual([["done", 60_000], ["stopped", 4 * 60_000]]);
   });
 
+  it("leaves out the time the computer slept, in stages that ended, in one still running and in the run", () => {
+    const slept = (from: number, to: number): RunEvent => ({ t: "host_suspended", runId, from: at(from), to: at(to), at: at(to) });
+    // One sleep with a dark wake in it (10 to 40), and one the second auditor alone lived through to its end (50 to 60).
+    const events = [state("CREATED", 0), dispatched("auditor-a", 0), dispatched("auditor-b", 5), slept(10, 25), slept(26, 40), completed("auditor-b", 45), slept(50, 60)];
+    const { run, stages } = timeline(events, ["auditor-a", "auditor-b"], "DISCOVERY_RUNNING", true);
+    // Awake from 0 to 10 and from 40 to 50, and counting on since the wake at 60.
+    expect(run).toEqual({ elapsedMs: 20 * 60_000, runningSince: at(60), startedAt: at(0), endedAt: null });
+    expect(stages).toEqual([{ nodeId: "auditor-a", status: "running", elapsedMs: 20 * 60_000, runningSince: at(60), startedAt: at(0), endedAt: null },
+      { nodeId: "auditor-b", status: "done", elapsedMs: 10 * 60_000, runningSince: null, startedAt: at(5), endedAt: at(45) }]);
+    // A sleep while the run was paused was no working time to begin with.
+    const paused = timeline([state("CREATED", 0), dispatched("auditor-a", 0), state("SUSPENDED_RATE_LIMIT", 10), slept(20, 50), state("CREATED", 60), dispatched("auditor-a", 60), state("FAILED", 65)], ["auditor-a"], "FAILED", false);
+    expect(paused.run.elapsedMs).toBe(15 * 60_000);
+    expect(paused.stages[0]?.elapsedMs).toBe(15 * 60_000);
+  });
+
   it("says nothing about time for a run recorded before its events carried times", () => {
     const events: RunEvent[] = [{ t: "run_transition", runId, state: "CREATED" }, { t: "node_dispatched", runId, nodeId: "preflight", activityId: "p" }, { t: "node_completed", runId, nodeId: "preflight", activityId: "p", replayed: false }, { t: "node_dispatched", runId, nodeId: "auditor-a", activityId: "a" }];
     const { run, stages } = timeline(events, ["preflight", "auditor-a"], "CREATED", true);

@@ -264,14 +264,14 @@ On Windows an npm `.cmd` shim is resolved to its Node script and run with Node, 
 For a separate Claude token instead of the host login, use
 `"auth": "oauth_token", "oauthTokenEnvVar": "ARBITRA_CLAUDE_CODE_OAUTH_TOKEN"`; the CLI then
 runs with an isolated home and configuration directory. Profiles bound to CLI endpoints use
-`structuredOutputDialect: "prompt_json"` and `historyPolicy: "verbatim"`; `effort.params` may
-carry `{ "effort": "<word>" }` and `{ "thinkingTokens": N }` (Claude Code). Other effort fields
-are refused. The words each CLI accepts: Claude Code 2.1 `--effort low|medium|high|xhigh|max`
-(Opus, Sonnet and Haiku 5.5); Codex `model_reasoning_effort` `minimal`, `low` to `max` (GPT-6.1
-Sol and GPT-6 Luna take `low` to `max`; `ultra`, which delegates to sub-agents, is not used);
-the Antigravity CLI `low|medium|high|max`, though arbitra names Gemini's thinking level in the
-model slug instead. arbitra's levels are these words (`low`, `medium`, `high`, `xhigh`, `max`),
-so a profile that sends each as itself makes the configuration say what the vendor receives.
+`structuredOutputDialect: "prompt_json"`; `effort.params` may carry `{ "effort": "<word>" }`
+and `{ "thinkingTokens": N }` (Claude Code). Other effort fields are refused. The words each
+CLI accepts: Claude Code 2.1 `--effort low|medium|high|xhigh|max` (Opus, Sonnet and Haiku 5.5);
+Codex `model_reasoning_effort` `minimal`, `low` to `max` (GPT-6.1 Sol and GPT-6 Luna take `low`
+to `max`; `ultra`, which delegates to sub-agents, is not used); the Antigravity CLI
+`low|medium|high|max`, though arbitra names Gemini's thinking level in the model slug instead.
+arbitra's levels are these words (`low`, `medium`, `high`, `xhigh`, `max`), so a profile that
+sends each as itself makes the configuration say what the vendor receives.
 
 What each call does: it creates a fresh temporary directory, runs the CLI with an empty
 working directory and an allowlisted environment (`HOME`, `PATH`, temporary directories,

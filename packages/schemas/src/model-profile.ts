@@ -6,6 +6,13 @@ export const capabilityTierSchema = z.enum(["frontier", "balanced", "fast"]);
 /** Effort levels in the subscription CLIs' own words (Claude Code `--effort`, Codex `model_reasoning_effort`). */
 export const effortLevelSchema = z.enum(["low", "medium", "high", "xhigh", "max"]);
 
+/**
+ * A quirk nothing reads. Templates stopped setting these on December 24, 2026, and a profile saved before still opens
+ * and keeps what it says: a recorded call's identity is hashed over its whole profile, in this schema's key order, so
+ * dropping or moving one would have a stopped run ask every call again.
+ */
+const retiredQuirk = z.unknown().optional();
+
 const providerParameterSchema = z.union([z.string(), z.number(), z.boolean()]);
 
 export const modelProfileSchema = z.object({
@@ -37,18 +44,14 @@ export const modelProfileSchema = z.object({
   }).strict(),
   quirks: z.object({
     systemPromptSupport: z.enum(["full", "discouraged", "none"]),
-    fewShotPolicy: z.enum(["helps", "neutral", "harmful"]),
-    promptStyle: z.enum(["xml", "markdown", "plain"]),
-    documentPlacement: z.enum(["leading", "trailing"]),
-    historyPolicy: z.enum(["strip_reasoning", "round_trip_opaque", "verbatim"]),
-    samplingDefaults: z.object({
-      temperature: z.number().nullable(),
-      topP: z.number().nullable(),
-      topK: z.number().nullable(),
-    }).strict(),
-    greedyDecodingSafe: z.boolean(),
+    fewShotPolicy: retiredQuirk,
+    promptStyle: retiredQuirk,
+    documentPlacement: retiredQuirk,
+    historyPolicy: retiredQuirk,
+    samplingDefaults: retiredQuirk,
+    greedyDecodingSafe: retiredQuirk,
     toolLoopLimit: z.number().int().nonnegative(),
-    prefillSupported: z.boolean(),
+    prefillSupported: retiredQuirk,
   }).strict(),
   structuredOutputDialect: z.enum([
     "openai_strict",

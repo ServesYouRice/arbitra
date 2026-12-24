@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -95,6 +95,25 @@ describe("model-backed template smoke checks", () => {
     const runId = (result.value as { runId: string }).runId;
     expect(await artifactKinds(f.orchestrator(), runId)).toContain("implementation");
     for (const call of f.provider.calls) exercised.add(call.protocol);
+  }, 60_000);
+
+  it("sizes the calls of every audit and Feature template at two bytes a token", async () => {
+    for (const name of (await readdir(TEMPLATES)).filter((file) => /audit|feature/u.test(file))) {
+      const { workflow } = JSON.parse(await readFile(new URL(name, TEMPLATES), "utf8")) as { workflow: { modelExecution: { estimatedBytesPerToken?: number } } };
+      expect(workflow.modelExecution.estimatedBytesPerToken, name).toBe(2);
+    }
+  });
+
+  it("gives a Feature exploration of a larger project most of what its context holds", async () => {
+    // 30 files, 236 KB. At one byte a token, as the template was sized until December 24, 2026, a call carried 7 of
+    // them; observed live (November 30, 2026), a stage carried 9 of a project's 406.
+    const f = await setup("feature-automatic");
+    await mkdir(join(f.root, "src", "modules"));
+    for (let index = 0; index < 30; index += 1) await writeFile(join(f.root, "src", "modules", `module-${index}.ts`), `export const value${index} = "part of module ${index}";\n`.repeat(170));
+    const result = await f.core.run(f.configPath);
+    expect(result).toMatchObject({ disposition: "passed", value: { state: "COMPLETED" } });
+    const { fullPaths } = await readArtifact(f.orchestrator(), (result.value as { runId: string }).runId, "feature-exploration-context") as { fullPaths: readonly string[] };
+    expect(fullPaths.filter((path) => path.startsWith("src/modules/")).length).toBeGreaterThanOrEqual(15);
   }, 60_000);
 
   it("plans tests without executing commands or touching the source tree", async () => {

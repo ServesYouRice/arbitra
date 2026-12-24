@@ -1,6 +1,6 @@
 # Remaining work
 
-Updated December 23, 2026, on `main`. This file lists open work only, each item with its next step and its place in
+Updated December 24, 2026, on `main`. This file lists open work only, each item with its next step and its place in
 the order below; an item is deleted once it is done, and Git keeps its history. Run records and measurements are in
 [real-project runs](docs/qa/real-runs.md), phase status in the [completion plan](docs/completion-plan.md), the design
 review in the [design audit](docs/design-audit.md), the research behind the pipeline in [research](docs/research.md),
@@ -9,10 +9,13 @@ and how the project's own testing runs, the vendors' terms and how to pick the w
 
 ## State
 
-- **Releases:** v0.6.0 (December 22: the Windows exe, its SHA-256 and the source zip) is the latest: the folder chooser
-  inside the page, the models Claude Code and Codex list, Just go, the reworked Issues, Plan and Results pages, a short
-  summary, plans saved whole, dollar limits held before a call, Feature runs that settle, and the run safety part of
-  the December 12 review. Work continues on `main`; [`TESTERS.md`](TESTERS.md) is the testers' guide.
+- **Releases:** v0.6.1 (December 24: the Windows exe, its SHA-256 and the source zip) is the latest: likelier
+  duplicates asked about first and in any file, a usage limit that reset early seen within the hour, every try of a
+  call counted against its dollar limit, Feature calls that carry about twice the source, sleep left out of a run's
+  times, and dependencies past their known flaws. v0.6.0 (December 22) brought the folder chooser inside the page, the
+  models Claude Code and Codex list, Just go, the reworked Issues, Plan and Results pages, a short summary, plans
+  saved whole, dollar limits held before a call, Feature runs that settle, and the run safety part of the December 12
+  review. Work continues on `main`; [`TESTERS.md`](TESTERS.md) is the testers' guide.
 - **A social web app (Elixir and Next.js), November 1:** audited on v0.3.2 ([real runs](docs/qa/real-runs.md#the-runs)); its plan is in the owner's
   checkout, and the owner has started carrying it out. New projects come next: the owner would rather not run earlier ones again.
 - **memoria, November 10–11** (`run-bcd4fc1e`, 562 files, 87,971 lines by the run's preflight, tests left out):
@@ -75,13 +78,12 @@ and how the project's own testing runs, the vendors' terms and how to pick the w
 
 ## Order of work
 
-1. **Testers' reports:** a defect is shown by a failing test, fixed on `main` and released as a patch; a
-   request goes into the lists below. Next: a cheap run on the MacBook that lets it sleep once (keeping
-   awake, the sleep seen, its calls sent again and the two-minute wait were only faked in tests; Linux's
-   `systemd-inhibit` too). Left by the October 27 fixes: the CLI has no command for a new audit that
-   reuses a stopped run (its refusal names `run <config> --incremental <id>`); native-harness and batch-lane calls get
-   no sleep handling; stage and run times on the run page still count time asleep; the P20 premise driver does not keep
-   the computer awake.
+1. **Testers' reports:** a defect is shown by a failing test, fixed on `main` and released as a patch; a request
+   goes into the lists below. Next: a cheap run on the MacBook that lets it sleep once (keeping awake, the sleep
+   seen, its calls sent again, the two-minute wait and the sleep left out of the run's times were only faked in
+   tests; Linux's `systemd-inhibit` too). Left by the October 27 fixes: the CLI has no command for a new audit
+   that reuses a stopped run (its refusal names `run <config> --incremental <id>`); native-harness and
+   batch-lane calls get no sleep handling; the P20 premise driver does not keep the computer awake.
    Left by the December 21 fixes, which only Linux has run: in the next Windows exe, **Browse…** on a computer with a
    second drive or OneDrive, and **This computer** naming the models a signed-in Codex offers.
 2. **Measure first** (no model calls, or one cheap run): they decide what to cut before anything is built.
@@ -239,9 +241,13 @@ From the research review; each decides a cut or a build.
   Antigravity's limits hold as observed (Argon's own weekly limit, the others shared).
 - **A Feature run on a large project** (built November 30, feature-exploration and feature-review 1.1.0): whether an
   exploration and reviewers that may read more leave no limitation on a project of 1.0 MB, and what goes into
-  `outsideFacts` (nothing that a file states). Two things to decide from it: the shipped Feature templates size calls at
-  one byte a token (the audits set 2), so a stage carried 9 of 406 files; and an exploration, a Testing analysis and a
-  critic past the output ceiling still drop one record a call where a review now halves.
+  `outsideFacts` (nothing that a file states). A stage there carried 9 of 406 files; since December 24 the Feature
+  templates size calls at two bytes a token, as the audits do, which carries about twice as much, and the subscription
+  ones stop at 3M tokens instead of 1.5M. Read on the next one how many files a stage carries and what the run uses.
+  Two things to decide from it: whether the Feature templates' 128,000 tokens a call should rise towards what the models
+  hold (the subscription audits set 1M), and the Testing templates with them, which still size at one byte; and an
+  exploration, a Testing analysis and a critic past the output ceiling still drop one record a call where a review now
+  halves.
 - **Claude Code's cache on first calls:** 72 first calls in one run wrote 1.18M tokens and read none.
 - **Whether the critic still lacks its source** (`critic-result.citedSourceLeftOut`), if it stays: on veritra's
   227-task plan its 12 batches carried none of the 254 files the plan cites.
@@ -345,8 +351,6 @@ real runs' Summary and every other place measured 0 px at 390 px. It owns:
 - **Partial stages told the rest of the repository exists** and **a critic batched by task** are covered by the items
   above.
 - **Cheap verification steps answer "inconclusive":** keep them as context for the verifier, not as verdicts.
-- **Profile settings that change nothing:** `promptStyle`, `fewShotPolicy`, `documentPlacement`, `historyPolicy` and
-  the sampling defaults are set by the templates and ignored. Build them or remove them.
 - **A critique with degraded coverage blocks revision of all its items**; the spec suggests revising the accepted ones.
 - **Questions are not merged** on the `outlineInSections` path, nor across revision rounds.
 - **A pair check that stops at the output ceiling** is re-sent as segments up to 16 times.

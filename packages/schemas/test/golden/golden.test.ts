@@ -53,6 +53,14 @@ describe("canonical schema golden fixtures", () => {
     ]);
   });
 
+  it("keeps a saved profile's retired quirks as they were written, in the order a recorded call was hashed over", () => {
+    const quirks = { systemPromptSupport: "full", fewShotPolicy: "neutral", promptStyle: "xml", documentPlacement: "leading", historyPolicy: "round_trip_opaque",
+      samplingDefaults: { temperature: null, topP: null, topK: null }, greedyDecodingSafe: true, toolLoopLimit: 8, prefillSupported: true };
+    const saved = { ...fixture("model-profile.valid.json") as object, quirks };
+    expect(JSON.stringify(modelProfileSchema.parse(saved).quirks)).toBe(JSON.stringify(quirks));
+    expect(modelProfileSchema.safeParse({ ...saved, quirks: { ...quirks, magic: true } }).success).toBe(false);
+  });
+
   it("round-trips all Task IR address arrays without losing links", () => {
     const populated = taskIRSchema.parse(fixture("task-ir.valid.json"));
     const roundTripped = taskIRSchema.parse(JSON.parse(JSON.stringify(populated)) as unknown);

@@ -31,7 +31,7 @@ const profile = (independenceGroup: string, overrides: Record<string, unknown> =
   schemaVersion: 1, provider: "openai", modelId: "fixture-model", transport: "openai-responses", servedBy: null, family: "fixture", independenceGroup, capabilityTier: "frontier",
   supports: { tools: true, parallelToolCalls: true, structuredOutput: true, reasoning: true, promptCaching: true, batch: false, vision: false },
   limits: { contextTokens: null, maxOutputTokens: null }, effort: { supported: ["low", "medium", "high"], collapse: {}, params: {} },
-  quirks: { systemPromptSupport: "full", fewShotPolicy: "neutral", promptStyle: "markdown", documentPlacement: "leading", historyPolicy: "strip_reasoning", samplingDefaults: { temperature: null, topP: null, topK: null }, greedyDecodingSafe: true, toolLoopLimit: 8, prefillSupported: false },
+  quirks: { systemPromptSupport: "full", toolLoopLimit: 8 },
   structuredOutputDialect: "openai_strict", ...overrides,
 });
 const base = { schemaVersion: 1, scope: { kind: "repository" }, auditDepth: "balanced", consensusPolicy: "risk_weighted", maxConsensusRounds: 1, verification: {}, harness: { mode: "canonical" }, budgets: {}, security: {}, protocols: {}, promptOverrides: {}, contextPolicies: {} };

@@ -143,9 +143,9 @@ export function sleptSpans(events: readonly { readonly t: string; readonly from?
   return spans.map(({ from, to }) => ({ from: new Date(from).toISOString(), to: new Date(to).toISOString() }));
 }
 
-/** "The computer slept from 26 Oct, 10:37 to 26 Oct, 11:56; calls in flight were sent again." Null when it did not sleep. */
+/** "The computer slept from 26 Oct, 10:37 to 26 Oct, 11:56; calls in flight were sent again, and the run's time leaves the sleep out." Null when it did not sleep. */
 export function sleptWords(spans: readonly Slept[]): string | null {
-  return spans.length === 0 ? null : `The computer slept ${spans.map(({ from, to }) => `from ${formatTime(from)} to ${formatTime(to)}`).join(" and ")}; calls in flight were sent again.`;
+  return spans.length === 0 ? null : `The computer slept ${spans.map(({ from, to }) => `from ${formatTime(from)} to ${formatTime(to)}`).join(" and ")}; calls in flight were sent again, and the run's time leaves the sleep out.`;
 }
 
 /** Dollars as a person reads them: "$182" from a hundred up, "$3.40" below, "under $0.01" for less than a cent. */

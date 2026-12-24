@@ -36,12 +36,15 @@ interface Call { readonly paths: readonly string[]; readonly namespace: string; 
 const answer = (findings: readonly unknown[] = []): Body => ({ output_text: JSON.stringify({ findings, truncated: false, unexaminedDueToBudget: [], limitations: [] }) });
 const calling = (...calls: readonly { name: string; arguments: unknown }[]): Body => ({ output: calls.map((call, index) => ({ type: "function_call", call_id: `call-${index}`, name: call.name, arguments: JSON.stringify(call.arguments) })) });
 
-async function harness(reply: (call: Call) => Body, depthLabel?: string) {
+/** The quirks its template carried when a run was pinned to 2.0.0; a saved run still has the ones nothing reads. */
+const SAVED_QUIRKS = { systemPromptSupport: "full", fewShotPolicy: "neutral", promptStyle: "markdown", documentPlacement: "leading", historyPolicy: "strip_reasoning", samplingDefaults: { temperature: null, topP: null, topK: null }, greedyDecodingSafe: true, toolLoopLimit: 8, prefillSupported: false };
+
+async function harness(reply: (call: Call) => Body, depthLabel?: string, quirks?: typeof SAVED_QUIRKS) {
   const root = await mkdtemp(join(tmpdir(), "arbitra-discovery-reading-")); directories.push(root);
   const example = runConfigSchema.parse(JSON.parse(await readFile(new URL("../../../examples/audit-balanced.json", import.meta.url), "utf8")));
   const profile = example.models["auditor-a"];
   if (profile === undefined) throw new Error("FIXTURE_PROFILE_ABSENT");
-  const config = runConfigSchema.parse({ ...example, ...(depthLabel === undefined ? {} : { auditDepth: depthLabel }), models: { "auditor-a": profile }, workflow: { modelExecution: {
+  const config = runConfigSchema.parse({ ...example, ...(depthLabel === undefined ? {} : { auditDepth: depthLabel }), models: { "auditor-a": quirks === undefined ? profile : { ...profile, quirks } }, workflow: { modelExecution: {
     endpoints: [{ id: "primary", providerId: "openai", transport: "openai-responses", endpoint: "https://fixture.example/v1", apiKeyEnvVar: "FIXTURE_KEY" }],
     modelEndpoints: { "auditor-a": "primary" }, maximumOutputTokens: 500, maximumTokens: 1_000_000, timeoutMs: 1_000, maximumRetries: 0, maximumOutputRepairs: 0,
     rateLimits: { openai: { rpm: 1_000, tpm: 10_000_000, maxConcurrent: 4 } },
@@ -69,7 +72,7 @@ const protocolAt = (version: string) => new ProtocolRegistry(bundledProtocolCont
 
 describe("a run pinned to production-audit 2.0.0", () => {
   it("sends byte for byte the requests it sent, and keeps every activity's identity", async () => {
-    const { store, requests, model } = await harness(({ toolOutputs }) => toolOutputs.length === 0 ? calling({ name: "repo_read_file", arguments: { path: "server/rooms.ts" } }, { name: "repo_search", arguments: { query: "deleteRoom" } }) : answer());
+    const { store, requests, model } = await harness(({ toolOutputs }) => toolOutputs.length === 0 ? calling({ name: "repo_read_file", arguments: { path: "server/rooms.ts" } }, { name: "repo_search", arguments: { query: "deleteRoom" } }) : answer(), undefined, SAVED_QUIRKS);
     await discoverWithModel({ auditorId: "auditor-a", modelProfileId: "auditor-a", snapshot: repository, activities: perFile(model), store, signal: new AbortController().signal, maximumInputTokens: 15_000, protocol: await protocolAt("2.0.0") });
     const artifacts = await store.listArtifacts();
     const identities = await Promise.all(artifacts.filter(({ kind }) => /^model-activity-[0-9a-f]{64}$/u.test(kind)).map(async ({ kind, artifactId }) => {

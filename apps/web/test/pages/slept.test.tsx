@@ -36,7 +36,7 @@ describe("a run the computer slept through", () => {
     // Two suspends a dark wake apart are one sleep.
     stream.emit({ t: "host_suspended", runId: "run-1", from: "2026-10-26T15:26:02.000Z", to: "2026-10-26T15:41:10.000Z" });
     stream.emit({ t: "host_suspended", runId: "run-1", from: "2026-10-26T15:41:40.000Z", to: "2026-10-26T18:55:06.000Z" });
-    await waitFor(() => { expect(screen.getByText(`The computer slept from ${formatTime("2026-10-26T15:26:02.000Z")} to ${formatTime("2026-10-26T18:55:06.000Z")}; calls in flight were sent again.`)).toBeTruthy(); });
+    await waitFor(() => { expect(screen.getByText(`The computer slept from ${formatTime("2026-10-26T15:26:02.000Z")} to ${formatTime("2026-10-26T18:55:06.000Z")}; calls in flight were sent again, and the run's time leaves the sleep out.`)).toBeTruthy(); });
   });
 
   it("reads the sleeps from the run's events as the run report does", () => {
