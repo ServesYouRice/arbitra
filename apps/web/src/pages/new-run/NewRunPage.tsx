@@ -24,7 +24,7 @@ import { chooseDepth, chooseLineup, justGoDraft } from "./just-go.js";
 import { antigravityState, missingClis, offeredModels, ThisComputer, type DetectedEnvironment } from "./ThisComputer.js";
 import type { UsageWindows, WindowsState } from "./windows.js";
 import { ChangeModels } from "./ChangeModels.js";
-import { withSyncedFallbacks, withUsageLimitFallbacks } from "./fallback.js";
+import { droppedLimits, withSyncedFallbacks, withUsageLimitFallbacks, type DroppedLimit } from "./fallback.js";
 import { WhenRunOut } from "./WhenRunOut.js";
 import { MoreOptions, optionsSummary } from "./MoreOptions.js";
 import { FeatureFields, TestingFields } from "./ModeFields.js";
@@ -75,11 +75,17 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
   const listing = useLoaded<GraphListing>("workflows", () => apis.workflows.list());
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [draft, setStoredDraft] = useState<Draft>(SCRIPTED_AUDIT);
+  // The lineup, with the dollar limits a change took away: they change together, so none goes without a word.
+  const [{ draft, dropped }, setStored] = useState<{ readonly draft: Draft; readonly dropped: readonly DroppedLimit[] }>({ draft: SCRIPTED_AUDIT, dropped: [] });
   // The models this machine's CLIs list, once read: a Gemini model's fallback is one of Antigravity's.
   const offeredRef = useRef<OfferedModels>({});
   // Every change goes through here, so a model's fallback follows the depth, model or effort chosen for it.
-  const setDraft = useMemo(() => (next: SetStateAction<Draft>): void => setStoredDraft((current) => withSyncedFallbacks(typeof next === "function" ? next(current) : next, offeredRef.current)), []);
+  const setDraft = useMemo(() => (next: SetStateAction<Draft>): void => setStored((current) => {
+    const changed = withSyncedFallbacks(typeof next === "function" ? next(current.draft) : next, offeredRef.current);
+    return { draft: changed, dropped: droppedLimits(current.dropped, current.draft, changed) };
+  }), []);
+  // Another lineup in its place, loaded or imported, has its own limits: none was taken away.
+  const replaceDraft = useMemo(() => (next: Draft): void => setStored({ draft: withSyncedFallbacks(next, offeredRef.current), dropped: [] }), []);
   // The project starts empty: the server's own folder is not a project (inventory, October 25, 2026).
   const [repository, setRepository] = useState("");
   const [check, setCheck] = useState<Checked | null>(null);
@@ -118,7 +124,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
     let active = true;
     setQuick(from === null && graph === null);
     setLoadError(null); setCheck(null); setFailure([]); setNotice(null); setNaming(null); readAnyway.current = new Set(); checkAdded.current = new Set(); testsChosen.current = false; imported.current = false;
-    void startingPoint(from, graph, apis).then((value) => { if (!active) return; setLoaded(value); setDraft(value.draft); if (value.repository !== undefined) setRepository(value.repository); }, (cause: unknown) => { if (active) setLoadError(message(cause)); });
+    void startingPoint(from, graph, apis).then((value) => { if (!active) return; setLoaded(value); replaceDraft(value.draft); if (value.repository !== undefined) setRepository(value.repository); }, (cause: unknown) => { if (active) setLoadError(message(cause)); });
     return () => { active = false; };
   }, [from, graph, apis]);
 
@@ -331,7 +337,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
       const value: unknown = JSON.parse(await file.text());
       if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("the file is not a JSON object");
       imported.current = true; checkAdded.current = new Set();
-      setDraft(value as Draft); setNotice(`imported ${file.name}`);
+      replaceDraft(value as Draft); setNotice(`imported ${file.name}`);
     } catch (cause) { setFailure([`import failed · ${message(cause)}`]); }
   };
   const onSuggestion = (path: string, leave: boolean): void => {
@@ -444,6 +450,8 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
 
     <section aria-label="start" className="start-bar" id="start" tabIndex={-1}>
       <Readiness project={project} checking={checking || !fresh} error={checkError} result={fresh ? result : null} open={open} fillIn={mode === "audit" ? "thorough" : "what"} lines={read?.lines ?? null} missing={missing} />
+      {dropped.length === 0 ? null : <div aria-label="dollar limits removed" className="state" data-state="attention" role="status">{dropped.map(({ alias, model, usd }) => <p key={alias}>
+        The ${usd.toLocaleString("en")} limit on {model} ({alias}) was removed: a change took that model off its API key. If a model goes through an API key again, set its limit again under “when a model runs out”.</p>)}</div>}
       <div className="actions">
         {/* While visibly blocked, the primary action re-checks instead of pretending Start can run; Start still validates server-side. */}
         {visiblyBlocked ? <button className="button button--primary" disabled={busy !== null} type="button" onClick={recheck}>Check again</button>

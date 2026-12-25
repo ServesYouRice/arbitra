@@ -4,6 +4,7 @@ import type { TransportUsage } from "@arbitra/providers/transport-contract.js";
 import type { ModelRouteReason } from "@arbitra/core/runner/events.js";
 import type { RunConfig } from "@arbitra/schemas/config.js";
 import { DEFAULT_FALLBACK_WAIT_MS, type ProviderExecution } from "@arbitra/schemas/provider-execution.js";
+import { committedUsd } from "./dollar-limit.js";
 import type { RunStore } from "./run-store.js";
 
 /** The artifact that holds a run's spend by profile and the switches its profiles made. */
@@ -256,8 +257,7 @@ export class ModelRoutes {
   #capReached(profile: string, call = 0): boolean {
     const cap = this.execution.maximumCostUsd?.[profile];
     if (cap === undefined) return false;
-    const state = this.#state ?? EMPTY;
-    const committed = (state.spentUsd[profile] ?? 0) + (state.uncertainUsd?.[profile] ?? 0) + (state.reservedUsd?.[profile] ?? 0);
+    const committed = committedUsd(this.#state ?? EMPTY, profile);
     return call > 0 ? committed + call > cap + 1e-9 : committed >= cap;
   }
 

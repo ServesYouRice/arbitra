@@ -9,6 +9,8 @@ export default defineConfig({
     "elkjs": fileURLToPath(new URL("./node_modules/elkjs/lib/elk.bundled.js", import.meta.url)),
     "@arbitra/schemas/glyphs": fileURLToPath(new URL("../../packages/schemas/src/glyphs.ts", import.meta.url)),
     "@arbitra/schemas/http-control-plane": fileURLToPath(new URL("../../packages/schemas/src/http-control-plane.ts", import.meta.url)),
+    // What a dollar limit has left, shared with the runtime that keeps it; the module imports nothing.
+    "@arbitra/runtime/dollar-limit.js": fileURLToPath(new URL("../../packages/runtime/src/dollar-limit.ts", import.meta.url)),
     // The rules that read a failure's kind, shared with the server's run helper; the module imports nothing.
     "@arbitra/runtime/failure-kinds.js": fileURLToPath(new URL("../../packages/runtime/src/failure-kinds.ts", import.meta.url)),
     // How a leave-out is read, shared with the snapshot so New run counts what a run reads; the module imports nothing.
