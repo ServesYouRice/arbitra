@@ -49,7 +49,10 @@ import { validateBatchLanes } from "./model-batch-lane.js";
 import { relatedSourceFinder, type RelatedSource } from "./verification-context.js";
 import { compareSemver } from "@arbitra/protocols/versioning.js";
 import { ProviderUsageLimitError } from "@arbitra/providers/runtime.js";
+import { FinderWaits } from "./finder-waits.js";
+import { SYSTEM_WAIT_CLOCK } from "./limit-waits.js";
 import { limitedWords, OptionalSteps, secondOpinionStandIns } from "./optional-steps.js";
+import { hasUsageRoom, vendorOf } from "./usage-windows.js";
 
 interface ModelStageInput<T> { activityId: string; modelProfileId: string; signal: AbortSignal; protocol: string; instruction: string; input: unknown; schema: { parse(value: unknown): T }; jsonSchema: unknown; preferredPaths?: readonly string[];
   /** The checking stage this call belongs to; its effort may be set apart from the audit's (`stageEffort`). */
@@ -214,6 +217,8 @@ export class ModelAuditPipeline {
   readonly #leftOut: Set<string>;
   /** The optional steps that went to another model, or on without one, when their model's allowance was out. */
   readonly #optional: OptionalSteps;
+  /** The finders out of their allowance, whose calls wait for the reset while another finder is at work. */
+  readonly #finders: FinderWaits;
   /** One finder is left out at a time, so two out together cannot both go when only one may. */
   #leaving: Promise<unknown> = Promise.resolve();
   /** Why each finder this process left out was left out, for the units of it still in flight. */
@@ -227,6 +232,8 @@ export class ModelAuditPipeline {
     this.#leftOut = new Set(context.leftOut ?? []);
     this.#optional = new OptionalSteps(context.store, providerExecutionSchema.parse(config.workflow["modelExecution"]).fallbackWaitMs ?? DEFAULT_FALLBACK_WAIT_MS);
     this.#activities = new ModelHarness(new ModelActivities(context.store, config, options, units?.seed, context.leftOut), config, context.snapshot, context.store);
+    this.#finders = new FinderWaits({ store: context.store, clock: options.waitClock ?? SYSTEM_WAIT_CLOCK, finders: context.auditors.map(({ auditorId }) => auditorId), needed: (auditorId) => !this.#mayLeaveOut(auditorId),
+      hasRoom: async (auditorId) => { const vendor = this.#subscriptionVendor(auditorId); return vendor !== null && await (options.hasUsageRoom ?? hasUsageRoom)(vendor); } });
     this.#units = units === undefined ? undefined : new DiscoveryUnits(context.store, config, context.snapshot, units.identity, units.seed);
     this.#peerReviewSeed = units?.seed?.contract.peerReviewSeed ?? undefined;
     // The audit's critic follows the narrower protocol unless the run selects another version. It is a default, not a
@@ -242,21 +249,35 @@ export class ModelAuditPipeline {
       ...(this.#answerCheckSetting().on ? ["answer-check"] : [])].map((id) => this.#protocols.resolve(id)));
   }
 
-  async discover(auditorId: string, signal: AbortSignal) {
+  discover(auditorId: string, signal: AbortSignal) { return this.#finders.run(auditorId, () => this.#discover(auditorId, signal)); }
+
+  async #discover(auditorId: string, signal: AbortSignal) {
     const protocol = await this.#protocols.resolve("production-audit");
     const execution = providerExecutionSchema.parse(this.config.workflow["modelExecution"]);
     const contextLimit = Math.min(execution.maximumContextTokens ?? 128_000, execution.maximumDiscoveryTokens ?? Number.POSITIVE_INFINITY, this.config.models[auditorId]?.limits.contextTokens ?? Number.POSITIVE_INFINITY);
     // A unit is sized at one byte a token whatever the run counts for later stages (estimatedBytesPerToken): the
     // size of a unit is how finely the audit reads the source, and a larger one is a different audit.
-    // A finder the run can go on without (two others stay, and it holds no role but the variant search) is left out
-    // once its allowance is out for longer than the run waits: its answered units stand and the rest are its gaps.
+    // A finder whose allowance is out waits for its reset while another finder is at work (FinderWaits). Once none is, a
+    // finder the run can go on without (two others stay, and it holds no role but the variant search) is left out when
+    // the others have finished: its answered units stand and the rest are its gaps.
     const invoke = async <T>(request: ModelActivityRequest<T>): Promise<T> => {
-      try { return await this.#activities.invoke(request); }
-      catch (error) {
-        if (!(error instanceof ProviderUsageLimitError) || signal.aborted || this.#activities.waitsFor(auditorId, error)) throw error;
-        const words = await this.#leaveOut(auditorId, error);
-        if (words === null) throw error;
-        throw new ProviderInvocationFailure(`${FINDER_LEFT_OUT}: ${auditorId} was left out of the run: ${words}`, 0, "LEFT_OUT", FINDER_LEFT_OUT);
+      for (let limit = this.#finders.limitOf(auditorId);;) {
+        if (limit !== undefined) {
+          const held = await this.#finders.hold(auditorId, limit, signal);
+          if (held.next === "cancelled") throw new ProviderInvocationFailure("Provider request cancelled while it waited for its usage limit to reset", 0, "CANCELLED");
+          if (held.next === "paused") throw held.error;
+          if (held.next === "alone") {
+            if (signal.aborted || this.#activities.waitsFor(auditorId, limit)) throw limit;
+            const words = await this.#leaveOut(auditorId, limit);
+            if (words === null) throw limit;
+            throw new ProviderInvocationFailure(`${FINDER_LEFT_OUT}: ${auditorId} was left out of the run: ${words}`, 0, "LEFT_OUT", FINDER_LEFT_OUT);
+          }
+        }
+        try { return await this.#activities.invoke(request); }
+        catch (error) {
+          if (!(error instanceof ProviderUsageLimitError) || signal.aborted) throw error;
+          limit = error;
+        }
       }
     };
     const activities = { invoke, estimateInitialTokens: (request: ModelActivityRequest<unknown>) => this.#activities.estimateInitialTokens(request, 1),
@@ -1515,8 +1536,7 @@ export class ModelAuditPipeline {
   #leaveOut(auditorId: string, error: ProviderUsageLimitError): Promise<string | null> {
     const leaving = this.#leaving.then(async () => {
       if (this.#leftOut.has(auditorId)) return this.#leftOutWords.get(auditorId) ?? `${auditorId} was left out`;
-      const held = Object.entries(this.#roles).filter(([role, id]) => id === auditorId && role !== "variantSearcher");
-      if (held.length > 0 || this.context.auditors.filter(({ auditorId: id }) => !this.#leftOut.has(id) && id !== auditorId).length < 2) return null;
+      if (!this.#mayLeaveOut(auditorId)) return null;
       const words = limitedWords(this.config, auditorId, await this.#optional.limited(auditorId, error));
       this.#leftOut.add(auditorId); this.#leftOutWords.set(auditorId, words);
       this.#activities.leaveOut(auditorId);
@@ -1527,6 +1547,17 @@ export class ModelAuditPipeline {
     });
     this.#leaving = leaving.catch(() => undefined);
     return leaving;
+  }
+  /** Whether the run can go on without a finder: two others at least stay, and it holds no role but the variant search. */
+  #mayLeaveOut(auditorId: string): boolean {
+    return !Object.entries(this.#roles).some(([role, id]) => id === auditorId && role !== "variantSearcher")
+      && this.context.auditors.filter(({ auditorId: id }) => !this.#leftOut.has(id) && id !== auditorId).length >= 2;
+  }
+  /** The vendor whose usage window a finder's calls take from; null for an API key, and for a subscription that shows no window. */
+  #subscriptionVendor(auditorId: string): "codex" | "claude" | null {
+    const execution = providerExecutionSchema.parse(this.config.workflow["modelExecution"]);
+    const endpoint = execution.endpoints.find(({ id }) => id === execution.modelEndpoints[auditorId]);
+    return endpoint !== undefined && "auth" in endpoint && endpoint.auth === "subscription_login" ? vendorOf(endpoint.transport) : null;
   }
   /** The accepted issues the plan covers: all of them, or those of at least the run's minimum severity. Anthropic's
    * reviewers rank and fix the most important first; the plan and its critic cost grow with every task. */

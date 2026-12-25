@@ -33,7 +33,8 @@ const EMPTY: OptionalStepState = Object.freeze({ schemaVersion: 1, limited: {}, 
  * that resets within `fallbackWaitMs` (ModelActivities), while the run's other work goes on, and not when the step is
  * no longer needed (a finder left out stops waiting at once). Else, or when the limit is met again after that wait,
  * the profile's fallback answers when it has one (ModelRoutes); else the step goes to another model where it has a
- * stand-in, or the run goes on without it. Each
+ * stand-in, or the run goes on without it. A finder goes only once the others have finished: until then its calls wait
+ * for the reset, which holds nothing (FinderWaits). Each
  * move is recorded in the run (this artifact) and as an `optional_step_limited` event, once for each step, model and
  * stand-in, and a model found out is not asked again until its reset, so a resume keeps the decision.
  *
