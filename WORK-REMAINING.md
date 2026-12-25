@@ -81,8 +81,7 @@ and how the project's own testing runs, the vendors' terms and how to pick the w
 1. **Testers' reports:** a defect is shown by a failing test, fixed on `main` and released as a patch; a request
    goes into the lists below. Next: a cheap run on the MacBook that lets it sleep once (keeping awake, the sleep
    seen, its calls sent again, the two-minute wait and the sleep left out of the run's times were only faked in
-   tests; Linux's `systemd-inhibit` too). Left by the October 27 fixes: the CLI has no command for a new audit
-   that reuses a stopped run (its refusal names `run <config> --incremental <id>`); native-harness and
+   tests; Linux's `systemd-inhibit` too). Left by the October 27 fixes: native-harness and
    batch-lane calls get no sleep handling; the P20 premise driver does not keep the computer awake.
    Left by the December 21 fixes, which only Linux has run: in the next Windows exe, **Browse…** on a computer with a
    second drive or OneDrive, and **This computer** naming the models a signed-in Codex offers.

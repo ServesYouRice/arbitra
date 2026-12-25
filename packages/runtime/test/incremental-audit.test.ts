@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runConfigSchema, type RunConfig } from "@arbitra/schemas/config.js";
 import type { CanonicalIssueSet } from "@arbitra/workflow/nodes/canonical-issues.js";
@@ -276,7 +277,7 @@ describe("incremental and repeat audits", () => {
     expect((await orchestrator.artifacts(failedBase.runId)).filter(({ kind }) => kind.startsWith("discovery-unit-"))).toHaveLength(4);
     await f.write({ "pkg/gamma.ts": baseTree["pkg/gamma.ts"].replace("gamma context line 5 ", "gamma context line five ") });
     await expect(orchestrator.resume(failedBase.runId)).rejects.toMatchObject({ statusCode: 409,
-      message: `RUN_REPOSITORY_CHANGED:${failedBase.runId}: the repository no longer holds the files the run read. Put them back as they were to resume it, or start an incremental audit of the project as it is now with this run as its base (run <config> --incremental ${failedBase.runId}), which reuses the discovery it finished. 1 file changed since the run read them (1 changed): changed pkg/gamma.ts` });
+      message: `RUN_REPOSITORY_CHANGED:${failedBase.runId}: the repository no longer holds the files the run read. Put them back as they were to resume it, or start an incremental audit of the project as it is now with this run as its base and its settings (start-incremental ${failedBase.runId}), which reuses the discovery it finished. 1 file changed since the run read them (1 changed): changed pkg/gamma.ts` });
     const before = await runDigest(f.root, failedBase.runId);
     f.calls.length = 0;
     // The way on the refusal names: a new audit of the project as it is now, with the failed run's own settings and the run as its base.
@@ -296,6 +297,37 @@ describe("incremental and repeat audits", () => {
     expect(report.savedWork.discoveryUnits).toEqual({ total: 6, reused: 2, regenerated: 4 });
     expect(await issues(orchestrator, started.runId)).toEqual(["Unchecked parse alpha|accepted|CONFIRMED|2", "Unchecked parse beta|accepted|CONFIRMED|2", "Unchecked parse gamma|accepted|CONFIRMED|2"]);
     expect(await orchestrator.summary(started.runId)).toMatchObject({ incremental: { baseRunId: failedBase.runId, baseState: "FAILED", strategy: "incremental" } });
+  });
+
+  // The refusal named `run <config> --incremental <id>`, which needs a configuration file (a run started in the app has
+  // none) and audits the folder the CLI is opened in: the project only when arbitra was opened there.
+  it("starts the new audit a refused resume names through the CLI core, with the stopped run's own settings and folder", async () => {
+    const f = await fixture(baseTree);
+    const openedIn = await mkdtemp(join(tmpdir(), "arbitra-opened-in-"));
+    cleanups.push(() => rm(openedIn, { recursive: true, force: true }));
+    const orchestrator = f.orchestrator({ repository: openedIn });
+    f.fail("src/alpha.ts");
+    // As New run starts a run for a folder picked in the app: the run records the folder and the settings.
+    const stopped = await orchestrator.start(f.config, f.root);
+    expect((await orchestrator.wait(stopped.runId)).state).toBe("FAILED");
+    f.recover();
+    await f.write({ "pkg/gamma.ts": baseTree["pkg/gamma.ts"].replace("gamma context line 5 ", "gamma context line five ") });
+    await expect(orchestrator.resume(stopped.runId)).rejects.toMatchObject({ statusCode: 409, message: expect.stringContaining(`(start-incremental ${stopped.runId})`) as unknown });
+    f.calls.length = 0;
+    const cli = orchestratorCore(orchestrator);
+    const result = await cli.startIncremental(stopped.runId);
+    expect(result.value).toMatchObject({ state: "COMPLETED" });
+    const { runId } = result.value as { runId: string };
+    expect(runId).not.toBe(stopped.runId);
+    expect((await orchestrator.overview(runId)).configuration).toEqual(incremental(f.config, stopped.runId));
+    const report = (await cli.incremental(runId)).value as Report;
+    expect(report).toMatchObject({ baseRunId: stopped.runId, baseState: "FAILED", strategy: "incremental", fallbackReasons: [], changedPaths: { added: [], removed: [], modified: ["pkg/gamma.ts"] } });
+    expect(report.savedWork.discoveryUnits).toEqual({ total: 6, reused: 2, regenerated: 4 });
+    expect(f.calls.filter(({ stage }) => stage === "discovery").map(({ activity }) => activity).sort()).toEqual(["auditor-a:pkg/gamma.ts", "auditor-a:src/alpha.ts", "auditor-b:pkg/gamma.ts", "auditor-b:src/alpha.ts"]);
+    // A run that is not there starts nothing.
+    const before = (await orchestrator.runIds()).length;
+    await expect(cli.startIncremental("run-absent")).rejects.toMatchObject({ statusCode: 404, message: "INCREMENTAL_BASE_ABSENT:run-absent" });
+    expect((await orchestrator.runIds()).length).toBe(before);
   });
 
   it("falls back to a full audit from a base this arbitra is still running, and records why", async () => {

@@ -61,6 +61,15 @@ export function orchestratorCore(orchestrator: Orchestrator) {
     };
   };
 
+  /** A start refused by the preflight is a system failure that names each error; nothing was started. */
+  const preflighted = async (start: () => Promise<CoreCommandResult>): Promise<CoreCommandResult> => {
+    try { return await start(); }
+    catch (error) {
+      if (!(error instanceof PreflightError)) throw error;
+      return { disposition: "system_failure", reasons: ["preflight_failed", ...error.diagnostics.filter(({ severity }) => severity === "error").map(({ code }) => code)], value: { diagnostics: error.diagnostics } };
+    }
+  };
+
   return {
     async applyRequirementsRevision(runId: string, artifactId: string): Promise<CoreCommandResult> {
       return { disposition: "passed", value: await orchestrator.applyRequirementsRevision(runId, artifactId) };
@@ -123,13 +132,22 @@ export function orchestratorCore(orchestrator: Orchestrator) {
 
     /** `options.incremental` is the same request `POST /runs` accepts; it overrides the configuration's. */
     async run(configPath: string, options: { readonly incremental?: { readonly baseRunId: string } } = {}): Promise<CoreCommandResult> {
-      try {
+      return preflighted(async () => {
         const { runId, state } = await orchestrator.run(withIncrementalBase(await load(configPath), options.incremental));
         return completed(runId, state);
-      } catch (error) {
-        if (!(error instanceof PreflightError)) throw error;
-        return { disposition: "system_failure", reasons: ["preflight_failed", ...error.diagnostics.filter(({ severity }) => severity === "error").map(({ code }) => code)], value: { diagnostics: error.diagnostics } };
-      }
+      });
+    },
+
+    /**
+     * `start-incremental <base-run-id>`: the new Audit `POST /runs/:id/incremental` starts, waited for as `run` waits.
+     * It takes the base's own settings and folder, where `run <config> --incremental` takes a configuration file and
+     * audits the folder the CLI is opened in: a run started in the app has no such file, and its project is another folder.
+     */
+    async startIncremental(baseRunId: string): Promise<CoreCommandResult> {
+      return preflighted(async () => {
+        const { runId } = await orchestrator.startIncremental(baseRunId);
+        return completed(runId, (await orchestrator.wait(runId)).state);
+      });
     },
 
     /** `audit --preset ... --full` runs the preset without a saved configuration file. */

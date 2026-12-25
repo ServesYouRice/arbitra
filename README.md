@@ -51,7 +51,8 @@ endpoint and role binding, and the preflight checks that run before any spend.
   variants of the confirmed issues are switches, off by default. The saved plan checks its
   own premises before each task (`check-premises.mjs`) and the results recorded after each
   (`check-results.mjs`). It can reuse unchanged work from a
-  prior run, also the finished part of one that stopped (`--incremental`), and can run
+  prior run, also the finished part of one that stopped (`--incremental`, or
+  `start-incremental <run-id>` with that run's own settings), and can run
   operator-authored workflow graphs saved from the web editor.
 - **Feature** runs durable requirements checkpoints, risk-directed review, planning and an
   exportable implementation handoff; see [`docs/workflows.md`](docs/workflows.md#feature-mode).

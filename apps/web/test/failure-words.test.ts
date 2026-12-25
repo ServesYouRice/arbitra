@@ -70,7 +70,7 @@ describe("what a failure means for the person", () => {
 
   // Observed live (October 27, 2026, v0.3.1, macOS): the edited files had to be found with `find -newer`.
   it("reads the files a refused resume names as changed, as the control plane answers it", () => {
-    const refusal = "RUN_REPOSITORY_CHANGED:run-1: the repository no longer holds the files the run read. Put them back as they were to resume it, or start an incremental audit of the project as it is now with this run as its base (run <config> --incremental run-1), which reuses the discovery it finished.";
+    const refusal = "RUN_REPOSITORY_CHANGED:run-1: the repository no longer holds the files the run read. Put them back as they were to resume it, or start an incremental audit of the project as it is now with this run as its base and its settings (start-incremental run-1), which reuses the discovery it finished.";
     expect(changedFiles(`${refusal} 3 files changed since the run read them (1 changed, 1 added, 1 removed): changed README.md, added docs/a, b.md, removed scripts/old.sh (RUN_API_409)`)).toEqual({ total: 3, more: 0,
       files: [{ path: "README.md", change: "changed" }, { path: "docs/a, b.md", change: "added" }, { path: "scripts/old.sh", change: "removed" }] });
     const many = Array.from({ length: 10 }, (_, index) => `changed src/${index}.ts`).join(", ");

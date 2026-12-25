@@ -682,7 +682,7 @@ export class Orchestrator {
     if (snapshotDigest(snapshot) !== storedContext.repositoryDigest) {
       // A model Audit's finished discovery is not lost with it: a new run of the project as it is now reuses it.
       throw await repositoryChanged(store, snapshot, storedContext.modelConfiguration?.mode === "audit" && storedContext.replaySourceRunId === undefined
-        ? `Put them back as they were to resume it, or start an incremental audit of the project as it is now with this run as its base (run <config> --incremental ${runId}), which reuses the discovery it finished.`
+        ? `Put them back as they were to resume it, or start an incremental audit of the project as it is now with this run as its base and its settings (start-incremental ${runId}), which reuses the discovery it finished.`
         : "Put them back as they were to resume it, or start a new run of the project as it is now.");
     }
     if (storedContext.modelConfiguration !== undefined) await this.#recordEnvironmentChange(store, storedContext.modelConfiguration);

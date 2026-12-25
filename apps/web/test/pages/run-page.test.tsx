@@ -349,7 +349,7 @@ describe("the run page", () => {
   // answered 500, and the way on was to put them back or start over, losing every finished part.
   it("names the files that changed when a resume is refused, and starts a new audit that reuses what the run finished", async () => {
     stubBrowser();
-    const refusal = "RUN_REPOSITORY_CHANGED:run-1: the repository no longer holds the files the run read. Put them back as they were to resume it, or start an incremental audit of the project as it is now with this run as its base (run <config> --incremental run-1), which reuses the discovery it finished. 12 files changed since the run read them (11 changed, 1 added): "
+    const refusal = "RUN_REPOSITORY_CHANGED:run-1: the repository no longer holds the files the run read. Put them back as they were to resume it, or start an incremental audit of the project as it is now with this run as its base and its settings (start-incremental run-1), which reuses the discovery it finished. 12 files changed since the run read them (11 changed, 1 added): "
       + [...Array.from({ length: 9 }, (_, index) => `changed scripts/step-${index}.sh`), "added docs/INSTALL.md"].join(", ") + " and 2 more";
     const calls = stubControlPlane({ "GET /runs/run-1": resource({ state: "FAILED", resumable: true }), "GET /runs/run-1/overview": modelOverview({ state: "FAILED", reason: "ProviderInvocationFailure: Provider openai failed after 3 attempts (TIMEOUT: Provider stage timed out after 900000ms)", gate: null }),
       "GET /runs/run-1/progress": finishedProgress({ state: "FAILED" }), "POST /runs/run-1/resume": () => json({ statusCode: 409, error: "REQUEST_FAILED", message: refusal }, 409),
