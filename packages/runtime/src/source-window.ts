@@ -33,13 +33,13 @@ function headerEnd(lines: readonly string[]): number {
   return last;
 }
 
-export interface SourceWindow {
+export type SourceWindow = {
   /** The window's lines under their original numbers, each run of lines left out marked where it was. */
   readonly content: string;
   readonly window: { readonly lines: number; readonly note: string;
     /** The file's definitions that span more than a line, as "<startLine>-<endLine> <name>" ("+" after a range whose body runs on). */
     readonly outline: readonly string[]; readonly outlineLeftOut?: number };
-}
+};
 
 /**
  * A large cited file as a window: its header, every cited span whole with `WINDOW_MARGIN_LINES` either side and the
@@ -72,4 +72,4 @@ export function sourceWindow(path: string, content: string, cited: readonly Sour
 }
 
 /** What a question that carries a window is told, after its instruction. */
-export const WINDOW_RULE = " A large file may be supplied as a window (its entry then says `window`):the file's first lines, every cited span with the code around it, and an outline of the file's definitions with their line ranges, all under the file's own line numbers, with each run of lines left out marked where it was, as \"(lines 120 to 480 omitted)\". Lines left out are not evidence either way: do not confirm or reject on what they might hold. Read them with the source tools first, and answer STILL_NEEDS_VERIFICATION, naming the lines, when you could not.";
+export const WINDOW_RULE = " A large file may be supplied as a window (its entry then says `window`): the file's first lines, every cited span with the code around it, and an outline of the file's definitions with their line ranges, all under the file's own line numbers, with each run of lines left out marked where it was, as \"(lines 120 to 480 omitted)\". Lines left out are not evidence either way: do not confirm or reject on what they might hold. Read them with the source tools first, and answer STILL_NEEDS_VERIFICATION, naming the lines, when you could not.";

@@ -2249,7 +2249,9 @@ describe("composed model audits", () => {
     const prompts = new Map(await Promise.all(artifacts.filter(({ kind, nodeId }) => kind.startsWith("compiled-prompt-") && nodeId?.startsWith("verification/") === true).map(async ({ artifactId, nodeId }) => [nodeId ?? "", (await read<{ text: string }>(artifactId)).text] as const)));
     const fallbacks = await Promise.all(artifacts.filter(({ kind }) => kind.startsWith("verification-window-fallback-")).map(({ artifactId }) => read<{ activityId: string; candidateIds: string[]; askedAgainAs: string[]; firstOutcomes: (string | null)[] }>(artifactId)));
     const severities = new Map((await read<{ issues: { candidateId: string; severity: string }[] }>(artifacts.find(({ kind }) => kind === "canonical-issues")?.artifactId ?? "")).issues.map(({ candidateId, severity }) => [candidateId, severity]));
-    const results = await read<{ candidateId: string; outcome: string; activityId?: string }[]>(artifacts.find(({ kind }) => kind === "verification-results")?.artifactId ?? "");
+    // Each issue's verdict with the activity that gave it, as the verification operations record them.
+    const operations = await read<{ candidateId: string; verification: { result: string; activityId: string } }[]>(artifacts.find(({ kind }) => kind === "verification-operations")?.artifactId ?? "");
+    const results = operations.map(({ candidateId, verification: answered }) => ({ candidateId, outcome: answered.result, activityId: answered.activityId }));
     const pinned = await read<{ protocolVersion: string }>(artifacts.find(({ kind }) => kind === "model-protocol-targeted-verification")?.artifactId ?? "");
     // What a prompt carries of a.ts: the entry of its input's repository.
     const cited = (prompt: string) => {
