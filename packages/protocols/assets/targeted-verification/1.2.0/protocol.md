@@ -8,4 +8,6 @@ The question may carry `relatedSource`: excerpts of files the findings do not ci
 
 Several questions may be supplied in one call (`questions`), because their claims cite the same files. Each is its own question: give exactly one answer for every candidateId, from that claim's own findings and evidence, and carry no conclusion from one claim to another. A claim left without one valid answer of its own is asked again by itself.
 
+A large cited file may be supplied as a window (its entry says `window`): its first lines, every cited span with the code around it and the definition that encloses it, and an outline of the file's definitions with their line ranges, under the file's own line numbers. Each run of lines left out is marked where it was, as `(lines 120 to 480 omitted)`. Lines left out are not evidence either way: read them with the source tools before a confirmation or a rejection rests on what they hold, and return STILL_NEEDS_VERIFICATION, naming the lines, when you could not read them.
+
 Return CONFIRMED only when the supplied evidence supports the claimed behavior. Return REJECTED only when the evidence refutes it. Otherwise return STILL_NEEDS_VERIFICATION. Cite supplied evidence IDs and report confidence honestly. Never claim to have executed a command, test or external inspection that was not actually performed.

@@ -29,7 +29,27 @@ export type SourceScope = "all" | "cited";
 /** `citedPaths` names the files that count as cited under the "cited" scope, in place of every path the input
  * names: a stage whose input lists the files of other work beside its own (a plan task and its neighbours) reads
  * its own. */
-export interface SourceOptions { readonly sizing?: SourceSizing; readonly scope?: SourceScope; readonly citedPaths?: readonly string[] }
+export interface SourceOptions { readonly sizing?: SourceSizing; readonly scope?: SourceScope; readonly citedPaths?: readonly string[];
+  /** A cited file sent as a window instead of whole (source-window.ts): the window's content, lines under their
+   * original numbers, with what else its entry says, or undefined for a file sent as it is. Given the lines the input
+   * cites in the file. A window that does not fit gives way to the excerpts a whole file that does not fit gets. */
+  readonly window?: (path: string, content: string, cited: readonly SourceRange[]) => ({ readonly content: string } & Readonly<Record<string, unknown>>) | undefined }
+export interface SourceRange { readonly start: number; readonly end: number }
+
+/** What stands where lines of a file are left out. */
+export const omittedLines = (start: number, end: number): string => start === end ? `(line ${start} omitted)` : `(lines ${start} to ${end} omitted)`;
+
+/** The lines of a file that `included` names, each under its original number ("<n>: <text>"). With `markOmitted`,
+ * every run of lines left out is named where it was, so two distant lines are not read as neighbours. */
+export function numberedLines(lines: readonly string[], included: ReadonlySet<number>, markOmitted = false): string {
+  const out: string[] = []; let last = 0;
+  for (const line of [...included].sort((a, b) => a - b)) {
+    if (markOmitted && line > last + 1) out.push(omittedLines(last + 1, line - 1));
+    out.push(`${line}: ${lines[line - 1] ?? ""}`); last = line;
+  }
+  if (markOmitted && last < lines.length) out.push(omittedLines(last + 1, lines.length));
+  return out.join("\n");
+}
 
 export interface StageContext { readonly input: unknown; readonly coverage: ModelContextCoverage; readonly reduced: boolean; readonly admittedAsRequired: boolean;
   /** Files the input cites that it carries neither whole nor as an excerpt. */
@@ -39,7 +59,7 @@ export interface StageContext { readonly input: unknown; readonly coverage: Mode
  * stage must read: the input as given; its smaller form, when there is one; then the smallest form with no optional
  * source at all, checked by `admits` (the rate for required input) in place of `fits`. */
 export function allocateStageContext(value: unknown, options: { readonly smaller?: unknown; readonly fits: (input: unknown) => boolean; readonly admits?: (input: unknown) => boolean; readonly preferredPaths?: readonly string[] } & SourceOptions): StageContext {
-  const scope: SourceOptions = { ...(options.scope === undefined ? {} : { scope: options.scope }), ...(options.citedPaths === undefined ? {} : { citedPaths: options.citedPaths }) };
+  const scope: SourceOptions = { ...(options.scope === undefined ? {} : { scope: options.scope }), ...(options.citedPaths === undefined ? {} : { citedPaths: options.citedPaths }), ...(options.window === undefined ? {} : { window: options.window }) };
   const source: SourceOptions = { ...(options.sizing === undefined ? {} : { sizing: options.sizing }), ...scope };
   const steps: (() => StageContext)[] = [() => ({ ...allocateModelContext(value, options.fits, options.preferredPaths, options.fits, source), reduced: false, admittedAsRequired: false })];
   if (options.smaller !== undefined) steps.push(() => ({ ...allocateModelContext(options.smaller, options.fits, options.preferredPaths, options.fits, source), reduced: true, admittedAsRequired: false }));
@@ -118,11 +138,12 @@ export function allocateModelContext(value: unknown, fits: (input: unknown) => b
     const lines = source.content.split("\n");
     const included = new Set<number>();
     for (const range of citedRanges) for (let line = Math.max(1, range.start - margin); line <= Math.min(lines.length, range.end + margin); line += 1) included.add(line);
-    return { ...source, content: [...included].sort((a, b) => a - b).map((line) => `${line}: ${lines[line - 1] ?? ""}`).join("\n"), excerpted: true, lineNumbers: "original_source" };
+    return { ...source, content: numberedLines(lines, included), excerpted: true, lineNumbers: "original_source" };
   };
   for (const source of [...sources].sort((a, b) => priority(pathOf(a)) - priority(pathOf(b)) || pathOf(a).localeCompare(pathOf(b)))) {
     if (scoped && priority(pathOf(source)) !== 0) continue;
-    if (take(source)) continue;
+    const windowed = options.window === undefined || priority(pathOf(source)) !== 0 ? undefined : options.window(pathOf(source), source.content, ranges.get(pathOf(source)) ?? []);
+    if (take(windowed === undefined ? source : { ...source, ...windowed, excerpted: true, lineNumbers: "original_source" })) continue;
     const citedRanges = ranges.get(pathOf(source));
     if (citedRanges === undefined) continue;
     for (const margin of [20, 5, 0]) if (take(excerpt(source, citedRanges, margin))) break;

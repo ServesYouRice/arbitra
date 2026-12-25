@@ -15,10 +15,11 @@ const SCOPES = "discovery-scopes-";
 const ACTIVITY_ANSWER = /^model-activity-[0-9a-f]{64}$/u;
 /**
  * One turn of a verification question: an issue's own (`verification/<issue>/question`, asked again at a raised output
- * ceiling as `…/higher-ceiling`) or a group's (`verification/group/<hash>/questions`), and of its repairs. A place of
+ * ceiling as `…/higher-ceiling`, or with whole files after a window as `…/whole-files`) or a group's
+ * (`verification/group/<hash>/questions`), and of its repairs. A place of
  * a merged issue asked again, and a second opinion, follow a question already answered.
  */
-const QUESTION_TURN = /^(verification\/.+?\/questions?)(?:\/higher-ceiling)?(?:\/repair-\d+)?\/turn-\d+$/u;
+const QUESTION_TURN = /^(verification\/.+?\/questions?)(?:\/whole-files)?(?:\/higher-ceiling)?(?:\/repair-\d+)?\/turn-\d+$/u;
 const OWN_QUESTION = /^verification\/(.+)\/question$/u;
 const MERGED = "consensus-state";
 const BELOW_PLAN_SCOPE = "verification-below-plan-scope";
