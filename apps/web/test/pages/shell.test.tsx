@@ -75,7 +75,7 @@ describe("the shell's sources", () => {
     for (const path of sources.filter((file) => file.endsWith(".css"))) {
       expect(`${path}:${/(?<!\.new-run )\.form-section(?![\w-])/u.test(read(path))}`).toBe(`${path}:false`);
     }
-    const users = sources.filter((file) => file.endsWith(".tsx") && /\bform-section\b/u.test(read(file))).map((file) => file.slice(fromPackageRoot("src").length + 1));
+    const users = sources.filter((file) => file.endsWith(".tsx") && /\bform-section\b/u.test(read(file))).map((file) => file.slice(fromPackageRoot("src").length + 1).replaceAll("\\", "/"));
     expect(users).toContain("pages/new-run/NewRunPage.tsx");
     expect(users.filter((file) => !file.startsWith("pages/new-run/"))).toEqual([]);
     for (const page of ["SettingsPage.tsx", "WorkflowsPage.tsx"]) expect(read(fromPackageRoot(`src/pages/${page}`))).toContain('className="surface surface-stack"');

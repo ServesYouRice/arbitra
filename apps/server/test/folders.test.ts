@@ -82,7 +82,8 @@ describe("the folders of this computer", () => {
     // Half a name typed is still beside what the person is after.
     expect((await folders.list({ near: join(root, "work", "ap") })).path).toBe(join(root, "work"));
     for (const near of ["", "app", join(root, "gone", "app")]) expect((await folders.list({ near })).path, near).toBe(root);
-    expect(await folders.places({})).toEqual({ places: [{ name: "Home", path: root }, { name: "/", path: "/" }] });
+    const top = nodePath.parse(root).root;
+    expect(await folders.places({})).toEqual({ places: [{ name: "Home", path: root }, { name: top, path: top }] });
   });
 
   it("says in words why a folder cannot be listed, and never fails as a server error", async () => {
