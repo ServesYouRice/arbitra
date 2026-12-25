@@ -37,6 +37,10 @@ export interface ToolUse {
   readonly askedPastLimit: boolean;
 }
 
+/** A tool call refused for a spent budget: the call's tool turns (the adapter), the bytes of source its tools deliver
+ * (the tool registry's node budget), or its reads outside its unit (snapshot-tools.ts). */
+const READ_BUDGET_CODES = /^(?:TOOL_TURN_LIMIT_REACHED|NODE_BYTE_BUDGET_EXCEEDED|READ_BUDGET_SPENT)$/u;
+
 function toolUseOf(events: readonly HarnessEvent[], toolTurnLimit: number): ToolUse {
   const byTool: Record<string, number> = {};
   let symbolNames = 0;
@@ -75,6 +79,7 @@ export class ModelHarness {
   #outputLimited: Promise<Set<string>> | undefined;
   // Activities answered only after their tool turns were spent. Rebuilt on resume: durable turns replay through the loop.
   readonly #toolTurnsSpent = new Set<string>();
+  readonly #readBudgetSpent = new Set<string>();
   // What each activity allowed to read beyond its source read there, rebuilt on resume the same way.
   readonly #readsBeyondSource = new Map<string, ReadsBeyondUnit>();
   // How each activity with a reading policy used its tools, rebuilt on resume the same way.
@@ -105,6 +110,12 @@ export class ModelHarness {
   /** Whether this activity, or a repair of it, answered only after it was told its tool turns were spent. */
   toolTurnsSpent(activityId: string): boolean {
     return [...this.#toolTurnsSpent].some((id) => id === activityId || id.startsWith(`${activityId}/repair-`));
+  }
+
+  /** Whether this activity, or a repair of it, was refused a read it asked for because its budget was spent: its tool
+   * turns, or the bytes of source its tools deliver. What it then answered, it answered without that read. */
+  readBudgetSpent(activityId: string): boolean {
+    return [...this.#readBudgetSpent].some((id) => id === activityId || id.startsWith(`${activityId}/repair-`));
   }
 
   /** What an activity with `readBeyondSource`, and its repairs, read outside its source paths; null if it had none. */
@@ -321,6 +332,7 @@ export class ModelHarness {
       if (error instanceof Error && error.message.startsWith("HARNESS_TOOL_LOOP_LIMIT:")) Object.assign(error, { modelOutputRejected: true });
       throw error;
     } finally {
+      if (events.some((event) => event.type === "tool_result" && READ_BUDGET_CODES.test(event.result.error?.code ?? ""))) this.#readBudgetSpent.add(input.activityId);
       const readsBeyondSource = toolSet.readsBeyondUnit();
       if (readsBeyondSource !== null) this.#readsBeyondSource.set(input.activityId, readsBeyondSource);
       const toolUse = reading === undefined ? null : toolUseOf(events, maxToolTurns);

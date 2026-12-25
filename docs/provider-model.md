@@ -425,17 +425,42 @@ the calls, tool calls and cache use of its questions (`verification questions`),
 `verification-related-source` lists what each was handed. A wider source was measured and dropped: with the files
 of the cited files' modules, each of 51 questions read 47 of a project's 57 files, because one
 chain of imports joins most of a project, and the questions of one run read 5.3M tokens.
-`verification.maxQuestionsPerCall` (default 1) lets questions whose claims cite the same files
-share a call: a group starts with the first question not yet grouped and takes later ones that
-cite a file it already reads, while the files it reads stay within 60,000 characters and the
-call fits. The call answers every question on its own, with evidence from that question only,
-and shows the evidence and location IDs of all its questions under one neutral naming
+`verification.maxQuestionsPerCall` (default 1, meant for 2 or 3) lets questions whose claims cite
+the same files share a call. A run that sets it above 1 asks under `targeted-verification` 1.2.0
+(`auditProtocolDefaults`); with it at 1 a run stays on 1.1.0 and every question's prompt is byte
+for byte what it was. From 1.2.0 the groups are formed by
+[`verification-groups.ts`](../packages/runtime/src/verification-groups.ts), in code and the same
+way every time: a group starts with the first question not yet grouped, in the order of rank,
+and takes, of the later questions the same checker answers, those whose cited files strongly
+overlap what the call already reads (the files both cite are at least half, by size, of the
+files they would read together). A question with the same primary file (the one it cites the
+most lines of) is taken first, then the one that shares most. The group's files stay within
+60,000 characters, unless its first question alone reads more, and then it takes only questions
+that add no file; and the call must fit with every cited file whole. The calls go out in the
+order of the files they cite, as single questions do. Each claim is answered on its own, with
+evidence from its own question only, under one neutral naming of the call's evidence and
+location IDs, and a grouped question carries its related source as one asked alone does
 (`verification-groups` lists the groups; `modelQuestionCalls` in the metrics counts the calls).
-Replayed on a run's 58 stored questions, three to a call made 25 calls where there were 58, and
+The reply is read claim by claim: a claim it leaves out, answers twice, or answers with another
+question's evidence is asked again alone under its own activity, within the run's limit on
+questions, while the group's other answers stand. No answer is taken from a neighbour's, and
+the group is not sent again to repair one claim (`verification-group-split-<hash>` lists the
+claims asked alone and why). A group whose provider declines it, or whose reply is no valid
+answer at all or stops at the output ceiling, is asked one question at a time, as before. A
+rejection in a group goes on to the places of a merge and to the second opinion exactly as one
+asked alone does. A run pinned at 1.1.0 or earlier groups as that version did (any shared file,
+and a reply that fails one claim is refused whole). Replayed on a run's 58 stored questions
+under the earlier rule, three to a call made 25 calls where there were 58, and
 the source they read first fell from 656,000 to 428,000 characters. It stays off: every lab's
 own review tool checks one finding per sub-task, and papers measured lower accuracy when
 different reasoning problems share a prompt (worse in 81.7% of mixed cases, by 13.5 points on
-average; [research](research.md#9-papers)). The P20 pilot set it for protocol 2.7.0 and took it
+average; [research](research.md#9-papers)), so the default waits for a replay of verdicts on a
+finished run. What the rule saves is counted without a model call by
+`node tooling/verification-measure/measure.mjs <run directory>`, which reads a finished run's
+recorded questions and composes what each setting would have sent: on two runs of 691 and 305
+questions, two to a call made 489 and 221 first calls and took 24.5% and 22.4% off the bytes
+those calls carry, and three to a call 434 and 202 calls and 30.9% and 27.6%; a cited file was
+then sent 2.9 and 2.6 times, where it had been sent 3.8 and 3.3 times. The P20 pilot set it for protocol 2.7.0 and took it
 out the same evening, before any run. A question its provider declines, or whose reply stays invalid or stops at the output
 ceiling, leaves its candidate unverified and the run records
 `verification_question_unanswered:<n>`. A stage whose
