@@ -19,7 +19,7 @@ const HOUR = 60 * 60_000;
 const limit = (vendor: string, hours: number) => new ProviderUsageLimitError(`Provider ${vendor} reached its usage limit`, 1, hours * HOUR);
 /** A discovery that ends when the test says so. */
 function work(): { readonly done: Promise<string>; end(): void; fail(error: unknown): void } {
-  let end = (): void => undefined; let fail = (_error: unknown): void => undefined;
+  let end = (): void => undefined; let fail: (error: unknown) => void = () => undefined;
   const done = new Promise<string>((resolve, reject) => { end = () => { resolve("found"); }; fail = reject; });
   done.catch(() => undefined);
   return { done, end: () => { end(); }, fail: (error) => { fail(error); } };
