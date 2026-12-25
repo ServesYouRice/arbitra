@@ -19,7 +19,7 @@ import { createHash } from "node:crypto";
 
 /** SHA-256 of the compiled prompts of the fixture's four verification questions (`largePeerContext`, `relatedSource`)
  * as the build before verification's two cost switches wrote them (148535c, December 11, 2026), read with LF. */
-const VERIFICATION_PROMPTS_BEFORE_SWITCHES = "2ae1a890543faca251306e6396d2582ecabcb2c76ba0748dc64aec8a1c27287f";
+const VERIFICATION_PROMPTS_BEFORE_SWITCHES = "ee138e8cb10104b53e863ba74b9b23292ffe27d959525cb7f2414a94bda08a40";
 
 const directories: string[] = [];
 /** A plan's questions with the planner's suggested answers (planner 1.1.0): two that block and one that does not. */
@@ -2217,12 +2217,13 @@ describe("composed model audits", () => {
       const pinned = await read<{ protocolVersion: string }>(artifacts.find(({ kind }) => kind === "model-protocol-targeted-verification")?.artifactId ?? "");
       const prompts = (await Promise.all(artifacts.filter(({ kind, nodeId }) => kind.startsWith("compiled-prompt-") && nodeId?.startsWith("verification/") === true).map(async ({ artifactId, nodeId }) => ({ nodeId, text: (await read<{ text: string }>(artifactId)).text }))))
         .sort((a, b) => (a.nodeId ?? "") < (b.nodeId ?? "") ? -1 : 1);
-      // The protocol's bytes, and so its hash, follow the checkout's line endings: the digest reads them as LF.
+      // The protocol's bytes, and so its hash, follow the checkout's line endings: the digest reads them as LF, in the
+      // protocol itself and in the instruction that repeats it.
       const portable = (text: string) => {
         const [locked = "", ...rest] = text.split("\n");
-        const layer = JSON.parse(locked) as { value: { protocol: { content: string; hash?: string } } };
-        layer.value.protocol.content = layer.value.protocol.content.replace(/\r\n/gu, "\n"); delete layer.value.protocol.hash;
-        return [JSON.stringify(layer), ...rest].join("\n");
+        const layer = JSON.parse(locked) as { value: { protocol: { hash?: string } } };
+        delete layer.value.protocol.hash;
+        return [JSON.stringify(layer), ...rest].join("\n").replaceAll("\\r\\n", "\\n");
       };
       return { version: pinned.protocolVersion, prompts, digest: createHash("sha256").update(JSON.stringify(prompts.map(({ nodeId, text }) => [nodeId, portable(text)]))).digest("hex") };
     };
