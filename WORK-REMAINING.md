@@ -138,12 +138,15 @@ From the research review; each decides a cut or a build.
   (assertion, exception, hang, missing export, source text) for a script to rerun each proof on the fix's parent and
   on the fix. A prototype and the measurements are kept outside the repository, in the experiments folder's
   `measure-2026-10-25`.
-- **A recall estimate in every run report:** capture–recapture over the auditors' confirmed issues (Opus and Sol
-  together find about 82 to 87% of what the pipeline could confirm, an upper bound), with the survival ledger designed
-  on October 14.
+- **A survival ledger** (designed October 14): every source finding traced through merging, checking and planning to a
+  task or a named reason, so a lost finding names the stage that lost it.
 
 ## Measure on the next runs
 
+- **How much was missed** (built December 24, [how](docs/evaluation.md#how-much-was-missed)): every audit's Summary
+  estimates it from how far the finders' lists overlap. Its two errors pull apart: hard issues make it too low,
+  duplicates left unmerged too high. On the next audit read it beside the near-duplicates left among the confirmed
+  issues, and, once a plan is carried out, beside the defects found while fixing.
 - **Merging by likelihood** (built December 23, after the property-management app's 634 confirmed issues held one
   payment-outbox defect five times and one receipt render three times): findings of different files that read alike are
   asked about too, each finding's closest partner first and pairs of one answer last, up to 1,000 pairs

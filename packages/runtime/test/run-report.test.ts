@@ -8,11 +8,11 @@ const yieldOf = (auditorId: string, modelId: string, findings: number) => ({ aud
 const progressOf = (auditorId: string, coverage: AuditorProgress["coverage"]): AuditorProgress => ({ auditorId, modelId: null, partsRead: 0, partsDeclined: 0, findings: 0, finished: true, coverage });
 
 /** The parts of an orchestrator a run's report reads. */
-function orchestrator(auditors: readonly AuditorProgress[], planResults: unknown = null): Orchestrator {
+function orchestrator(auditors: readonly AuditorProgress[], planResults: unknown = null, missed: unknown = null): Orchestrator {
   return {
     overview: async () => ({ mode: "audit", workflowId: "audit-balanced", state: "COMPLETED", reason: null, live: false, gate: null, createdAt: null, updatedAt: null, scope: {}, configuration: null }),
     modelTraces: async () => [],
-    metrics: async () => ({ confirmedYield: { candidates: 9, confirmed: 6, confirmedBySeverity: {}, rejected: 1, unsettled: 1, acceptedUnchecked: 0, notChecked: 1, tokens: null, tokensPerConfirmed: null,
+    metrics: async () => ({ confirmedYield: { candidates: 9, confirmed: 6, confirmedBySeverity: {}, rejected: 1, unsettled: 1, acceptedUnchecked: 0, notChecked: 1, tokens: null, tokensPerConfirmed: null, missed,
       auditors: [yieldOf("auditor-a", "claude-opus-5-5", 40), yieldOf("auditor-b", "gemini-3.8-flash-medium", 7), yieldOf("auditor-c", "gpt-6.1-sol", 12)] }, planResults }),
     progress: async () => ({ auditors }),
     keepAwake: () => null,
@@ -30,6 +30,12 @@ describe("a run's report", () => {
     expect(lines).toContain("  auditor-b (gemini-3.8-flash-medium): 7 findings · 3 confirmed · 1 confirmed that no other auditor found · 27 of 32 units answered (5 not examined: provider_failed 3, reply_rejected 2) · discovery 2.4M tokens");
     // A run that recorded no units says nothing of them, rather than a number it cannot know.
     expect(lines).toContain("  auditor-c (gpt-6.1-sol): 12 findings · 3 confirmed · 1 confirmed that no other auditor found · discovery 2.4M tokens");
+  });
+
+  it("says how much the finders probably missed, and nothing of it for scripted detectors", async () => {
+    const lines = (await runReport(orchestrator([], null, { status: "too_few_shared", shared: 2 }), "run-1", null, "test")).split("\n");
+    expect(lines).toContain("  missed: No estimate for this run. It compares what the models found, and 2 of the 6 confirmed issues were found by more than one model. It takes 7 to tell.");
+    expect(await runReport(orchestrator([]), "run-1", null, "test")).not.toContain("missed:");
   });
 
   it("says what a verification question cost: its calls, tool calls, and what the first call and the later calls took from the cache", async () => {

@@ -19,6 +19,7 @@ import { Handoff, Outcome, Planning, useTestingView } from "../../views/testing/
 import { planReview, runTime, stageNotes, stageTimes, stageWaits, stepModels, type CriticResultRecord, type CritiqueRecord, type PreflightRecord } from "./facts.js";
 import { notificationsSupported, useNotifyChoice } from "./notify.js";
 import { configuredChecker, modelName, record } from "./models.js";
+import { Missed } from "./Missed.js";
 import { isDraftPlan, PlanCard } from "./PlanCard.js";
 import { RepositoryChanged, reusesFinishedWork } from "./RepositoryChanged.js";
 import { reportText } from "./RunReport.js";
@@ -347,7 +348,7 @@ export function UsageLimitPause({ reason, helper = false }: { readonly reason: s
 
 /**
  * A finished Audit: the issues to worry about first, at most three in two sentences each, then the plan to save, what
- * needs the person, the issues by verdict, and how it ran.
+ * needs the person, the issues by verdict, how many were probably missed, and how it ran.
  */
 function AuditDone(props: SummaryProps): ReactElement {
   const { runId, artifacts, overview, progress, refreshKey } = props;
@@ -368,6 +369,7 @@ function AuditDone(props: SummaryProps): ReactElement {
     <ShortSummary runId={runId} overview={overview} artifacts={artifacts} events={props.events} refreshKey={refreshKey} onSelectIssue={props.onSelectIssue} onChanged={props.onChanged} />
     {attentionFirst ? <>{needsSection}{planSection}</> : <>{planSection}{needsSection}</>}
     <IssueCounts runId={runId} />
+    <Missed confirmed={confirmed} />
     <RanFacts runId={runId} mode="audit" overview={overview} progress={progress.value} confirmed={confirmed} critique={data?.critique ?? null} criticResult={data?.criticResult ?? null} workflow={props.run?.workflow ?? null} />
     <SleptNote events={props.events} />
     <HelperNote events={props.events} stopped={false} mode="audit" />

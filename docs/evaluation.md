@@ -53,6 +53,7 @@ confirmed-issue and plan results.
 ```text
 candidates · confirmed (by severity) · rejected · unsettled · acceptedUnchecked · notChecked
 tokens · tokensPerConfirmed
+missed { status, missed?, shared? }
 auditors[] { auditorId, modelId, findings, confirmed, confirmedAlone, discoveryTokens }
 ```
 
@@ -65,6 +66,44 @@ divides it by the confirmed count. Per auditor, `findings` and `confirmed` count
 findings only, and `confirmedAlone` counts the confirmed issues no other auditor reported in
 discovery: what an auditor adds in peer review was written after reading the others' findings,
 so it cannot count as found alone.
+
+### How much was missed
+
+`missed` (`packages/runtime/src/missed-estimate.ts`) estimates how many real issues no auditor
+found, from how far the auditors' lists overlap (capture–recapture). It makes no model call, and
+it is worked out when a run is read, so earlier runs have it too. The Summary, the Evaluation tab
+and the plain-text report say it in the same words.
+
+With `a_i` the confirmed issues auditor *i* alone found in discovery and `m_ij` those that *i* and
+*j* found and no other did, it is `Σ a_i·a_j / (1 + Σ m_ij)` over the pairs of auditors, less the
+confirmed issues a later step added (peer review, the variant search). For two auditors this is
+Chapman's estimator (1951).
+
+| `status` | When | What is said |
+|---|---|---|
+| `estimated` | at least 7 confirmed issues were found by more than one auditor | about how many were missed, rounded |
+| `mostly_missed` | the count comes out above what was confirmed | perhaps more were missed than found, without a number |
+| `too_few_shared` | fewer than 7 were found by more than one | no estimate, and why |
+| `one_finder` | fewer than two auditors found a confirmed issue | no estimate, and why |
+
+It is `null` for scripted detectors, which each look for other things.
+
+How far to trust it, measured December 24, 2026:
+
+- **On simulated projects** of 40 to 400 issues and two or three auditors, it comes to the truth on
+  average where every issue is as easy to find and the auditors share enough of them. Where issues
+  differ widely in how hard they are it gives about a third of the truth, because what every auditor
+  finds hard hardly shows in the overlap. A 95% range for chance alone then left the truth out in
+  more than half the 100-issue trials and nearly all the 400-issue ones, so none is given.
+- **Issues left unmerged make it too high.** With 15% of the shared issues counted as two, the
+  400-issue projects' count rose by 16 to 89% where every issue is as easy to find.
+- **On the recorded audits** ([real runs](qa/real-runs.md#the-runs)), what was confirmed comes to
+  74 to 91% of the total on seven projects and to 65 and 60% on two others. For nextra it says 26
+  missed; 14 more defects turned up while its plan was carried out. The property-management app's
+  634 confirmed issues give about 1,500, with only 49 shared and several listed more than once: that
+  is what `mostly_missed` is for.
+
+Issues below the plan's severity bar are not checked, so neither side counts them.
 
 ### Plan carried out
 

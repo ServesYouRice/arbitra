@@ -354,7 +354,8 @@ selected item are a link and the back button walks them:
   run; a Summary that watches a working run from `GET /runs/:id/progress` (stage, time per
   stage, parts read per finding model, issues found so far, tokens, calls restarted after a
   timeout) and leads a finished Audit with at most three issues to worry about first
-  (`pages/run/ShortSummary.tsx`), then its plan to save; a decision banner above every
+  (`pages/run/ShortSummary.tsx`), then its plan to save, and further down how many issues it probably
+  missed (`pages/run/Missed.tsx`, from the run's metrics); a decision banner above every
   tab while the run is blocked, holding the human-checkpoint decisions, one answer field per
   blocking question an interactive Audit's plan left open, a link to requirements awaiting
   approval, and the resume that follows them; the tabs the run's mode can fill; and one

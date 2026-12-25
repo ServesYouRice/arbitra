@@ -1,5 +1,7 @@
 import type { ModelActivityTraceRecord } from "@arbitra/persistence/trace.js";
 import type { CanonicalIssueSet } from "@arbitra/workflow/nodes/canonical-issues.js";
+import { missedEstimate, type MissedEstimate } from "./missed-estimate.js";
+import { VARIANT_SEARCH_ACTOR } from "./variant-search.js";
 
 const SEVERITIES = ["critical", "high", "medium", "low", "informational"] as const;
 
@@ -37,6 +39,8 @@ export interface ConfirmedYield {
   readonly notChecked: number;
   readonly tokens: number | null;
   readonly tokensPerConfirmed: number | null;
+  /** How many real issues the auditors probably missed; null for scripted detectors, which each look for other things. */
+  readonly missed: MissedEstimate | null;
   readonly auditors: readonly AuditorYield[];
 }
 
@@ -66,6 +70,7 @@ export function confirmedYield(set: CanonicalIssueSet, models: Readonly<Record<s
     candidates: set.issues.length, confirmed: confirmed.length, confirmedBySeverity: Object.freeze(bySeverity), rejected, unsettled, acceptedUnchecked,
     notChecked: set.issues.length - confirmed.length - rejected - unsettled - acceptedUnchecked,
     tokens, tokensPerConfirmed: tokens === null || confirmed.length === 0 ? null : Math.round(tokens / confirmed.length),
+    missed: Object.keys(models).length === 0 ? null : missedEstimate(confirmed.map(({ sourceFindingIds }) => [...discoverers(sourceFindingIds)].filter((id) => id !== VARIANT_SEARCH_ACTOR))),
     auditors: Object.freeze(auditors),
   });
 }

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { MissedEstimate } from "@arbitra/runtime/missed-estimate.js";
 /**
  * Typed client for the localhost evaluation routes.
  *
@@ -37,6 +38,8 @@ export interface ConfirmedYield {
   readonly candidates: number; readonly confirmed: number; readonly confirmedBySeverity: Readonly<Record<string, number>>;
   readonly rejected: number; readonly unsettled: number; readonly acceptedUnchecked: number; readonly notChecked: number;
   readonly tokens: number | null; readonly tokensPerConfirmed: number | null;
+  /** How many real issues the auditors probably missed; null for scripted detectors. */
+  readonly missed?: MissedEstimate | null;
   readonly auditors: readonly { readonly auditorId: string; readonly modelId: string | null; readonly findings: number; readonly confirmed: number; readonly confirmedAlone: number; readonly discoveryTokens: number | null }[];
 }
 export interface ComparisonSide { readonly protocolIdentity: string; readonly runIds?: readonly string[] }
