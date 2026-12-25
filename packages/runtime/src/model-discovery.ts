@@ -4,7 +4,7 @@ import { redactSecrets } from "@arbitra/security/redaction";
 import { validateFindings, type RejectionStore, type ValidationResult } from "@arbitra/workflow/nodes/validate-findings.js";
 import type { RunConfig, RunScope } from "@arbitra/schemas/config.js";
 import { FINDER_LEFT_OUT, type ModelActivities, type ModelActivityRequest, type ReadingPolicy } from "./model-activities.js";
-import type { ToolUse } from "./model-harness.js";
+import type { ModelHarness, ToolUse } from "./model-harness.js";
 import type { RepositorySnapshot, SourceFile } from "./repository.js";
 import type { RunStore } from "./run-store.js";
 import type { PinnedProtocol } from "@arbitra/protocols/registry.js";
@@ -13,7 +13,7 @@ import { ProviderInvocationFailure, ProviderUsageLimitError } from "@arbitra/pro
 import { PROCESS_TREE_NOT_TERMINATED } from "@arbitra/providers/transport-contract.js";
 
 import { createHash } from "node:crypto";
-import { isModelOutputRejection, ModelOutputLimitError, ModelRefusalError, ModelTimeLimitError } from "./context-budget.js";
+import { discoveryOutputReserve, isModelOutputRejection, ModelOutputLimitError, ModelRefusalError, ModelTimeLimitError } from "./context-budget.js";
 import { allocateDiscoveryScopes } from "./discovery-scope.js";
 import { sharedLimit, sideBySide } from "./side-by-side.js";
 import { unframedQuote, widenToQuote } from "./evidence-grounding.js";
@@ -52,6 +52,26 @@ export const DISCOVERY_READS_BY_NAME_FROM = "2.1.0";
  */
 export const DISCOVERY_TOOL_TURNS: Readonly<Partial<Record<NonNullable<ModelDiscoveryOptions["depth"]>, number>>> = Object.freeze({ balanced: 6, cheap: 5, fast: 5 });
 
+/**
+ * The first production-audit version whose units are sized by what discovery writes (DISCOVERY_OUTPUT_RESERVE_TOKENS),
+ * not by their model's whole output ceiling. A run's units are not stored as a plan: each resume allocates them again
+ * and finds a unit's recorded calls by the files it holds. A run pinned earlier therefore keeps the earlier size, or a
+ * resume would cut its snapshot into other units and pay again for every one it had finished.
+ */
+export const DISCOVERY_SIZED_BY_WRITTEN_OUTPUT_FROM = "2.2.0";
+
+/**
+ * How a run pinned to `protocol` sizes one finder's discovery units: what a unit is counted as against the finder's
+ * budget (`maximumInputTokens`), and the output that count reserves when it is not the model's whole ceiling. Either way
+ * the prompt counts one byte a token, whatever the run counts for later stages (`estimatedBytesPerToken`): the size of a
+ * unit is how finely the audit reads the source.
+ */
+export function discoveryUnitSizing(harness: Pick<ModelHarness, "estimateInitialTokens" | "estimateDiscoveryTokens">, config: RunConfig, modelProfileId: string, protocol: PinnedProtocol | undefined): { readonly estimateInitialTokens: (request: ModelActivityRequest<unknown>) => number; readonly outputReserveTokens?: number } {
+  if (protocol === undefined || protocol.protocolId !== "production-audit" || compareSemver(protocol.protocolVersion, DISCOVERY_SIZED_BY_WRITTEN_OUTPUT_FROM) < 0) return { estimateInitialTokens: (request) => harness.estimateInitialTokens(request, 1) };
+  const reserve = discoveryOutputReserve(config, modelProfileId);
+  return { estimateInitialTokens: (request) => harness.estimateDiscoveryTokens(request, reserve), outputReserveTokens: reserve };
+}
+
 function readingPolicy(options: { readonly protocol?: PinnedProtocol; readonly depth?: ModelDiscoveryOptions["depth"]; readonly window?: unknown }): ReadingPolicy | undefined {
   if (options.protocol === undefined || options.protocol.protocolId !== "production-audit" || compareSemver(options.protocol.protocolVersion, DISCOVERY_READS_BY_NAME_FROM) < 0) return undefined;
   const turns = options.depth === undefined ? undefined : DISCOVERY_TOOL_TURNS[options.depth];
@@ -75,6 +95,8 @@ export interface ModelDiscoveryOptions {
   readonly effort?: "low" | "medium" | "high" | "xhigh" | "max";
   readonly protocol?: PinnedProtocol;
   readonly maximumInputTokens?: number;
+  /** Recorded with the units: the output tokens `estimateInitialTokens` counted for a unit's answer, when that is not its model's whole ceiling. */
+  readonly outputReserveTokens?: number;
   /** Units audited at a time (default 1). No unit reads another's result, so this changes only how long discovery takes. */
   readonly concurrency?: number;
   /** Records each unit's input identity and, for an incremental run, decides its reuse before dispatch. */
@@ -413,7 +435,7 @@ async function discoverPrimary(options: DiscoveryOptions): Promise<readonly Sour
   // Set when the whole snapshot was declined and cannot be split (one file of one line): it is recorded as declined.
   let unsplit: Declined | undefined;
   if (maximum === undefined || byteSum(options.snapshot.files) <= maximum && estimate(discoveryRequest(options)) <= maximum) {
-    if (maximum !== undefined) await options.store.publish(`discovery-scopes-${options.auditorId}`, { scopes: [{ scopeId: "whole", paths: options.snapshot.files.map(({ path }) => path), estimatedTokens: estimate(discoveryRequest(options)), splitModules: [] }], unallocatedPaths: [], maximumEstimatedTokens: maximum });
+    if (maximum !== undefined) await options.store.publish(`discovery-scopes-${options.auditorId}`, { scopes: [{ scopeId: "whole", paths: options.snapshot.files.map(({ path }) => path), estimatedTokens: estimate(discoveryRequest(options)), splitModules: [] }], unallocatedPaths: [], maximumEstimatedTokens: maximum, ...(options.outputReserveTokens === undefined ? {} : { outputReserveTokens: options.outputReserveTokens }) });
     const whole: PendingUnit = { files: options.snapshot.files, splitModules: [] };
     try { return await discoverScopeWithModel({ ...options, ...(splitsOnTimeLimit(options.snapshot, whole) ? { splitOnTimeLimit: true } : {}) }); }
     catch (error) {
@@ -557,7 +579,7 @@ async function discoverPrimary(options: DiscoveryOptions): Promise<readonly Sour
   const unexaminedLines = windowed.flatMap(({ path, unexaminedLines }) => unexaminedLines.map((line) => `${path}:${line}`));
   coverage.unexaminedDueToBudget.push(...unexaminedLines);
   coverage.limitations.push(...(unsplit === undefined ? ["discovery_partitioned_context"] : []), ...[...lineSplitPaths].map((path) => `file_context_split:${path}`), ...(unexaminedLines.length === 0 ? [] : ["lines_exceed_discovery_context_budget"]), ...(outputLimitSplits.length === 0 ? [] : ["discovery_output_limit_split"]), ...(timeLimitSplits.length === 0 ? [] : ["discovery_time_limit_split"]), ...(declinedSplits.length === 0 ? [] : ["discovery_declined_unit_split"]));
-  await options.store.publish(`discovery-scopes-${options.auditorId}`, { scopes, unallocatedPaths: [], windowedPaths: windowed.map(({ path, windows }) => ({ path, windows })), unexaminedLines, maximumEstimatedTokens: maximum ?? null, ...(outputLimitSplits.length === 0 ? {} : { outputLimitSplits }), ...(timeLimitSplits.length === 0 ? {} : { timeLimitSplits }), ...(declinedSplits.length === 0 ? {} : { declinedSplits }) });
+  await options.store.publish(`discovery-scopes-${options.auditorId}`, { scopes, unallocatedPaths: [], windowedPaths: windowed.map(({ path, windows }) => ({ path, windows })), unexaminedLines, maximumEstimatedTokens: maximum ?? null, ...(options.outputReserveTokens === undefined ? {} : { outputReserveTokens: options.outputReserveTokens }), ...(outputLimitSplits.length === 0 ? {} : { outputLimitSplits }), ...(timeLimitSplits.length === 0 ? {} : { timeLimitSplits }), ...(declinedSplits.length === 0 ? {} : { declinedSplits }) });
   const readsBeyondUnits = unitsReads(audited.map(({ validation }) => validation));
   const toolUseOfUnits = unitsToolUse(audited.map(({ validation }) => validation));
   await options.store.publish(`discovery-validation-${options.auditorId}`, { ...coverage, unexaminedDueToBudget: [...new Set(coverage.unexaminedDueToBudget)], acceptedCount: findings.length, limitations: [...new Set(coverage.limitations)], ...(readsBeyondUnits === undefined ? {} : { readsBeyondUnits }), ...(toolUseOfUnits === undefined ? {} : { toolUseOfUnits }) });

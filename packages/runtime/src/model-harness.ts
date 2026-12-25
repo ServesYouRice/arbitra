@@ -140,6 +140,22 @@ export class ModelHarness {
     return promptTokens(Buffer.byteLength(JSON.stringify({ messages: initialMessages, tools }), "utf8"), bytesPerToken, profile.transport) + requestCeiling(this.config, input);
   }
 
+  /**
+   * The size a discovery unit is admitted by from production-audit 2.2.0: its prompt at one byte a token plus what
+   * discovery writes (`outputReserve`, see discoveryOutputReserve), not the model's whole output ceiling. The call still
+   * asks for that ceiling, and each of its turns is still bounded with it (`invokeTurns`), so the unit must also be
+   * admitted as any other stage's call is, at the run's bytes a token with the whole ceiling: the larger of the two
+   * counts. That keeps for the unit's tool turns the fifth of the context every call has, whatever the reserve.
+   */
+  estimateDiscoveryTokens(input: ModelActivityRequest<unknown>, outputReserve: number): number {
+    const prepared = measurable(input, this.config, this.testing);
+    if (prepared === undefined) return Number.MAX_SAFE_INTEGER;
+    const { profile, initialMessages, tools } = prepared;
+    const bytes = Buffer.byteLength(JSON.stringify({ messages: initialMessages, tools }), "utf8");
+    const ceiling = requestCeiling(this.config, input);
+    return Math.max(promptTokens(bytes, 1, profile.transport) + Math.min(outputReserve, ceiling), promptTokens(bytes, inputBytesPerToken(this.config).usual, profile.transport) + ceiling);
+  }
+
   /** A cheap first cut before `estimateInitialTokens`: whether the strings of a payload alone are within `maximumTokens`. */
   withinInputBudget(payload: unknown, maximumTokens: number): boolean { return withinStringBudget(payload, maximumTokens * inputBytesPerToken(this.config).usual); }
 
