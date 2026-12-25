@@ -454,14 +454,32 @@ under the earlier rule, three to a call made 25 calls where there were 58, and
 the source they read first fell from 656,000 to 428,000 characters. It stays off: every lab's
 own review tool checks one finding per sub-task, and papers measured lower accuracy when
 different reasoning problems share a prompt (worse in 81.7% of mixed cases, by 13.5 points on
-average; [research](research.md#9-papers)), so the default waits for a replay of verdicts on a
-finished run. What the rule saves is counted without a model call by
+average; [research](research.md#9-papers)), and a replay of 42 of a finished run's questions lost a high
+issue the checker had left open ([real runs](qa/real-runs.md#the-two-checking-switches-measured-december-26)).
+What the rule saves is counted without a model call by
 `node tooling/verification-measure/measure.mjs <run directory>`, which reads a finished run's
 recorded questions and composes what each setting would have sent: on two runs of 691 and 305
 questions, two to a call made 489 and 221 first calls and took 24.5% and 22.4% off the bytes
 those calls carry, and three to a call 434 and 202 calls and 30.9% and 27.6%; a cited file was
 then sent 2.9 and 2.6 times, where it had been sent 3.8 and 3.3 times. The P20 pilot set it for protocol 2.7.0 and took it
-out the same evening, before any run. A question its provider declines, or whose reply stays invalid or stops at the output
+out the same evening, before any run.
+
+`verification.sourceWindow: "large_files"` (`"off"` by default; also `targeted-verification` 1.2.0) sends a question
+about an issue below high a window of each cited file over 16 KB in place of the whole file
+([`source-window.ts`](../packages/runtime/src/source-window.ts)): the file's first lines, every cited span with 20 lines
+either side and the definition that encloses it, and an outline of the file's definitions, all under the file's own line
+numbers with each gap marked. A window that would save less than a quarter of its file is not used, critical and high
+issues keep whole files, and so does a checker without tools. The question says that lines left out are evidence of
+nothing until read. A question that was refused a read because its tool turns or bytes were spent is asked once more
+with its files whole, and only that answer counts (`verification-window-fallback-<hash>`); with no question left in the
+run's limit, its issue stays open.
+
+`node tooling/verification-measure/replay.mjs` asks a sample of a finished run's questions again with both switches
+off, with questions grouped and with windows, and compares verdicts and tokens; a switch becomes a default on that.
+Measured on December 26, neither met the bar and both stay off; windows lost no issue the run had confirmed
+([real runs](qa/real-runs.md#the-two-checking-switches-measured-december-26)).
+
+A question its provider declines, or whose reply stays invalid or stops at the output
 ceiling, leaves its candidate unverified and the run records
 `verification_question_unanswered:<n>`. A stage whose
 required input cannot fit its context is tried as required input before it gives up:
