@@ -352,8 +352,8 @@ check — and only then asks a single model question (`engine.ts`). In a live-mo
 deterministic rungs are placeholders that answer *inconclusive* (`inconclusiveTools` in
 `packages/runtime/src/model-pipeline.ts`): only a configured allowlisted test runs, and its
 output goes to the model question rather than deciding the claim. Every live claim is
-therefore decided by a model; the execution rung is a planned experiment
-([design audit](design-audit.md#what-changes), item 16). A high-risk, evidence-
+therefore decided by a model; the execution rung was
+[dropped on December 11](../WORK-REMAINING.md#dropped-on-december-11). A high-risk, evidence-
 backed, location-citing objection escalates an issue here rather than being outvoted. The
 number of disputes verification resolves is reported, because that number is what says
 whether the stage was worth building.

@@ -82,7 +82,7 @@ and how the project's own testing runs, the vendors' terms and how to pick the w
    goes into the lists below. Next: a cheap run on the MacBook that lets it sleep once (keeping awake, the sleep
    seen, its calls sent again, the two-minute wait and the sleep left out of the run's times were only faked in
    tests; Linux's `systemd-inhibit` too). Left by the October 27 fixes: native-harness and
-   batch-lane calls get no sleep handling; the P20 premise driver does not keep the computer awake.
+   batch-lane calls get no sleep handling.
    Left by the December 21 fixes, which only Linux has run: in the next Windows exe, **Browse…** on a computer with a
    second drive or OneDrive, and **This computer** naming the models a signed-in Codex offers.
 2. **Measure first** (no model calls, or one cheap run): they decide what to cut before anything is built.
@@ -97,7 +97,7 @@ and how the project's own testing runs, the vendors' terms and how to pick the w
    testers' reports go on. The next round, the [UI and UX plan](docs/ui-ux-plan.md), was built on December 11;
    nothing is open from it, and where the build departs from it is at the top of that file.
 6. **Improvements the measurements support** (the rest of "Need design"). The run helper's steps 1 and 2 are built;
-   steps 3 and 4 wait for their measurements.
+   step 3 is left, and step 4 was dropped.
 7. **P21**, the completion report and the docs reconciled with the final build, then a release.
 
 ## To test next week
@@ -109,27 +109,18 @@ of November 1 (its sources are named in [real runs](docs/qa/real-runs.md#what-th
   (84 units against 49 on the social web app). Even them out and compare confirmed issues and tokens.
 - **Effort across whole units:** about 15 units at xhigh against high and medium on both vendors, counting confirmed
   issues and quota. Effort cannot change inside a tool loop. No study measures effort on finding bugs.
-- **A scout for the reading:** Sonnet or Haiku writes a read list for about 15 units; compare it with the files the
-  confirmed issues cite. Go on only at 95% or more, stop under 90%, then run the analysis on the prefetched content.
-  No measured study shows a cheaper model can choose the reading without losing findings.
 - **The cited files in a question:** send the lines around a location instead of a whole file over about 16 KB, and
   compare verdicts. This is the largest lever on checking, and it removes what the checker can see.
 - **Balanced and cheap:** neither has a measured run on a real project. A run of each sets their estimates, and tests
   turn limits of 6 and 5, which would have touched at most 9 and 17 of the social web app's 175 confirmed issues.
-- **Cheap's wide pass, then a deep pass,** or the union of repeated cheap runs, for cheap only.
 - **Opus 5.6 and GPT-6.3 Astra as finders:** New run offers both; the depths stay on Opus 5.5 and GPT-6.1 Sol, the
   models their estimates and "measured" label come from. A measured run of the new pair decides whether deep moves.
 - **Luna as the second finder at deep or balanced:** it costs 1/20 of Sol's Codex credits and Codex's window is the limit.
-- **The index in the system prompt:** about 2.6% of Opus's discovery cost, but it gives repository text the authority of
-  a system prompt: the owner's call.
 
 ## Measure first
 
 From the research review; each decides a cut or a build.
 
-- **Test the rejections by running code, once:** an agent tries to write a failing test for nextra's 13 severe and 10
-  random medium rejections (about 2.8M tokens). None real: drop the second opinion before rejecting a severe issue (it
-  agreed 20 of 22 times). Two or more real: build the execution rung.
 - **What the severity bar throws away:** match the 14 defects found while fixing nextra against its 223 never-verified
   low candidates, then verify a random 25 (about 2M tokens).
 - **A proof-replay script in each plan folder:** the proofs, checked (115 of 124 behavioural, 9 not; cited ranges
@@ -196,20 +187,11 @@ From the research review; each decides a cut or a build.
   tool-turn limits by depth (deep 8, balanced 6, cheap 5). On the next runs: `toolUseOfUnits` (turns, calls by tool,
   names looked up), whether the citations hold, tokens a line against 1,290 to 1,892, and whether New run's estimate and
   `PLAN_WINDOWS` need new figures.
-- **Test files packed with their source:** whether claims about production code that cite only tests go away, and
-  what the 9% more discovery units cost.
 - **The new export:** how many workarounds the executing agents still need, against nextra's stale lines, wrong
   premises and false waits; and how often a prompt's `<write_scope>` was too narrow.
 - **The premise check** (built October 25, `premise-check.ts`): whether agents run `check-premises.mjs` before each
   task, act on `<not_found>` (16 of 2,132 on nextra, most of them library names), and need fewer workarounds for
   moved lines (201 moved over nextra's fixes).
-- **The variant search** (built October 25, `workflow.variantSearch`, off at every depth): replay it on the six
-  finished runs (the beach-status map, the web app, the blog with a CMS, the comments service, nextra, the desktop automation app) with
-  `tooling/variant-replay/replay.mjs`, Sonnet 5.5 · high searching (`--searcher-copy` from a Claude Code profile),
-  Gemini 3.8 Flash high where the run had three finders. How many variants it proposes, how many survive validation
-  and the duplicate check, how many verification confirms and how many of those are real (nextra's 14 defects found
-  while fixing are a check), and what the search and the checking of its proposals cost in tokens and minutes. That
-  decides whether a depth turns it on, and the batch size (`VARIANT_SEARCH_SEEDS_PER_BATCH`, six for now).
 - **Discovery units split at the time limit** (built October 25, `timeLimitSplits`): how many units split, whether a
   part ran past the limit again (it is then sent again whole), and the minutes and tokens against veritra's 8 calls
   sent again whole.
@@ -218,16 +200,9 @@ From the research review; each decides a cut or a build.
   calls use the snapshot tools, how many try agy's own (each costs an attempt; if often, answer them with a short
   corrective turn in the same conversation instead), and whether reading changes what it confirms. On the MacBook
   run it confirmed 19 issues no other finder found, as many as Opus, with no tool call at all.
-- **GPT-6.1 Sol's discovery at xhigh** (#3): awake, its turns took 5 to 12 minutes at 1 to 3 output tokens a second,
-  most of the 15-minute limit, where its first turns took 25 to 60 seconds; on the social web app, with reads in small turns,
-  37 seconds at the median and 359 at most. Compare a run's Sol turns at xhigh and
-  at high before the limit or the default effort changes.
 - **Codex's system skills:** every Codex call installs its system skills under `~/.codex` (on October 26, calls side
   by side printed "failed to install system skills" to stderr). Check whether skills instructions reach the prompt,
   and whether a setting turns them off.
-- **The verifier's required reason:** how often an answer leaves it out and costs a repair.
-- **A Sonnet second look at medium reports Opus leaves unsettled:** build it as an option, off by default; it decided
-  6 of 7 rightly on nextra, at about 28K tokens a question.
 - **Eight calls at a time for every vendor** (since November 21; four before): the subscription audit templates set
   `maximumParallelCalls` 8 and `maxConcurrent` 8 for Anthropic, OpenAI and Google, `rpm` 60 (30 for Google). With
   four, the audit ran in two waves (14 minutes of a 28-minute run); the property-management app started before the
@@ -250,7 +225,6 @@ From the research review; each decides a cut or a build.
   hold (the subscription audits set 1M), and the Testing templates with them, which still size at one byte; and an
   exploration, a Testing analysis and a critic past the output ceiling still drop one record a call where a review now
   halves.
-- **Claude Code's cache on first calls:** 72 first calls in one run wrote 1.18M tokens and read none.
 - **Whether the critic still lacks its source** (`critic-result.citedSourceLeftOut`), if it stays: on veritra's
   227-task plan its 12 batches carried none of the 254 files the plan cites.
 - **What a verification question costs:** 179K tokens on the property-management app (691 questions, 123.9M, 3.2 calls
@@ -260,10 +234,6 @@ From the research review; each decides a cut or a build.
   November 1 (targeted-verification 1.1.0): related source up front (2.8 KB a question), questions in the order of the
   files they cite, the locked layer in Claude Code's system prompt. The run report's `verification questions` shows
   what it does; the estimate is about 10% fewer tool calls and no net change in tokens.
-- **What the injection scanner's hits hold**, before sending them to model follow-ups.
-- **Four measurements from October 11 to 13:** prompts sized at one byte a token outside the stages that set
-  `estimatedBytesPerToken`, discovery source as one JSON object a line, Gemini's output nearly all thinking, a pinned
-  copy of each CLI per protocol. Re-read them from the new runs' traces, or drop them.
 
 ## UI phase
 
@@ -349,11 +319,9 @@ real runs' Summary and every other place measured 0 px at 390 px. It owns:
 - **Memory across runs:** stable issue fingerprints, disproved claims as prior evidence, fixed issues found again
   marked reopened.
 - **Docs and standards as an oracle:** README, docs, `.env.example` and configuration as untrusted claims to check.
-- **The execution rung,** only if the rejection test above shows it is needed (design in the research review).
 - **Partial stages told the rest of the repository exists** and **a critic batched by task** are covered by the items
   above.
 - **Cheap verification steps answer "inconclusive":** keep them as context for the verifier, not as verdicts.
-- **A critique with degraded coverage blocks revision of all its items**; the spec suggests revising the accepted ones.
 - **Questions are not merged** on the `outlineInSections` path, nor across revision rounds.
 - **A pair check that stops at the output ceiling** is re-sent as segments up to 16 times.
 - **A descendant that holds no pipe and whose parents have exited** is out of reach on POSIX; it needs a Job Object or
@@ -390,8 +358,8 @@ the run's status, the report's lines that matter), never the whole run.
    failure after 5 minutes; at most 2 a run for time-outs and failures, never after a cancel), with its waits and actions in
    `runs/<id>/helper-actions.json`, so a restart keeps them, and `helper_action` events on the run page. Switches:
    `workflow.autoResume` and `helper.autoResume` in `<state>/settings.json`, both on. A run paused at its dollar cap is
-   `fix-computer` and never resumed by itself. Open: the model reading of a stop no rule names (`StopReader`, not
-   built: such a stop is never resumed); measure on the next real runs how many stops it resumed and how many of those
+   `fix-computer` and never resumed by itself. A stop no rule names is never
+   resumed: a model reading of it was dropped on December 11. Open: measure on the next real runs how many stops it resumed and how many of those
    then finished. Built November 21: the Settings page sets `helper.autoResume` and `helper.model` (its first call,
    the short summary's sentences, was built December 12: "Less work for the user", item 4), and an open run page now picks up the helper's decision and a later resume without a reload. Also
    November 21, after a real-project audit's second Codex window was left to the owner as "the same stop": a usage
@@ -420,13 +388,7 @@ the run's status, the report's lines that matter), never the whole run.
    questions (which folders matter, what the project does, what worries the owner) and fills in the folders and a
    focus note for the finders. Skipping it starts the audit as today. Built after the Feature interview, from the same
    checkpoint.
-4. **Limited repair, last and only if step 2's measurements show stops it could not help.** A model reads an
-   `inside-arbitra` or `fix-computer` failure with the run's report and proposes one change from a fixed list:
-   raise the run's token ceiling (the resume body already takes one), lower a stage's batch size, switch a failed
-   optional step (third finder, variant search, critic) off, or name the command the owner should run on this
-   computer. The owner approves each proposal; nothing is applied on its own. It never edits files, never changes the
-   lineup's core roles, and never hides a failure: an `inside-arbitra` stop is always also reported as a defect for
-   "Testers' reports". Spending cap per run, counted in the run's tokens.
+4. **Limited repair:** [dropped on December 11](#dropped-on-december-11).
 
 Decided November 4: auto-resume is on by default for `resume-now` stops; the interview is offered for Audit as an
 optional short setup; the helper's model is the user's choice, frontier by default, and the helper spends tokens only
@@ -495,10 +457,7 @@ is needed, and code everywhere else.
      property-management app).
    - Its call is not in the run's token count or its report; the record keeps what it used.
    - An older arbitra cannot read a run whose events include `short_summary`, as with every new event.
-5. **Ask your run.** A chat on the run's page, and on each issue, answered only from the run's records (the
-   issue, its verification, the snapshot's code at `file:line@commit`, the plan task); an answer that goes beyond
-   them says so. It reads by tool calls over the run store, not by loading the run into the prompt. Its answers about
-   rejected issues are checked separately: Semgrep's agreement was 96% on real issues but 41% on false alarms.
+5. **Ask your run:** [dropped on December 11](#dropped-on-december-11).
 6. **Auto re-check.** After commits (a Git hook or a watch on the folder, the person chooses) or on a schedule, a run
    of "Re-audit only what changed" (above, in "Need design") reads the changed files and what imports them; a full
    audit runs weekly or monthly, since changed-files runs miss what spans files. Needs "Memory across runs"
@@ -527,11 +486,33 @@ Out of the plan until the named event happens.
 - **The paid-API bundle** ([completion plan](docs/completion-plan.md#deferred-the-paid-api-bundle)): with funded API
   accounts. P21 lists it as deferred.
 - **A resumed Claude turn returned its tool-call markup as text once:** if it happens again.
-- **Injection follow-ups from the scanner's hits:** once the measurement above shows what they hold.
 - **Enforcing the write scope** (today it is advice in the prompt): when plans are carried out by agents arbitra
   starts itself.
 - **An operator's cancel releases the call's slot at once**, before its CLI stops: if it ever overlaps a new run.
-- **The plan critic's other spec triggers** (migration, deployment, auth redesign, cross-service, large task graph) have
-  no data source in audit mode: if the critic stays.
 - **The other six run plans** (the beach-status map, the web app, the blog with a CMS, the comments service, the desktop automation app, the social web app; its 7 open questions wait for the owner): when the owner wants
   those projects fixed. Re-export each first so it gets the current export.
+
+## Dropped on December 11
+
+Each with its reason, so it is not proposed again without new evidence. The data is in
+[real-project runs](docs/qa/real-runs.md#decisions-of-december-11).
+
+- **A recall percentage in the run report** (capture–recapture): the finders are not independent and duplicates
+  inflate the count of issues only one model found; the report keeps the counts by finder and their overlap.
+  A rough number of missed issues, not a percentage, was built on December 24.
+- **A scout that picks the reading; the index in the system prompt; cheap's wide pass then a deep pass.**
+- **The variant search's replay on six runs:** it stays off at every depth; replay one project if someone wants it on.
+- **The run helper's model reading of a stop, and limited repair:** ten usage-limit stops resumed by code, and the two
+  real failures rightly went to the owner.
+- **Ask your run:** a coding agent over the run's folder already answers it; the evidence links stay.
+- **The plan critic's other triggers, its missing source and revision under degraded coverage:** it is off by default
+  and caught 1 of the 21 plan errors met while nextra's plan was carried out.
+- **Running the rejections as code, and the execution rung:** the three latest large runs left 4 to 11% of what
+  they checked unconfirmed (35% before), so a severe rejection's second opinion costs little and stays; running code arrives with
+  "Fix it for me", whose proofs fail before the fix and pass after it.
+- **A Sonnet second look at unsettled medium reports; the verifier's required reason** (0 repairs in 1,097 calls);
+  **Claude Code's cache on first calls** (the CLI sends a prompt as one block); **the injection scanner's hits** (one
+  uncited hit in the last API run); **test files packed with their source** (measured October 24; it stays).
+- **Sol's turn times at xhigh** (at most 359 to 430 s against a 15-minute limit) **and the four measurements of
+  October 11 to 13.**
+- **The P20 premise driver's keep-awake:** P20 is closed.
