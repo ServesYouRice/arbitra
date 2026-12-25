@@ -94,6 +94,9 @@ class FakeOrchestrator implements HelperOrchestrator {
   async stops(runId: string, state: RunState, reason: string): Promise<void> { await this.begin(runId); await this.end(runId, state, reason); }
 }
 
+/** Waits for what the helper does on its own time. Vitest's second was too short with other suites running beside this one (December 26, 2026). */
+const eventually = <T>(check: () => T | Promise<T>): Promise<T> => vi.waitFor(check, { timeout: 20_000, interval: 20 });
+
 const codex = (reading: VendorUsage): (() => Promise<UsageWindows>) => async () => ({ checkedAt: at(0), codex: reading, claude: { state: "not_read", reason: "Claude Code shows its usage windows only in a model call" } });
 const full = (resetsAt: string | null): VendorUsage => ({ state: "read", fiveHour: { usedPercent: 100, resetsAt }, week: { usedPercent: 40, resetsAt: at(3 * 24 * 60 * MINUTE) }, plan: "plus" });
 const room: VendorUsage = { state: "read", fiveHour: { usedPercent: 12, resetsAt: at(4 * 60 * MINUTE) }, week: { usedPercent: 40, resetsAt: null }, plan: "plus" };
@@ -111,9 +114,9 @@ describe("the run helper", () => {
   const actions = async (runId: string, on = orchestrator) => (await on.store(runId).loadEvents()).flatMap((event) => event.t === "helper_action" ? [event] : []);
   // The record is saved before the wait's timer is set, so a test lets the helper finish before it moves the clock: a
   // timer set after the move would wait for the next one (seen once on a loaded machine, November 21, 2026).
-  const waiting = async (made: RunHelper, runId: string) => { await vi.waitFor(async () => { expect((await made.record(runId)).handledStop).toBeGreaterThanOrEqual(0); }); await made.idle(runId); return await made.record(runId); };
+  const waiting = async (made: RunHelper, runId: string) => { await eventually(async () => { expect((await made.record(runId)).handledStop).toBeGreaterThanOrEqual(0); }); await made.idle(runId); return await made.record(runId); };
   /** Lets the helper finish setting a wait until `until`, so the clock can move past it. */
-  const waitingUntil = async (made: RunHelper, runId: string, until: string) => { await vi.waitFor(async () => { expect((await made.record(runId)).wait?.until).toBe(until); }); await made.idle(runId); };
+  const waitingUntil = async (made: RunHelper, runId: string, until: string) => { await eventually(async () => { expect((await made.record(runId)).wait?.until).toBe(until); }); await made.idle(runId); };
   /** A resumed run whose model calls answer (`answered`) or not, and which then stops on the next of `stops`, or completes. */
   const resumedThen = (stops: string[], answered = true) => async (runId: string) => {
     if (answered) await orchestrator.store(runId).recordModelTrace(syntheticTrace(runId, 0));
@@ -140,7 +143,7 @@ describe("the run helper", () => {
     const made = await helper({ completed: async (runId) => { completed.push(runId); } });
     await orchestrator.begin("run-done"); await orchestrator.end("run-done", "COMPLETED");
     await orchestrator.stops("run-failed", "FAILED", UPSTREAM);
-    await vi.waitFor(() => { expect(completed).toEqual(["run-done"]); });
+    await eventually(() => { expect(completed).toEqual(["run-done"]); });
     await waiting(made, "run-failed");
     expect(completed).toEqual(["run-done"]);
   });
@@ -155,8 +158,8 @@ describe("the run helper", () => {
     await made.idle("run-1");
     expect(orchestrator.resumed).toEqual([]);
     clock.advance(AFTER_RESET_MS);
-    await vi.waitFor(() => { expect(orchestrator.resumed).toEqual(["run-1"]); });
-    await vi.waitFor(async () => { expect((await orchestrator.status("run-1")).state).toBe("COMPLETED"); });
+    await eventually(() => { expect(orchestrator.resumed).toEqual(["run-1"]); });
+    await eventually(async () => { expect((await orchestrator.status("run-1")).state).toBe("COMPLETED"); });
     expect((await actions("run-1")).map(({ action }) => action)).toEqual(["wait", "resume"]);
     // The resume is recorded before the run goes on, so the page reads "resumed by the helper at …, because …".
     const events = await orchestrator.store("run-1").loadEvents();
@@ -175,12 +178,12 @@ describe("the run helper", () => {
     await orchestrator.stops("run-2", "SUSPENDED_RATE_LIMIT", usage(null));
     expect((await waiting(reading, "run-2")).wait).toMatchObject({ until: at(WINDOW_RECHECK_MS), then: "check-window" });
     clock.advance(WINDOW_RECHECK_MS);
-    await vi.waitFor(async () => { expect((await reading.record("run-2")).actions).toHaveLength(2); });
+    await eventually(async () => { expect((await reading.record("run-2")).actions).toHaveLength(2); });
     await reading.idle("run-2");
     expect(orchestrator.resumed).toEqual([]);
     meter = room;
     clock.advance(WINDOW_RECHECK_MS);
-    await vi.waitFor(() => { expect(orchestrator.resumed).toEqual(["run-2"]); });
+    await eventually(() => { expect(orchestrator.resumed).toEqual(["run-2"]); });
     expect((await actions("run-2")).map(({ action }) => action)).toEqual(["wait", "wait", "resume"]);
   });
 
@@ -203,7 +206,7 @@ describe("the run helper", () => {
     await made.idle("run-1");
     expect(orchestrator.resumed).toEqual([]);
     clock.advance(1);
-    await vi.waitFor(() => { expect(orchestrator.resumed).toEqual(["run-1"]); });
+    await eventually(() => { expect(orchestrator.resumed).toEqual(["run-1"]); });
   });
 
   it.each([
@@ -237,11 +240,11 @@ describe("the run helper", () => {
     await waiting(made, "run-1");
     clock.advance(AFTER_RESET_MS);
     for (const rule of ["time-limit", "provider-failure"]) {
-      await vi.waitFor(async () => { expect((await made.record("run-1")).wait?.rule).toBe(rule); });
+      await eventually(async () => { expect((await made.record("run-1")).wait?.rule).toBe(rule); });
       await made.idle("run-1");
       clock.advance(RETRY_WAIT_MS);
     }
-    await vi.waitFor(async () => { expect((await actions("run-1")).at(-1)?.action).toBe("leave"); });
+    await eventually(async () => { expect((await actions("run-1")).at(-1)?.action).toBe("leave"); });
     expect(orchestrator.resumed).toEqual(["run-1", "run-1", "run-1"]);
     expect((await made.record("run-1")).actions.map(({ action, rule }) => `${action}:${rule}`)).toEqual(["wait:usage-limit", "resume:usage-limit", "wait:time-limit", "resume:time-limit", "wait:provider-failure", "resume:provider-failure", "leave:time-limit"]);
     expect((await actions("run-1")).at(-1)?.result).toBe("The helper has resumed this run 2 times already after a time-out or a failure, so it waits for you.");
@@ -251,7 +254,7 @@ describe("the run helper", () => {
     await orchestrator.stops("run-2", "FAILED", TIMEOUT);
     await waiting(made, "run-2");
     clock.advance(RETRY_WAIT_MS);
-    await vi.waitFor(async () => { expect((await actions("run-2")).at(-1)?.action).toBe("leave"); });
+    await eventually(async () => { expect((await actions("run-2")).at(-1)?.action).toBe("leave"); });
     expect((await actions("run-2")).map(({ action }) => action)).toEqual(["wait", "resume", "leave"]);
     expect((await actions("run-2")).at(-1)?.result).toMatch(/^The same stop came back after the helper resumed the run/u);
   });
@@ -270,7 +273,7 @@ describe("the run helper", () => {
     // Three resumes for the limit, and the time-out is still resumed: a limit's resumes do not count toward its two.
     await waitingUntil(made, "run-1", at(10 * HOUR + AFTER_RESET_MS + RETRY_WAIT_MS));
     clock.advance(RETRY_WAIT_MS);
-    await vi.waitFor(async () => { expect((await orchestrator.status("run-1")).state).toBe("COMPLETED"); });
+    await eventually(async () => { expect((await orchestrator.status("run-1")).state).toBe("COMPLETED"); });
     expect(orchestrator.resumed).toEqual(["run-1", "run-1", "run-1", "run-1"]);
     const record = await made.record("run-1");
     expect(record.actions.map(({ action, rule }) => `${action}:${rule}`)).toEqual(["wait:usage-limit", "resume:usage-limit", "wait:usage-limit", "resume:usage-limit", "wait:usage-limit", "resume:usage-limit", "wait:time-limit", "resume:time-limit"]);
@@ -288,7 +291,7 @@ describe("the run helper", () => {
     await orchestrator.stops("run-1", "SUSPENDED_RATE_LIMIT", usage(at(30 * MINUTE)));
     await waitingUntil(made, "run-1", at(30 * MINUTE + AFTER_RESET_MS));
     clock.advance(30 * MINUTE + AFTER_RESET_MS);
-    await vi.waitFor(async () => { expect((await actions("run-1")).at(-1)?.action).toBe("leave"); });
+    await eventually(async () => { expect((await actions("run-1")).at(-1)?.action).toBe("leave"); });
     expect((await actions("run-1")).at(-1)?.result).toBe("The limit came back with the same reset after the helper resumed the run, so another resume would likely repeat it.");
     expect(orchestrator.resumed).toEqual(["run-1"]);
 
@@ -299,7 +302,7 @@ describe("the run helper", () => {
       await waitingUntil(made, runId, at(30 * MINUTE + AFTER_RESET_MS + RETRY_WAIT_MS));
     }
     clock.advance(RETRY_WAIT_MS);
-    await vi.waitFor(async () => { expect((await actions("run-3")).at(-1)?.action).toBe("leave"); });
+    await eventually(async () => { expect((await actions("run-3")).at(-1)?.action).toBe("leave"); });
     expect((await actions("run-3")).at(-1)?.result).toBe("The limit came back before any call was answered since the helper resumed the run, so another resume would likely repeat it.");
     await waitingUntil(made, "run-2", at(30 * MINUTE + AFTER_RESET_MS + 2 * RETRY_WAIT_MS));
     expect((await actions("run-2")).map(({ action }) => action)).toEqual(["wait", "resume", "wait"]);
@@ -314,7 +317,7 @@ describe("the run helper", () => {
       await waitingUntil(made, "run-1", at(reset + AFTER_RESET_MS));
       clock.advance(START + reset + AFTER_RESET_MS - clock.now());
     }
-    await vi.waitFor(async () => { expect((await actions("run-1")).at(-1)?.action).toBe("leave"); });
+    await eventually(async () => { expect((await actions("run-1")).at(-1)?.action).toBe("leave"); });
     expect(orchestrator.resumed).toEqual(["run-1", "run-1"]);
     expect((await actions("run-1")).at(-1)?.result).toBe("The helper resumed this run 2 times in a row after a usage limit with no call answered since, so it waits for you.");
     expect((await made.record("run-1")).limitResumes?.map(({ idle }) => idle)).toEqual([0, 1]);
@@ -329,14 +332,14 @@ describe("the run helper", () => {
     expect((await waiting(made, "run-1")).wait).toMatchObject({ until: at(120 * HOUR + AFTER_RESET_MS), then: "resume", vendor });
     for (const looks of [1, 2]) {
       clock.advance(EARLY_LOOK_MS);
-      await vi.waitFor(() => { expect(hasRoom).toHaveBeenCalledTimes(looks); });
+      await eventually(() => { expect(hasRoom).toHaveBeenCalledTimes(looks); });
       await made.idle("run-1");
     }
     expect(hasRoom).toHaveBeenLastCalledWith(vendor);
     expect(orchestrator.resumed).toEqual([]);
     room = true;
     clock.advance(EARLY_LOOK_MS);
-    await vi.waitFor(() => { expect(orchestrator.resumed).toEqual(["run-1"]); });
+    await eventually(() => { expect(orchestrator.resumed).toEqual(["run-1"]); });
     // The looks between are not actions: the run page says once that the helper waits, and that it looks.
     expect(await actions("run-1")).toMatchObject([
       { action: "wait", until: at(120 * HOUR + AFTER_RESET_MS), result: "The helper resumes the run a minute after the limit resets, and looks every hour whether it reset early." },
@@ -352,13 +355,13 @@ describe("the run helper", () => {
     await orchestrator.stops("run-3", "SUSPENDED_RATE_LIMIT", usage(at(90 * MINUTE), "Antigravity CLI"));
     for (const runId of ["run-1", "run-2", "run-3"]) await waiting(made, runId);
     clock.advance(EARLY_LOOK_MS);
-    await vi.waitFor(() => { expect(hasRoom).toHaveBeenCalledTimes(1); });
+    await eventually(() => { expect(hasRoom).toHaveBeenCalledTimes(1); });
     await made.idle("run-1");
     expect(orchestrator.resumed).toEqual([]);
     clock.advance(AFTER_RESET_MS);
-    await vi.waitFor(() => { expect(orchestrator.resumed).toEqual(["run-2"]); });
+    await eventually(() => { expect(orchestrator.resumed).toEqual(["run-2"]); });
     clock.advance(30 * MINUTE);
-    await vi.waitFor(() => { expect(new Set(orchestrator.resumed)).toEqual(new Set(["run-1", "run-2", "run-3"])); });
+    await eventually(() => { expect(new Set(orchestrator.resumed)).toEqual(new Set(["run-1", "run-2", "run-3"])); });
     expect(hasRoom).toHaveBeenCalledTimes(1);
     expect((await actions("run-1")).map(({ action }) => action)).toEqual(["wait", "resume"]);
   });
@@ -372,7 +375,7 @@ describe("the run helper", () => {
     await orchestrator.stops("run-1", "SUSPENDED_RATE_LIMIT", limited);
     await waiting(made, "run-1");
     clock.advance(EARLY_LOOK_MS);
-    await vi.waitFor(async () => { expect((await actions("run-1")).map(({ action }) => action)).toEqual(["wait", "resume", "wait"]); });
+    await eventually(async () => { expect((await actions("run-1")).map(({ action }) => action)).toEqual(["wait", "resume", "wait"]); });
     await made.idle("run-1");
     expect((await actions("run-1")).at(-1)).toMatchObject({ until: at(50 * HOUR + AFTER_RESET_MS), result: "The helper resumes the run a minute after the limit resets." });
     clock.advance(10 * HOUR);
@@ -380,9 +383,9 @@ describe("the run helper", () => {
     expect(hasRoom).toHaveBeenCalledTimes(1);
     expect(orchestrator.resumed).toEqual(["run-1"]);
     clock.advance(39 * HOUR + AFTER_RESET_MS);
-    await vi.waitFor(() => { expect(orchestrator.resumed).toEqual(["run-1", "run-1"]); });
+    await eventually(() => { expect(orchestrator.resumed).toEqual(["run-1", "run-1"]); });
     // The early resume does not count against the run.
-    await vi.waitFor(async () => { expect((await made.record("run-1")).limitResumes?.map(({ idle }) => idle)).toEqual([0, 0]); });
+    await eventually(async () => { expect((await made.record("run-1")).limitResumes?.map(({ idle }) => idle)).toEqual([0, 0]); });
   });
 
   it("takes a limit that resets sooner than the one it resumed early for as another limit", async () => {
@@ -404,7 +407,7 @@ describe("the run helper", () => {
     await orchestrator.stops("run-1", "SUSPENDED_RATE_LIMIT", usage(at(50 * HOUR), "Claude Code"));
     await waiting(made, "run-1");
     clock.advance(EARLY_LOOK_MS);
-    await vi.waitFor(() => { expect(hasRoom).toHaveBeenCalledTimes(1); });
+    await eventually(() => { expect(hasRoom).toHaveBeenCalledTimes(1); });
     expect(await orchestrator.cancel("run-1")).toBe(true);
     answer(true);
     await made.idle("run-1");
@@ -420,11 +423,11 @@ describe("the run helper", () => {
     await orchestrator.stops("run-1", "SUSPENDED_RATE_LIMIT", usage(at(50 * HOUR), "Claude Code"));
     await waiting(made, "run-1");
     clock.advance(EARLY_LOOK_MS);
-    await vi.waitFor(() => { expect(hasRoom).toHaveBeenCalledTimes(1); });
+    await eventually(() => { expect(hasRoom).toHaveBeenCalledTimes(1); });
     // The owner resumed the run meanwhile, and it stopped on Codex's limit.
     orchestrator.afterResume = resumedThen([usage(at(30 * HOUR), "Codex CLI")]);
     await orchestrator.resume("run-1");
-    await vi.waitFor(async () => { expect((await made.record("run-1")).wait?.vendor).toBe("codex"); });
+    await eventually(async () => { expect((await made.record("run-1")).wait?.vendor).toBe("codex"); });
     answer(true);
     await made.idle("run-1");
     expect(orchestrator.resumed).toEqual(["run-1"]);
@@ -443,7 +446,7 @@ describe("the run helper", () => {
     expect(hasRoom).not.toHaveBeenCalled();
     on = true;
     clock.advance(EARLY_LOOK_MS);
-    await vi.waitFor(() => { expect(orchestrator.resumed).toEqual(["run-1"]); });
+    await eventually(() => { expect(orchestrator.resumed).toEqual(["run-1"]); });
   });
 
   it("reads a record written before usage limits were told apart by their reset", async () => {
@@ -460,7 +463,7 @@ describe("the run helper", () => {
     // Resumed for the next window; met again with the same reset, left.
     await waitingUntil(made, "run-1", at(5 * HOUR + AFTER_RESET_MS));
     clock.advance(5 * HOUR + AFTER_RESET_MS);
-    await vi.waitFor(async () => { expect((await actions("run-1")).at(-1)?.action).toBe("leave"); });
+    await eventually(async () => { expect((await actions("run-1")).at(-1)?.action).toBe("leave"); });
     expect(orchestrator.resumed).toEqual(["run-1"]);
     expect((await actions("run-1")).at(-1)?.result).toMatch(/^The limit came back with the same reset/u);
     // Whether calls were answered after the first resume cannot be told, so it counts as one no call was answered after.
@@ -480,7 +483,7 @@ describe("the run helper", () => {
     expect((await actions("run-1")).map(({ action }) => action)).toEqual(["wait", "wait-ended"]);
     // Resumed by the owner later, it stops on a time-out again: the helper leaves it.
     await orchestrator.begin("run-1", "resumed"); await orchestrator.end("run-1", "FAILED", TIMEOUT);
-    await vi.waitFor(async () => { expect((await actions("run-1")).at(-1)?.action).toBe("leave"); });
+    await eventually(async () => { expect((await actions("run-1")).at(-1)?.action).toBe("leave"); });
     expect(clock.pending()).toBe(0);
   });
 
@@ -495,7 +498,7 @@ describe("the run helper", () => {
     await helper({}, restarted);
     expect(clock.pending()).toBe(1);
     clock.advance(21 * MINUTE);
-    await vi.waitFor(() => { expect(restarted.resumed).toEqual(["run-1"]); });
+    await eventually(() => { expect(restarted.resumed).toEqual(["run-1"]); });
     expect(orchestrator.resumed).toEqual([]);
   });
 
@@ -505,7 +508,7 @@ describe("the run helper", () => {
     await waiting(made, "run-1");
     orchestrator.afterResume = async () => undefined;
     await orchestrator.begin("run-1", "resumed");
-    await vi.waitFor(async () => { expect((await made.record("run-1")).wait).toBeNull(); });
+    await eventually(async () => { expect((await made.record("run-1")).wait).toBeNull(); });
     clock.advance(RETRY_WAIT_MS);
     expect(orchestrator.resumed).toEqual([]);
     expect((await made.record("run-1")).actions.map(({ action }) => action)).toEqual(["wait", "wait-ended"]);
@@ -528,7 +531,7 @@ describe("the run helper", () => {
     await waiting(made, "run-3");
     await writeFile(join(directory, "settings.json"), JSON.stringify({ helper: { autoResume: false } }));
     clock.advance(RETRY_WAIT_MS);
-    await vi.waitFor(async () => { expect((await actions("run-3")).at(-1)?.result).toBe("Automatic resume was turned off during the wait, so the run waits for you."); });
+    await eventually(async () => { expect((await actions("run-3")).at(-1)?.result).toBe("Automatic resume was turned off during the wait, so the run waits for you."); });
     expect(orchestrator.resumed).toEqual([]);
   });
 
@@ -538,7 +541,7 @@ describe("the run helper", () => {
     await waiting(made, "run-1");
     orchestrator.resume = async () => { throw new Error("RUN_REPOSITORY_CHANGED:run-1: the repository no longer holds the files the run read."); };
     clock.advance(RETRY_WAIT_MS);
-    await vi.waitFor(async () => { expect((await actions("run-1")).map(({ action }) => action)).toEqual(["wait", "resume", "resume-refused"]); });
+    await eventually(async () => { expect((await actions("run-1")).map(({ action }) => action)).toEqual(["wait", "resume", "resume-refused"]); });
     expect(await made.record("run-1")).toMatchObject({ wait: null, resumes: 1 });
     expect(clock.pending()).toBe(0);
   });
