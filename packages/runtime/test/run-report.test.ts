@@ -51,6 +51,18 @@ describe("a run's report", () => {
     expect(lines.some((line) => line.startsWith("verification questions") && lines.indexOf(line) !== at)).toBe(false);
   });
 
+  it("says how many calls reported no tokens beside each total, and never counts them as 0", async () => {
+    const trace = (nodeId: string, turn: number, input: number | null) => ({ activityId: `${nodeId}/q-1/turn-${turn}`, nodeId, outcome: input === null ? "error" : "success", durationMs: 60_000, modelId: "m", error: null, refusal: null,
+      tokenUsage: input === null ? null : { inputTokens: input, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 } });
+    const traces = [trace("auditor-a", 0, 900), trace("auditor-a", 1, null), trace("critic", 0, null), trace("planner", 0, 900), trace("verification", 0, 40_000), trace("verification", 1, 50_000), trace("verification", 2, null)];
+    const lines = (await runReport({ ...orchestrator([]), modelTraces: async () => traces } as unknown as Orchestrator, "run-1", null, "test")).split("\n");
+    expect(lines).toContain("  auditor-a: 2 calls · 1 failed · 2 call-minutes · 1000 tokens (1 of 2 calls reported none)");
+    expect(lines).toContain("  critic: 1 calls · 1 failed · 1 call-minutes · tokens not recorded");
+    expect(lines).toContain("  planner: 1 calls · 0 failed · 1 call-minutes · 1000 tokens");
+    expect(lines).toContain("  later calls: 50K tokens in, 0 read from the cache, 0 written to it (1 of 2 calls reported none)");
+    expect(lines.some((line) => line.startsWith("  auditor-a (claude-opus-5-5)") && line.endsWith("discovery 2.4M tokens (1 of 2 calls reported none)"))).toBe(true);
+  });
+
   it("says a saved plan has not been carried out yet, rather than counting zero results", async () => {
     // Observed (October 27, 2026, the MacBook run's report): a plan just saved read "0 of 111 issues reported · fixed 0 · ...".
     const saved = { issues: 111, reported: 0, provenByFailingTest: 0, notProvenByTest: 0, checkedEndToEnd: 0, results: { fixed: 0, not_reproducible: 0 }, foundWhileFixing: { reported: 0, provenByFailingTest: 0 } };

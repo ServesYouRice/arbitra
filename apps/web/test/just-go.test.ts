@@ -24,7 +24,9 @@ describe("Just go: how thorough, from the project's size and the usage windows",
     const choice = chooseDepth(10_000, null, NOW);
     expect(choice?.depth).toBe("deep");
     // Codex: 150–190 tokens a line of 10.6M, Claude Code: 1,100–1,700 a line of at least 315M.
-    expect(choice?.reasons).toEqual(["At deep, 10,000 lines take ≈ 12M–19M tokens on the measured runs: about 10–20% of Codex's five-hour window (about 10.6M tokens on ChatGPT Plus); Codex's meter was not read, so the window is taken as empty; up to 10% of Claude Code's weekly window (at least 315M tokens on Claude Max 20x); Claude Code's meter is not read. It fits, so it runs at the depth the measured runs used."]);
+    expect(choice?.reasons).toEqual(["At deep, 10,000 lines take ≈ 12M–19M tokens on the measured runs: about 10–20% of Codex's five-hour window (about 10.6M tokens on ChatGPT Plus); Codex's meter was not read, so the window is taken as empty; up to 10% of Claude Code's weekly window (at least 315M tokens on Claude Max 20x); Claude Code's meter is not read. Whether it fits what is left now is not known for Codex and Claude Code, but it would fit an empty window, so it runs at the depth the measured runs used."]);
+    // Codex's meter read leaves only Claude Code's, which is read for no run.
+    expect(chooseDepth(10_000, codexAt(40), NOW)?.reasons[0]).toContain("Whether it fits what is left now is not known for Claude Code, but it would fit an empty window");
     expect(chooseDepth(10_000, codexAt(40), NOW)?.reasons[0]).toContain("about 10–20% of Codex's five-hour window (about 10.6M tokens on ChatGPT Plus), with 40% used now;");
   });
 

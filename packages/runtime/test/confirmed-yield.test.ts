@@ -31,11 +31,12 @@ describe("what a run confirmed against the source", () => {
       issue("i2", ["auditor-a/scope-1/y", "auditor-c/window-1/y"], "accepted", "CONFIRMED"),
       issue("i3", ["auditor-b/review-1/op-2/evidence"], "accepted", "CONFIRMED"),
       issue("i4", ["auditor-c/window-1/z"], "rejected", "REJECTED"),
-    ]), models, [trace("auditor-c", 500, 500)]);
+    ]), models, [trace("auditor-c", 500, 500), { nodeId: "auditor-c", tokenUsage: null } as unknown as ModelActivityTraceRecord]);
+    expect(result).toMatchObject({ tokens: 1_000, callsWithoutTokens: 1 });
     expect(result.auditors).toEqual([
-      { auditorId: "auditor-a", modelId: "claude-opus-5-5", findings: 2, confirmed: 2, confirmedAlone: 1, discoveryTokens: null },
-      { auditorId: "auditor-b", modelId: "gpt-6.1-sol", findings: 0, confirmed: 0, confirmedAlone: 0, discoveryTokens: null },
-      { auditorId: "auditor-c", modelId: "gemini-3.8-flash-high", findings: 2, confirmed: 1, confirmedAlone: 0, discoveryTokens: 1_000 },
+      { auditorId: "auditor-a", modelId: "claude-opus-5-5", findings: 2, confirmed: 2, confirmedAlone: 1, discoveryTokens: null, discoveryCallsWithoutTokens: 0 },
+      { auditorId: "auditor-b", modelId: "gpt-6.1-sol", findings: 0, confirmed: 0, confirmedAlone: 0, discoveryTokens: null, discoveryCallsWithoutTokens: 0 },
+      { auditorId: "auditor-c", modelId: "gemini-3.8-flash-high", findings: 2, confirmed: 1, confirmedAlone: 0, discoveryTokens: 1_000, discoveryCallsWithoutTokens: 1 },
     ]);
   });
 
