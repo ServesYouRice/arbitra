@@ -188,6 +188,8 @@ describe("configuration preflight", () => {
     const diagnostics = configurationDiagnostics(config as unknown as RunConfig);
     expect(codes(diagnostics)).toEqual(["BUDGETS_NOT_ENFORCED"]);
     expect(diagnostics.find(({ code }) => code === "BUDGETS_NOT_ENFORCED")?.message).toContain("workflow.modelExecution.maximumTokens");
+    // The dollar limit that is kept: the refusal said none existed.
+    expect(diagnostics.find(({ code }) => code === "BUDGETS_NOT_ENFORCED")?.message).toContain("workflow.modelExecution.maximumCostUsd");
     expect(diagnostics.filter(({ severity }) => severity === "warning").map(({ code, path }) => [code, path])).toEqual(expect.arrayContaining([
       ["SECURITY_SETTINGS_NOT_ENFORCED", "security"], ["CONTEXT_POLICIES_NOT_ENFORCED", "contextPolicies"],
     ]));

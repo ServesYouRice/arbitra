@@ -347,14 +347,15 @@ These limits are enforced:
 |---|---|
 | `workflow.modelExecution.maximumTokens` | Durable run-wide admission budget in conservative estimated tokens (derived from request bytes, so it overstates provider tokens). Reservations are saved before dispatch; exhaustion suspends the run (`SUSPENDED_BUDGET`) rather than overspending. |
 | `maximumOutputTokens`, `maximumContextTokens`, `maximumDiscoveryTokens` | Per-request output reserve and context caps. The subscription Feature and Testing templates use 32,000 output tokens and the subscription Audit templates 128,000: subscription output is not billed per token, and live planners (a Plan IR for a few gaps) exceeded 8,000. |
+| `workflow.modelExecution.maximumCostUsd` | Dollars per model profile on an API endpoint, for the models arbitra has a price for (Claude's). Checked before each call against the most it could cost; at the limit the profile's fallback takes its work, or the run pauses. See [when a model runs out](provider-model.md#when-a-model-runs-out). |
 | `maximumRetries`, `timeoutMs`, `rateLimits` | Retry count, per-request timeout, per-provider pacing and concurrency. |
 | `maximumOutputRepairs` | Re-asks per model stage (0–3, default 0; the subscription Audit templates use 2, the other templates 1) after a reply fails output validation: unparsable JSON, schema, evidence grounding or plan traceability. Each re-ask is its own durable, budgeted activity that carries the rejection reason and the rejected reply as untrusted data. Provider failures, refusals and output-limit stops are never repaired. |
 | `verification.maxModelQuestionsPerRound` | Bound on targeted verification questions, the re-asks of a rejected merge's places, second opinions and a failed group's questions asked one at a time included. Unset, every candidate the review left undecided is asked about; 0 disables model verification. |
 | `estimatedBytesPerToken`, `stageEffort`, `review` | How calls after discovery are sized, the effort of each step (finding issues included; see [Depths, finders and the plan critic](#depths-finders-and-the-plan-critic)), and the checks beyond one pass of each review stage. See [one pass per review stage](provider-model.md#one-pass-per-review-stage). |
 | `verification.execution.maximumRuns`, Testing `maximumAttempts` | Sandbox check runs and writer attempts. |
 
-The `budgets` object (for example `maximumCostUsd`) is not enforced by the runtime, and
-monetary cost is reported as unknown. Preflight therefore refuses a model-backed run whose
+The top-level `budgets` object is another setting, which the runtime does not read, also not a
+`maximumCostUsd` in it. Preflight therefore refuses a model-backed run whose
 `budgets` is non-empty (`BUDGETS_NOT_ENFORCED`) rather than let it run under a cap that does
 nothing; a scripted Audit only gets a warning. Every shipped example leaves `budgets` empty.
 
@@ -715,7 +716,7 @@ See [Feature mode](workflows.md#feature-mode) for revision and the equivalent HT
 | `NATIVE_HARNESS_CREDENTIAL_VARIABLE_REQUIRED`, `NATIVE_HARNESS_CREDENTIAL_VARIABLE_FORBIDDEN` | configuration | Name `harness.native.apiKeyEnvVar` for `api_key` (the default) and `oauth_token`; omit it for `subscription_login` |
 | `NATIVE_HARNESS_MODEL_INCOMPATIBLE:<id>`, `NATIVE_HARNESS_ADVISOR_UNSUPPORTED`, `NATIVE_HARNESS_CONTROL_PATH_IN_LEASE` | configuration | Use writer profiles the harness serves; remove advisors; never grant `CLAUDE.md`, `.claude/` or `.mcp.json` |
 | `NATIVE_HARNESS_UNVERIFIED` | configuration (warning) | The matrix entry has no recorded real-CLI conformance yet (not raised for Claude Code, which is verified) |
-| `BUDGETS_NOT_ENFORCED` | configuration | Set `budgets` to `{}`; limit spend with `workflow.modelExecution.maximumTokens` (error for model-backed runs, warning for scripted Audit) |
+| `BUDGETS_NOT_ENFORCED` | configuration | Set `budgets` to `{}`; limit spend with `workflow.modelExecution.maximumTokens`, or in dollars per model through an API key with `workflow.modelExecution.maximumCostUsd` (error for model-backed runs, warning for scripted Audit) |
 | `SECURITY_SETTINGS_NOT_ENFORCED`, `CONTEXT_POLICIES_NOT_ENFORCED` | configuration (warning) | Set the section to `{}`; exclude paths with `scope.exclude` or narrow `scope` |
 | `UNKNOWN_WORKFLOW_PRESET`, `WORKFLOW_PRESET_MODE_MISMATCH` | configuration | Use a preset that executes the configured mode |
 | `RUNTIME_MODEL_EXECUTION_CONFIGURATION_REQUIRED` | configuration | Add `workflow.modelExecution`, or remove all profiles for a scripted Audit |

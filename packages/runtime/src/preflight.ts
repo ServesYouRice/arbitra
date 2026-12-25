@@ -158,7 +158,7 @@ function fallbackDiagnostics(config: RunConfig, execution: ProviderExecution, di
  */
 function unenforcedSectionDiagnostics(config: RunConfig, modelBacked: boolean, diagnostics: PreflightDiagnostic[]): void {
   if (Object.keys(config.budgets).length > 0) {
-    const message = "budgets is not enforced: no stage reads maximumCostUsd, maximumModelCalls or any other key here. The enforced spend limits are workflow.modelExecution.maximumTokens (the run token budget), maximumOutputTokens and maximumRetries; a cost cap in currency is not implemented. Set budgets to {}.";
+    const message = "budgets is not enforced: no stage reads maximumCostUsd, maximumModelCalls or any other key here. The enforced spend limits are workflow.modelExecution.maximumTokens (the run token budget), maximumOutputTokens and maximumRetries, and in dollars workflow.modelExecution.maximumCostUsd, per model profile on an API endpoint. Set budgets to {}.";
     diagnostics.push(modelBacked ? error("BUDGETS_NOT_ENFORCED", "budgets", message) : warning("BUDGETS_NOT_ENFORCED", "budgets", `${message} This scripted run makes no model calls.`));
   }
   if (Object.keys(config.security).length > 0) {

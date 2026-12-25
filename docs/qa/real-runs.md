@@ -377,7 +377,8 @@ verifying every question (`run-98e2ee7a`, in the experiments folder):
     failing test), and rejected the OBS gate on tunnelled sockets (check 07, real when audited). Opus confirmed the
     second and left the other two unsettled. One more Sonnet confirmation, "`TRUST_PROXY=1` enables IP spoofing",
     looks wrong too: Express's `req.ip` is only logged.
-  - **Scored against the carried-out plan** (nextra's `.arbitra/dev-notes/verifier-comparison.md`): 15 of the 22
+  - **Scored against the carried-out plan** (nextra's `.arbitra/dev-notes/verifier-comparison.md`, since removed there and
+    kept in its Git history at `607d3d1`): 15 of the 22
     differing verdicts have a known truth; the other 7 were Opus rejections that never reached the plan.
     - **Opus:** right on all 6 of its definite calls, all real defects proven by a failing test, which Sonnet left
       unsettled. It left the other 9 unsettled.
@@ -419,7 +420,8 @@ already exported for nextra keeps the wrong ids in those ten prompts.
 
 Carried out on nextra's `dev` branch (pushed October 24). One agent per item on the model its tier names (Haiku 19 tasks, Sonnet 70, Opus 15 tasks and the 20
 checks), up to 17 at once in git worktrees, each reviewed and merged by the driving session. Records are in
-nextra's `.arbitra/dev-notes/` (`log.md`, `followups.md`, `results/`).
+nextra's `.arbitra/dev-notes/` (`log.md`, `followups.md`, `results/`), of which only `followups.md` is still there; the
+rest is in its Git history at `607d3d1`.
 - **All 146 issues have a result:** 130 fixed, 1 fixed by another task, 15 no change needed (13 unsure claims
   that did not hold, check 07, and TASK-027, which check 17 had fixed). 124 are recorded as proven by a test that
   failed on the unchanged code (checked October 25, below). Unit tests went from 421 to 1,510, all passing, and the

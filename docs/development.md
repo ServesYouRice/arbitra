@@ -7,7 +7,8 @@ machine. The plan of work is in [remaining work](../WORK-REMAINING.md).
 
 Subscription mode is a product feature for every user, on an equal footing with API keys and selectable per role.
 The project's own live testing runs **only on subscription models**, through the vendors' CLIs, and never on API
-credits:
+credits. The one exception so far was the owner's own: the memoria audit of November 10 ran its Claude finder and checker
+through the owner's Anthropic API key ([real runs](qa/real-runs.md#memoria-measured-november-11)). The CLIs:
 
 | Vendor | CLI | Sign-in |
 |---|---|---|

@@ -10,9 +10,9 @@ machine during a run is on one page: [privacy](docs/privacy.md).
 
 ## What it found on real projects
 
-The maintainer's own projects, October 2026, each a single run with Claude Opus 5.5, GPT-6.1 Sol and Gemini 3.8
-Flash, the last two on the two-auditor default without Gemini. "Confirmed" means the verifier model found the defect
-in the source; lower-severity reports are listed but not checked.
+The maintainer's own projects, October and November 2026, each a single run with Claude Opus 5.5 and GPT Sol (6.1; 6.2
+on the last). Gemini was a third finder on all but the desktop automation app, veritra and the social web app.
+"Confirmed" means the verifier model found the defect in the source; lower-severity reports are listed but not checked.
 
 | Project | Lines | Confirmed issues | Time | Tokens | Tokens per confirmed issue |
 |---|---|---|---|---|---|
@@ -22,8 +22,14 @@ in the source; lower-severity reports are listed but not checked.
 | A screen-sharing app ([nextra](https://github.com/ServesYouRice/nextra)) | 38,967 | 126 (1 critical, 21 high) | 105 min | 26.8M | 213K |
 | A desktop automation app (Python and React) | 26,100 | 102 (10 high) | 71 min | 15.8M | 155K |
 | A self-hosted messaging app in alpha ([veritra](https://github.com/ServesYouRice/veritra)) | 103,575 | 256 (36 high) | about 5 h 25 | 70.0M | 273K |
+| A social web app (Elixir and Next.js) | 84,380 | 175 (36 high) | about 3 h 15 | 112.2M | 641K |
+| A visual-notes app ([memoria](https://github.com/ServesYouRice/memoria)) | 87,971 | 292 (42 high) | about 4 h 30 | 130.3M | 446K |
+| A property-management app | 138,051 | 634 (107 high) | about 7 h 20 | 261.2M | 412K |
 
-The first two ran with a peer-review round between the auditors, which later versions leave out.
+The first two ran with a peer-review round between the auditors, which later versions leave out. The last three left the
+tests out, as New run does now, and their finders read beyond the files they were given, which took two to three times the tokens a
+line. Times leave out waits for a usage limit and the computer's sleep. Two more runs are in
+[real runs](docs/qa/real-runs.md#the-runs).
 
 **Proven, not only confirmed:** on nextra, the plan's prompts for its critical issue (any viewer with the public link
 could get the host's operator rights) and for a high one (one malformed message from a viewer stopped the server) each
@@ -31,8 +37,9 @@ led to a test that failed on the unchanged code and passed after the fix
 ([nextra 2.1.6](https://github.com/ServesYouRice/nextra/commit/40a7e0a)). The rest of the plan was carried out after that: all 126 confirmed issues were
 real, 118 of them shown by a failing test.
 
-**What it costs and what it is not:** a project of 39,000 lines used about a third of a Claude Max five-hour window,
-and the largest above ran through more than one window, so start with a small project. A confirmed issue is a model's reading of the code, not a test, until a plan is carried out. Gemini is
+**What it costs and what it is not:** in October a project of 39,000 lines used about a third of a Claude Max five-hour
+window; a project of that size takes two to three times the tokens now, and the largest above ran through more than one window,
+so start with a small project. A run through an API key can be given a dollar limit per model. A confirmed issue is a model's reading of the code, not a test, until a plan is carried out. Gemini is
 optional: Google's terms do not support driving its CLI from another application on consumer plans.
 
 Whether models from several vendors find defects one model misses is a question arbitra measures and publishes,
@@ -86,9 +93,9 @@ work is [deferred](#deferred-to-a-later-phase-the-paid-api-bundle). See the
   projects were made harder until one Opus run missed defects, which favours a panel with other vendors in it. The
   held-out part (9 projects, 63 defects) has not been run
   ([completion plan](docs/completion-plan.md#p20--stress-test-the-premise-on-a-hard-benchmark)).
-- **Real projects:** the [table above](#what-it-found-on-real-projects). Across the six runs, confirmed issues only
-  one model found: Opus 266, Sol 112, and Gemini 7 on the four runs it was in, for its 1 to 2 million discovery tokens
-  a run. Single runs are not a
+- **Real projects:** the [table above](#what-it-found-on-real-projects). Across its nine runs, confirmed issues only
+  one model found: Opus 623, Sol 664 (412 of them on the last), and Gemini 42 on the six runs it was in, for its 1 to 7
+  million discovery tokens a run. Single runs are not a
   measurement of the vendors; every run's report and Evaluation tab show these numbers, so they add up across projects.
 
 "Confirmed" means a verifier model found the defect in the source. Proof by execution comes from carrying out the
