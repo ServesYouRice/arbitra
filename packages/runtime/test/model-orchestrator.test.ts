@@ -698,7 +698,8 @@ describe("composed model audits", () => {
     const core = create(undefined, { factories, waitClock: clock });
     const running = core.run(config);
     const asked = () => requests.filter(({ stage, url }) => stage === "discovery" && url.includes("auditor-c")).length;
-    await vi.waitFor(() => { expect(clock.pending.length).toBeGreaterThan(0); }, { timeout: 15_000, interval: 20 });
+    // The hourly look and the wait itself: a clock moved with only the first pending would leave the second asleep.
+    await vi.waitFor(() => { expect(clock.pending.length).toBeGreaterThanOrEqual(2); }, { timeout: 15_000, interval: 20 });
     expect(asked()).toBe(1);
     clock.advance(5 * 60 * 60_000 + 2 * 60_000);
     await vi.waitFor(() => { expect(asked()).toBe(2); }, { timeout: 15_000, interval: 20 });
