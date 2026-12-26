@@ -67,7 +67,7 @@ export class RunLeases {
    */
   #take(runId: string, path: string, temporary: string): void {
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      try { linkSync(temporary, path); return; }
+      try { onceLetGo(() => linkSync(temporary, path)); return; }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
       const found = readOwner(path);
       if (found === undefined) continue;
@@ -87,7 +87,7 @@ export class RunLeases {
       const now = readOwner(path);
       if (now === undefined || now?.token !== found?.token) return;
       // Renamed before it is deleted: on Windows a file another process is reading keeps its name until it is closed.
-      renameSync(path, `${temporary}.ended`);
+      onceLetGo(() => renameSync(path, `${temporary}.ended`));
       removeLeftover(`${temporary}.ended`);
     } finally { removeLeftover(takeover); }
   }
@@ -153,7 +153,7 @@ export class RunLeases {
 /** Whose lease is at `path`: undefined where there is none, null where what is there cannot be read as one. */
 function readOwner(path: string): LeaseOwner | null | undefined {
   let text: string;
-  try { text = readFileSync(path, "utf8"); }
+  try { text = onceLetGo(() => readFileSync(path, "utf8")); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
   try {
     const value = JSON.parse(text) as Partial<LeaseOwner>;
@@ -169,6 +169,25 @@ function readOwner(path: string): LeaseOwner | null | undefined {
 
 function removeFile(path: string): void {
   try { unlinkSync(path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+}
+
+/** How often a file another program holds is tried again, and the longest wait between two tries: under a second in all. */
+const HELD_ATTEMPTS = 20;
+const HELD_WAIT_CAP_MS = 50;
+
+/**
+ * Does `action` on a lease's file, again while another program holds that file: on Windows a virus scan or a backup can
+ * refuse it for a moment. Seen on December 26, 2026, with a program that held lease files for 15 ms at a time: a refused
+ * rename ended a takeover in EBUSY, though the run was free.
+ */
+function onceLetGo<T>(action: () => T): T {
+  for (let attempt = 1; ; attempt += 1) {
+    try { return action(); }
+    catch (error) {
+      if (attempt >= HELD_ATTEMPTS || !["EPERM", "EACCES", "EBUSY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(HELD_WAIT_CAP_MS, 10 * attempt));
+    }
+  }
 }
 
 const DROP_ATTEMPTS = 40;
