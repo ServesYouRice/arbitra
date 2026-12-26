@@ -36,6 +36,14 @@ describe("How much did we miss?", () => {
     expect(within(section).queryByText("What can make it wrong")).toBeNull();
   });
 
+  it("gives no estimate where some models share nothing with the others", async () => {
+    await summary({ status: "unconnected", shared: 7 });
+    const section = screen.getByRole("region", { name: "How much did we miss?" });
+    expect(within(section).getByText("No estimate for this run")).toBeTruthy();
+    expect(within(section).getByText(/some of them share no confirmed issue with the others/)).toBeTruthy();
+    expect(section.querySelector(".missed__bar")).toBeNull();
+  });
+
   it("says nothing of it for scripted detectors", async () => {
     await summary(null);
     expect(screen.queryByRole("region", { name: "How much did we miss?" })).toBeNull();

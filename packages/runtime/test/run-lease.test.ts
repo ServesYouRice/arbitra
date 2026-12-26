@@ -15,6 +15,13 @@ afterEach(() => { vi.useRealTimers(); for (const directory of directories.splice
 const endedPid = (): number => Number(execFileSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" }));
 
 /**
+ * A pid no process ever has: above the highest a system gives. The race below takes minutes on a busy computer, and
+ * Windows gives an ended process's pid to another within that time. Its leases then read as a living process's, rightly:
+ * 35 and 6 of the 20,000 runs were taken by nobody in two full checks (December 26, 2026).
+ */
+const NEVER_A_PID = 2 ** 30;
+
+/**
  * Claims each run in turn from a process of its own, and prints the runs it took. It stays alive until `release` exists:
  * a lease whose process ended may rightly be taken over, so none ends before all have tried every run.
  *
@@ -46,8 +53,7 @@ describe("run leases across processes", () => {
     directories.push(state);
     const runs = 20_000;
     mkdirSync(join(state, "run-owners"));
-    const ended = endedPid();
-    for (let index = 0; index < runs; index += 1) writeFileSync(join(state, "run-owners", `run-${index}.json`), JSON.stringify({ pid: ended, host: hostname(), since: "2026-12-20T00:00:00.000Z", token: `ended-${index}` }));
+    for (let index = 0; index < runs; index += 1) writeFileSync(join(state, "run-owners", `run-${index}.json`), JSON.stringify({ pid: NEVER_A_PID, host: hostname(), since: "2026-12-20T00:00:00.000Z", token: `ended-${index}` }));
     const names = ["first", "second", "third"];
     const claimed = Promise.all(names.map((name) => claimer(state, runs, name)));
     while (!names.every((name) => existsSync(join(state, `done-${name}`)))) await new Promise((resolve) => setTimeout(resolve, 20));

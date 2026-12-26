@@ -79,10 +79,15 @@ With `a_i` the confirmed issues auditor *i* alone found in discovery and `m_ij` 
 confirmed issues a later step added (peer review, the variant search). For two auditors this is
 Chapman's estimator (1951).
 
+Auditors that share no confirmed issue with the others, not even through a third, say nothing about
+what those missed. The count is then made from the group that shares the most, and what the rest
+found is taken off it like an issue a later step added.
+
 | `status` | When | What is said |
 |---|---|---|
 | `estimated` | at least 7 confirmed issues were found by more than one auditor | about how many were missed, rounded |
 | `mostly_missed` | the count comes out above what was confirmed | perhaps more were missed than found, without a number |
+| `unconnected` | some auditors share nothing with the others, and found more than those are said to have missed, or no group shares 7 | no estimate, and why |
 | `too_few_shared` | fewer than 7 were found by more than one | no estimate, and why |
 | `one_finder` | fewer than two auditors found a confirmed issue | no estimate, and why |
 
