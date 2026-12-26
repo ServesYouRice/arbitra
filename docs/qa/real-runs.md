@@ -392,6 +392,29 @@ verifying every question (`run-98e2ee7a`, in the experiments folder):
     unsettled (about 28K tokens a question, against about 122K for an agent to decide a check), off until the next
     real run shows it holds beyond these 7 cases. High and critical stay with frontier verifiers, as in deep audits.
 
+## The two checking switches measured (December 26)
+
+42 of the messaging app's 377 verification questions (22 confirmed, 12 rejected and 8 left open by the run; 11 high)
+were asked again on Opus 5.5 at high, each time with one setting changed (`tooling/verification-measure/replay.mjs`).
+The sample favours questions that share files, large files, and rejected, open and severe issues, so it is harder and
+dearer than a run's average.
+
+| Arm | Calls | Tokens | At list-price weights | Same verdict as the unswitched arm | Same verdict as the run |
+|---|---|---|---|---|---|
+| Both switches off | 211 | 10.7M | 4.17M | – | 33 of 42 |
+| `maxQuestionsPerCall: 3` | 101 | 6.6M | 2.66M (−36%) | 37 of 42 | 33 of 42 |
+| `sourceWindow: "large_files"` | 205 | 7.7M | 3.13M (−25%) | 38 of 42 | 34 of 42 |
+
+- **Neither met the bar** set on December 11 (98% of verdicts the same, no critical or high issue lost, tokens saved),
+  so both stay off.
+- **Grouped,** the checker rejected a high issue that the run and the unswitched arm left open, and a medium one that
+  both confirmed.
+- **With windows** it confirmed all 22 issues the run had confirmed (the unswitched arm left two of them open) and one
+  medium the run had rejected. High issues get no window: the one high verdict that changed is the checker's own noise.
+- **The bar may be stricter than the checker is steady:** with nothing switched, Opus gave 9 of 42 questions another
+  verdict than in the run, though on another build and an earlier protocol. How often two identical passes differ is
+  not measured; a second unswitched pass would tell.
+
 ## Test files packed with their source (October 24)
 
 Units were packed in path order, so `tests/` filled units of its own: 6 to 14 accepted issues a run were claims about

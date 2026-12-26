@@ -293,8 +293,8 @@ dispatch. Endpoint identity separates continuation state even when two services 
 the same model name. Request model identity must also match the trace context.
 
 The run schema validates optional `workflow.modelExecution` settings: `endpoints`,
-`modelEndpoints`, `maximumOutputTokens`, optional `maximumDiscoveryTokens` and
-`maximumContextTokens`, `timeoutMs`, `maximumRetries`, `maximumTokens`,
+`modelEndpoints`, `maximumOutputTokens`, optional `maximumDiscoveryTokens`,
+`discoveryOutputReserveTokens` and `maximumContextTokens`, `timeoutMs`, `maximumRetries`, `maximumTokens`,
 per-provider `rateLimits`, optional `batch` lanes (see [Batch lane](#batch-lane)), and `roles` (`planner`, `verifier`, optional `critic`, `critiqueChecker` and `secondOpinion`, the model asked again when `verification.secondOpinion: "severe_rejections"` and the verifier rejects a critical or high issue a reviewer backed; by default the critic, or another auditor than the verifier; and optional `answerChecker`, the model of another vendor than the planner's that answers the plan's blocking questions on its own, by default the critic, else the second opinion, else a finder, whichever is first of another vendor; see [plan questions](workflows.md)). Endpoint credentials are named by `apiKeyEnvVar`; values
 are resolved only at dispatch; `run` first checks that each referenced variable is set
 (`PROVIDER_CREDENTIAL_MISSING:<endpoint>`) without reading the value into any output.
@@ -433,18 +433,61 @@ the calls, tool calls and cache use of its questions (`verification questions`),
 `verification-related-source` lists what each was handed. A wider source was measured and dropped: with the files
 of the cited files' modules, each of 51 questions read 47 of a project's 57 files, because one
 chain of imports joins most of a project, and the questions of one run read 5.3M tokens.
-`verification.maxQuestionsPerCall` (default 1) lets questions whose claims cite the same files
-share a call: a group starts with the first question not yet grouped and takes later ones that
-cite a file it already reads, while the files it reads stay within 60,000 characters and the
-call fits. The call answers every question on its own, with evidence from that question only,
-and shows the evidence and location IDs of all its questions under one neutral naming
+`verification.maxQuestionsPerCall` (default 1, meant for 2 or 3) lets questions whose claims cite
+the same files share a call. A run that sets it above 1 asks under `targeted-verification` 1.2.0
+(`auditProtocolDefaults`); with it at 1 a run stays on 1.1.0 and every question's prompt is byte
+for byte what it was. From 1.2.0 the groups are formed by
+[`verification-groups.ts`](../packages/runtime/src/verification-groups.ts), in code and the same
+way every time: a group starts with the first question not yet grouped, in the order of rank,
+and takes, of the later questions the same checker answers, those whose cited files strongly
+overlap what the call already reads (the files both cite are at least half, by size, of the
+files they would read together). A question with the same primary file (the one it cites the
+most lines of) is taken first, then the one that shares most. The group's files stay within
+60,000 characters, unless its first question alone reads more, and then it takes only questions
+that add no file; and the call must fit with every cited file whole. The calls go out in the
+order of the files they cite, as single questions do. Each claim is answered on its own, with
+evidence from its own question only, under one neutral naming of the call's evidence and
+location IDs, and a grouped question carries its related source as one asked alone does
 (`verification-groups` lists the groups; `modelQuestionCalls` in the metrics counts the calls).
-Replayed on a run's 58 stored questions, three to a call made 25 calls where there were 58, and
+The reply is read claim by claim: a claim it leaves out, answers twice, or answers with another
+question's evidence is asked again alone under its own activity, within the run's limit on
+questions, while the group's other answers stand. No answer is taken from a neighbour's, and
+the group is not sent again to repair one claim (`verification-group-split-<hash>` lists the
+claims asked alone and why). A group whose provider declines it, or whose reply is no valid
+answer at all or stops at the output ceiling, is asked one question at a time, as before. A
+rejection in a group goes on to the places of a merge and to the second opinion exactly as one
+asked alone does. A run pinned at 1.1.0 or earlier groups as that version did (any shared file,
+and a reply that fails one claim is refused whole). Replayed on a run's 58 stored questions
+under the earlier rule, three to a call made 25 calls where there were 58, and
 the source they read first fell from 656,000 to 428,000 characters. It stays off: every lab's
 own review tool checks one finding per sub-task, and papers measured lower accuracy when
 different reasoning problems share a prompt (worse in 81.7% of mixed cases, by 13.5 points on
-average; [research](research.md#9-papers)). The P20 pilot set it for protocol 2.7.0 and took it
-out the same evening, before any run. A question its provider declines, or whose reply stays invalid or stops at the output
+average; [research](research.md#9-papers)), and a replay of 42 of a finished run's questions lost a high
+issue the checker had left open ([real runs](qa/real-runs.md#the-two-checking-switches-measured-december-26)).
+What the rule saves is counted without a model call by
+`node tooling/verification-measure/measure.mjs <run directory>`, which reads a finished run's
+recorded questions and composes what each setting would have sent: on two runs of 691 and 305
+questions, two to a call made 489 and 221 first calls and took 24.5% and 22.4% off the bytes
+those calls carry, and three to a call 434 and 202 calls and 30.9% and 27.6%; a cited file was
+then sent 2.9 and 2.6 times, where it had been sent 3.8 and 3.3 times. The P20 pilot set it for protocol 2.7.0 and took it
+out the same evening, before any run.
+
+`verification.sourceWindow: "large_files"` (`"off"` by default; also `targeted-verification` 1.2.0) sends a question
+about an issue below high a window of each cited file over 16 KB in place of the whole file
+([`source-window.ts`](../packages/runtime/src/source-window.ts)): the file's first lines, every cited span with 20 lines
+either side and the definition that encloses it, and an outline of the file's definitions, all under the file's own line
+numbers with each gap marked. A window that would save less than a quarter of its file is not used, critical and high
+issues keep whole files, and so does a checker without tools. The question says that lines left out are evidence of
+nothing until read. A question that was refused a read because its tool turns or bytes were spent is asked once more
+with its files whole, and only that answer counts (`verification-window-fallback-<hash>`); with no question left in the
+run's limit, its issue stays open.
+
+`node tooling/verification-measure/replay.mjs` asks a sample of a finished run's questions again with both switches
+off, with questions grouped and with windows, and compares verdicts and tokens; a switch becomes a default on that.
+Measured on December 26, neither met the bar and both stay off; windows lost no issue the run had confirmed
+([real runs](qa/real-runs.md#the-two-checking-switches-measured-december-26)).
+
+A question its provider declines, or whose reply stays invalid or stops at the output
 ceiling, leaves its candidate unverified and the run records
 `verification_question_unanswered:<n>`. A stage whose
 required input cannot fit its context is tried as required input before it gives up:
@@ -461,7 +504,49 @@ responses; these tests do not establish real-model correctness or the multi-mode
 Discovery packs source by approximate import topology. Its initial compiled request,
 including schemas, tools, framing and output reserve, must fit 80% of the smaller of
 the configured discovery limit (default 128,000 conservative estimated tokens) and the
-profile's known context limit. The remaining space accommodates tool turns. Oversized
+profile's known context limit. The remaining space accommodates tool turns.
+
+The output reserve of a discovery unit is what discovery writes, not the model's whole output
+ceiling (production-audit 2.2.0, December 11, 2026). Reserving the ceiling gave the model that
+may write most the smallest units: Opus 5.5 (ceiling 128,000) had prompts of at most 128,000
+bytes and GPT Sol (64,000) of 185,600, 162 units against 96 on a property-management app. The
+recorded calls of three real-project runs (2,829 discovery calls, thinking included in every
+count) show what is written:
+
+| Model, effort, protocol | Calls | Output of one call: median, p95, p99, most | Units | Output of a unit's turns together: median, p95, p99, most |
+|---|---|---|---|---|
+| Opus 5.5, xhigh, 2.1.0 | 1,869 | 2,399 / 13,777 / 19,342 / 36,263 | 268 | 26,555 / 41,338 / 46,746 / 52,493 |
+| Opus 5.5, high, 1.0.0 (one call a unit) | 127 | 25,818 / 49,790 / 59,944 / 67,531 | 90 | 32,723 / 51,502 / 67,531 / 67,531 |
+| GPT-6.2 Sol, xhigh, 2.1.0 | 350 | 1,109 / 11,248 / 13,923 / 14,993 | 97 | 11,985 / 16,216 / 18,784 / 18,784 |
+| GPT-6.1 Sol, xhigh, 2.1.0 | 272 | 1,183 / 9,201 / 11,840 / 15,215 | 53 | 12,335 / 18,122 / 19,716 / 19,716 |
+| GPT-6.1 Sol, high, 1.0.0 | 76 | 6,167 / 16,758 / 21,927 / 21,927 | 58 | 9,076 / 18,216 / 21,927 / 21,927 |
+| Gemini 4 Argon and 3.8 Flash, high, 2.1.0 | 135 | 3,455 / 27,827 / 42,217 / 45,369 | 30 | 33,667 / 59,135 / 60,135 / 60,135 |
+
+No discovery call stopped at its output ceiling, and none ran past the time limit and was
+split. The reserve is 72,000 tokens (`DISCOVERY_OUTPUT_RESERVE_TOKENS`), or the model's ceiling
+when that is lower: a unit of Opus wrote 116 to 166 tokens more for each 1,000 bytes more of
+prompt, so its larger units should reach a p99 of about 56,000, and 72,000 is that with 29% to
+spare and more than any unit of the three runs wrote. Opus's prompts are now at most 184,000
+bytes; Sol's and Gemini's, whose ceilings are below the reserve, are what they were. Packed
+again offline from the inputs the two 2.1.0 runs recorded, Opus's units go from 162 to 96 on
+a 977-file project and from 96 to 53 on a 562-file one, the counts Sol had on each; no run
+has yet been made at the new size.
+`workflow.modelExecution.discoveryOutputReserveTokens` sets another figure, for every finder or
+per model profile (`{ "auditor-b": 32000 }`: Sol wrote a third of what Opus did, and no run has
+measured it on larger units).
+
+The reserve sizes units only. A call still asks for its model's whole ceiling
+(`maximumOutputTokens`), so an answer longer than the reserve is taken; each turn of the call is
+still bounded with the whole ceiling against the model's context at the run's
+`estimatedBytesPerToken`, archiving the oldest tool exchanges when the conversation would leave
+no room for it; and a unit must also be admitted as any call is, at that rate with the whole
+ceiling, which leaves its tool turns the fifth of the context every call has (so a run that
+counts one byte a token keeps the earlier sizes). A call that does stop at its ceiling is split
+into smaller units, and one past the time limit too (`outputLimitSplits`, `timeLimitSplits`),
+as before. A run's units are not stored as a plan: every resume allocates them again and finds
+a unit's recorded calls by the files it holds. A run pinned to production-audit 2.1.0 or 2.0.0
+therefore keeps reserving the whole ceiling, and resumes with the units it recorded. Each
+finder's `discovery-scopes-*` artifact records the reserve as `outputReserveTokens`. Oversized
 modules split at file boundaries; files that cannot fit are reported as unexamined.
 Lost joint module context is also reported. Each scope has isolated tools, unique finding
 IDs and durable model activities, so resume reuses completed calls. Discovery allocation
