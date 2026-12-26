@@ -698,7 +698,8 @@ describe("composed model audits", () => {
     const core = create(undefined, { factories, waitClock: clock });
     const running = core.run(config);
     const asked = () => requests.filter(({ stage, url }) => stage === "discovery" && url.includes("auditor-c")).length;
-    await vi.waitFor(() => { expect(clock.pending.length).toBeGreaterThan(0); }, { timeout: 15_000, interval: 20 });
+    // The hourly look and the wait itself: a clock moved with only the first pending would leave the second asleep.
+    await vi.waitFor(() => { expect(clock.pending.length).toBeGreaterThanOrEqual(2); }, { timeout: 15_000, interval: 20 });
     expect(asked()).toBe(1);
     clock.advance(5 * 60 * 60_000 + 2 * 60_000);
     await vi.waitFor(() => { expect(asked()).toBe(2); }, { timeout: 15_000, interval: 20 });
@@ -1725,7 +1726,7 @@ describe("composed model audits", () => {
     expect(JSON.stringify(presented)).not.toMatch(/auditor-[abc]/u);
   });
 
-  it("hands a verification question the definition its cited line uses and lays its prompt out for caches, from protocol 1.1.0", async () => {
+  it("hands a verification question the definition its cited line uses and lays its prompt out for caches, from protocol 1.1.0 on", async () => {
     const { create, config, verificationInputs } = await fixture({ unanimousReview: true, relatedSource: true });
     const core = create(); const result = await core.run(config);
     const events = []; for await (const event of core.events(result.runId)) events.push(event);
@@ -1737,7 +1738,7 @@ describe("composed model audits", () => {
     expect(asked?.sourcePaths).toEqual(["a.ts"]);
     expect(asked?.keys?.slice(0, 3)).toEqual(["repository", "contextCoverage", "relatedSource"]);
     // The label names the protocol, not the question, so the prompts of all questions start alike.
-    expect(asked?.label).toBe("targeted-verification@1.1.0:input-0");
+    expect(asked?.label).toBe("targeted-verification@1.2.0:input-0");
     const artifacts = await core.artifacts(result.runId);
     const supplied = JSON.parse((await core.artifact(result.runId, artifacts.find(({ kind }) => kind === "verification-related-source")?.artifactId ?? "") as { content: string }).content) as { candidateId: string; definitions: number; callers: number; bytes: number; leftOut: boolean }[];
     expect(supplied).toEqual([{ candidateId: asked?.candidateId, definitions: 1, callers: 0, bytes: expect.any(Number), leftOut: false }]);
@@ -2269,7 +2270,7 @@ describe("composed model audits", () => {
     expect(requests.filter(({ stage }) => stage === "verification")).toHaveLength(4);
   });
 
-  it("asks every question as before when no switch is on: protocol 1.1.0 and the same prompt, byte for byte", async () => {
+  it("asks every question as before the switches when both are off: protocol 1.1.0 and the same prompt, byte for byte", async () => {
     const promptsOf = async (verification: Record<string, string | number>) => {
       const { create, config } = await fixture({ largePeerContext: true, relatedSource: true });
       config.verification = { ...config.verification, ...verification };
@@ -2290,19 +2291,21 @@ describe("composed model audits", () => {
       };
       return { version: pinned.protocolVersion, prompts, digest: createHash("sha256").update(JSON.stringify(prompts.map(({ nodeId, text }) => [nodeId, portable(text)]))).digest("hex") };
     };
-    const unset = await promptsOf({}); const one = await promptsOf({ maxQuestionsPerCall: 1 }); const windowOff = await promptsOf({ sourceWindow: "off" });
-    expect(unset.prompts).toHaveLength(4);
-    expect([unset.version, one.version, windowOff.version]).toEqual(["1.1.0", "1.1.0", "1.1.0"]);
-    expect(one.prompts).toEqual(unset.prompts);
-    expect(windowOff.prompts).toEqual(unset.prompts);
+    const off = await promptsOf({ sourceWindow: "off" }); const one = await promptsOf({ sourceWindow: "off", maxQuestionsPerCall: 1 }); const unset = await promptsOf({});
+    expect(off.prompts).toHaveLength(4);
+    expect([off.version, one.version]).toEqual(["1.1.0", "1.1.0"]);
+    expect(one.prompts).toEqual(off.prompts);
+    // A run that sets neither may send windows, and so asks under the protocol that says how one is read.
+    expect(unset.version).toBe("1.2.0");
     // The digest of the four questions' compiled prompts, taken from the build before the switches existed (148535c).
-    expect(unset.digest).toBe(VERIFICATION_PROMPTS_BEFORE_SWITCHES);
+    expect(off.digest).toBe(VERIFICATION_PROMPTS_BEFORE_SWITCHES);
   });
 
   // The compiled first prompts of a run's verification questions, by activity, and the records the window writes.
-  const windowRun = async (options: Parameters<typeof fixture>[0], verification: Record<string, string | number>, toolTurns?: number) => {
+  const windowRun = async (options: Parameters<typeof fixture>[0], verification: Record<string, string | number>, toolTurns?: number, protocol?: string) => {
     const { create, config, requests } = await fixture({ largePeerContext: true, largeCitedFile: true, ...options });
-    config.verification = { ...config.verification, sourceWindow: "large_files", ...verification };
+    if (protocol !== undefined) config.protocols = { ...config.protocols, "targeted-verification": protocol };
+    config.verification = { ...config.verification, ...verification };
     const verifier = config.models["auditor-b"]; if (verifier === undefined) throw new Error("FIXTURE_PROFILE_ABSENT");
     if (toolTurns !== undefined) verifier.quirks = { ...verifier.quirks, toolLoopLimit: toolTurns };
     const core = create(); const result = await core.run(config);
@@ -2359,6 +2362,16 @@ describe("composed model audits", () => {
       expect(prompt).toContain("do not confirm or reject on what they might hold");
     }
     expect(windows).toBe(2);
+  });
+
+  it("sends whole files to a run that turns windows off, and to one that keeps the protocol it had before them", async () => {
+    for (const [verification, selected] of [[{ sourceWindow: "off" }, undefined], [{}, "1.1.0"], [{ sourceWindow: "large_files" }, "1.1.0"]] as const) {
+      const { prompts, fallbacks, version, cited } = await windowRun({ severities: ["medium", "high", "medium", "critical"] }, verification, undefined, selected);
+      expect(version).toBe("1.1.0");
+      expect(fallbacks).toEqual([]);
+      expect(prompts.size).toBe(4);
+      for (const prompt of prompts.values()) { expect(cited(prompt)).not.toHaveProperty("window"); expect(prompt).not.toContain("supplied as a window"); }
+    }
   });
 
   it("asks a windowed question once more with whole files when its reads ran out, and takes that answer", async () => {

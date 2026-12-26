@@ -31,7 +31,7 @@ import { changedVotesWithoutNewEvidence, EARLIER_VOTES_RULE, earlierPeerVotes, t
 import { ModelPeerBoard } from "./model-peer-board.js";
 import { boardEvidenceSchema } from "@arbitra/schemas/board-operation.js";
 import { allocateStageContext, withinStringBudget, type SourceOptions, type SourceScope } from "./model-context.js";
-import { sourceWindow, WINDOW_RULE } from "./source-window.js";
+import { sourceWindow, WINDOW_RULE, windowsOn } from "./source-window.js";
 import { assertMergeCheckOperations, peerReviewBatches, segmentText, type PeerReviewBatch } from "./peer-review-batches.js";
 import { criticContextParts, criticPartIdentity, type CriticContextPart } from "./critic-context.js";
 import { auditPlannerRecords, planWithContext, type PlannerRecordSet, type PlannerStage } from "./planner-context.js";
@@ -698,11 +698,11 @@ export class ModelAuditPipeline {
       if (!related.has(key)) related.set(key, (this.#relatedSource ??= relatedSourceFinder(this.context.snapshot.files))(places));
       return related.get(key) ?? undefined;
     };
-    // With `verification.sourceWindow: "large_files"` (from 1.2.0) a cited file over 16 KB goes to a question as a
+    // Unless the run says `verification.sourceWindow: "off"`, from 1.2.0 a cited file over 16 KB goes to a question as a
     // window (source-window.ts): its cited spans with the code around them, its header and an outline, each run of
     // lines left out marked. A critical or high issue keeps whole files, and so does a checker without tools, which
     // could not read what a window leaves out. Which calls carried a window is kept, for the fallback below.
-    const windows = regrouped && this.config.verification["sourceWindow"] === "large_files";
+    const windows = regrouped && windowsOn(this.config.verification);
     const severe = (candidateId: string) => { const candidate = candidates[candidateId]; return candidate === undefined || ["critical", "high"].includes(severityOf(candidate)); };
     const windowed = new Set<string>();
     const windowFor = (activityId: string, candidateIds: readonly string[], checker: string): NonNullable<SourceOptions["window"]> | undefined => !windows || candidateIds.some(severe) || this.config.models[checker]?.supports.tools !== true ? undefined

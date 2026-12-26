@@ -114,11 +114,10 @@ of November 1 (its sources are named in [real runs](docs/qa/real-runs.md#what-th
 - **A scout for the reading:** Sonnet or Haiku writes a read list for about 15 units; compare it with the files the
   confirmed issues cite. Go on only at 95% or more, stop under 90%, then run the analysis on the prefetched content.
   No measured study shows a cheaper model can choose the reading without losing findings.
-- **The cited files in a question:** built as `verification.sourceWindow` and off. A replay of 42 questions (December
-  26, [real runs](docs/qa/real-runs.md#the-two-checking-switches-measured-december-26)) saved 25% and lost no confirmed
-  issue, but gave 4 other verdicts. Next: a second unswitched pass of the same 42 questions (about 11M tokens). If two
-  identical passes differ as often, the owner decides whether windows become the default. Grouping
-  (`verification.maxQuestionsPerCall`) lost a high issue left open and stays off.
+- **The cited files in a question:** windows of large files are the default since December 26 (`verification.sourceWindow`,
+  [real runs](docs/qa/real-runs.md#the-two-checking-switches-measured-december-26)), measured with Opus 5.5 only. On the
+  next run compare the tokens a question and the share left open with the runs before it, and on a balanced or cheap run
+  the same for Sonnet.
 - **Balanced and cheap:** neither has a measured run on a real project. A run of each sets their estimates, and tests
   turn limits of 6 and 5, which would have touched at most 9 and 17 of the social web app's 175 confirmed issues.
 - **Cheap's wide pass, then a deep pass,** or the union of repeated cheap runs, for cheap only.

@@ -10,10 +10,16 @@ export interface WaitClock {
   sleep(milliseconds: number, signal: AbortSignal): Promise<void>;
 }
 
+/** A timer fires at once for a longer delay than this (about 24.8 days), so a longer wait is made of several. */
+const MAXIMUM_TIMER_MS = 2_147_483_647;
+
 /** The computer's clock. A pending wait keeps the process alive as a call in flight does, so a command-line run that only waits goes on. */
 export const SYSTEM_WAIT_CLOCK: WaitClock = Object.freeze({
   now: () => Date.now(),
-  sleep: async (milliseconds: number, signal: AbortSignal) => { await delay(milliseconds, undefined, { signal }); },
+  sleep: async (milliseconds: number, signal: AbortSignal) => {
+    const until = Date.now() + milliseconds;
+    do { await delay(Math.min(Math.max(0, until - Date.now()), MAXIMUM_TIMER_MS), undefined, { signal }); } while (until > Date.now());
+  },
 });
 
 /** One reset the calls of a profile wait for: the provider's reset, and when they are sent again (a minute after it). */

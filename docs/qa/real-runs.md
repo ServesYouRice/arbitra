@@ -405,15 +405,19 @@ dearer than a run's average.
 | `maxQuestionsPerCall: 3` | 101 | 6.6M | 2.66M (−36%) | 37 of 42 | 33 of 42 |
 | `sourceWindow: "large_files"` | 205 | 7.7M | 3.13M (−25%) | 38 of 42 | 34 of 42 |
 
-- **Neither met the bar** set on December 11 (98% of verdicts the same, no critical or high issue lost, tokens saved),
-  so both stay off.
+- **Neither met the bar** set on December 11 (98% of verdicts the same, no critical or high issue lost, tokens saved).
 - **Grouped,** the checker rejected a high issue that the run and the unswitched arm left open, and a medium one that
   both confirmed.
 - **With windows** it confirmed all 22 issues the run had confirmed (the unswitched arm left two of them open) and one
   medium the run had rejected. High issues get no window: the one high verdict that changed is the checker's own noise.
-- **The bar may be stricter than the checker is steady:** with nothing switched, Opus gave 9 of 42 questions another
-  verdict than in the run, though on another build and an earlier protocol. How often two identical passes differ is
-  not measured; a second unswitched pass would tell.
+- **The bar was stricter than the checker is steady:** a second unswitched pass of the same 42 questions (10.2M tokens,
+  3.97M at list-price weights) gave 3 of them another verdict than the first. Windows differ from the two passes on 4
+  and 5, so they miss even that bar by one or two questions, which 42 questions cannot tell from chance.
+- **What windows changed:** they kept all 23 issues both unswitched passes confirmed (grouping kept 21). The two extra
+  differences are medium issues both passes rejected and windows confirmed, at 0.55 confidence and from the same facts:
+  a borderline case judged the other way, not source that was missed. They save 21% against the second pass.
+- **Decided** by the owner on December 26: windows are the default (`verification.sourceWindow: "off"` turns them off),
+  and grouping stays off. Only Opus 5.5 was measured as the checker.
 
 ## Test files packed with their source (October 24)
 
