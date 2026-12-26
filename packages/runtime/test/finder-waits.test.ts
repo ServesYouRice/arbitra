@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProviderUsageLimitError } from "@arbitra/providers/runtime.js";
 import { FinderWaits, type HoldOutcome } from "../src/finder-waits.js";
+import { SYSTEM_WAIT_CLOCK } from "../src/limit-waits.js";
 import { RunStore } from "../src/run-store.js";
 import { FakeWaitClock } from "./wait-clock.js";
 
@@ -141,5 +142,17 @@ describe("a finder out of its allowance", () => {
     cancel.abort();
     expect(await settled(held)).toEqual({ next: "cancelled" });
     expect((await events()).at(-1)).toBe("astra cancelled");
+  });
+});
+
+describe("the computer's clock", () => {
+  it("waits for a reset further off than one timer holds, until it is cancelled", async () => {
+    // Observed (December 26, 2026): a wait of more than 2^31-1 ms, about 24.8 days, ended after 1 ms, and the call was sent again at once.
+    const cancelled = new AbortController(); let ended: string | undefined;
+    const wait = SYSTEM_WAIT_CLOCK.sleep(40 * 24 * HOUR, cancelled.signal).then(() => { ended = "slept"; }, () => { ended = "cancelled"; });
+    await SYSTEM_WAIT_CLOCK.sleep(50, new AbortController().signal);
+    expect(ended).toBeUndefined();
+    cancelled.abort(); await wait;
+    expect(ended).toBe("cancelled");
   });
 });
