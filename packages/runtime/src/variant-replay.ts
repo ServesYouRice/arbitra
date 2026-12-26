@@ -89,7 +89,7 @@ export async function replayVariantSearch(options: VariantReplayOptions): Promis
 }
 
 /** The snapshot the source run read, read again: the whole repository when it matches, else the source's files when they do. */
-async function sourceSnapshot(source: RunStore, repository: string, context: { readonly repositoryDigest: string; readonly scope: RunConfig["scope"]; readonly snapshotRules?: number }): Promise<RepositorySnapshot> {
+export async function sourceSnapshot(source: RunStore, repository: string, context: { readonly repositoryDigest: string; readonly scope: RunConfig["scope"]; readonly snapshotRules?: number }): Promise<RepositorySnapshot> {
   const snapshot = await snapshotRepository(resolve(repository), SNAPSHOT_FILE_LIMIT, { scope: context.scope, rules: context.snapshotRules ?? 1 });
   // As the orchestrator records a run's repository.
   const digest = (files: RepositorySnapshot["files"]) => createHash("sha256").update(JSON.stringify(files)).digest("hex");

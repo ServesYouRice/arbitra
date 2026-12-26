@@ -15,6 +15,11 @@ import { taskOutline } from "../src/planner-context.js";
 import type { PlannerBrief, PlannerTaskOutline } from "@arbitra/schemas/planner-composition.js";
 import type { TestSandbox } from "../src/test-sandbox.js";
 import { FakeWaitClock } from "./wait-clock.js";
+import { createHash } from "node:crypto";
+
+/** SHA-256 of the compiled prompts of the fixture's four verification questions (`largePeerContext`, `relatedSource`)
+ * as the build before verification's two cost switches wrote them (148535c, December 11, 2026), read with LF. */
+const VERIFICATION_PROMPTS_BEFORE_SWITCHES = "ee138e8cb10104b53e863ba74b9b23292ffe27d959525cb7f2414a94bda08a40";
 
 const directories: string[] = [];
 /** A plan's questions with the planner's suggested answers (planner 1.1.0): two that block and one that does not. */
@@ -25,12 +30,14 @@ const SUGGESTED_QUESTIONS = [
 ] as const;
 afterEach(async () => { await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
 
-async function fixture(options: { secondFile?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; planQuestion?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; unanimousReview?: boolean; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" } = {}) {
+async function fixture(options: { secondFile?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; planQuestion?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "arbitra-model-run-")); directories.push(directory);
   const manyIssues = options.largePeerContext === true || options.largePlannerContext === true;
   // A cited line that names a function another file defines: the question is handed that definition.
   if (options.relatedSource === true) await writeFile(join(directory, "b.ts"), "export function helperOf(x) {\n  return x;\n}\n", "utf8");
-  await writeFile(join(directory, "a.ts"), (options.relatedSource === true ? "const value = null; // see helperOf\n" : "const value = null;\n").repeat(manyIssues || options.placeBesideMerge === true ? 4 : options.ambiguousClustering === true ? 3 : 1), "utf8");
+  await writeFile(join(directory, "a.ts"), (options.relatedSource === true ? "const value = null; // see helperOf\n" : "const value = null;\n").repeat(manyIssues || options.placeBesideMerge === true ? 4 : options.ambiguousClustering === true ? 3 : 1)
+    // A cited file past the size a verification question windows: 600 three-line functions after the cited lines.
+    + (options.largeCitedFile === true ? Array.from({ length: 600 }, (_, index) => `export function filler${index}() {\n  return ${index};\n}\n`).join("") : ""), "utf8");
   if (options.secondFile === true) await writeFile(join(directory, "b.ts"), "export const other = 1;\n", "utf8");
   if (options.oversizedRepository === true) await writeFile(join(directory, "large.ts"), "// unrelated source\n".repeat(12_000), "utf8");
   // Many small files: a review carries as many as fit, so its prompt ends close to the size calls are packed to.
@@ -206,6 +213,11 @@ async function fixture(options: { secondFile?: boolean; revision?: "resolved" | 
         ], locations: [{ id: "new:counter-location", path: "a.ts", startLine: 1, endLine: 1 }], findings: [] };
       }
     } else if (system.startsWith("Answer the single")) {
+      // A checker that, given a window, asks to read on every turn until it is told its tool turns are spent.
+      if (options.readsPastLimit === true && user.includes('"window":{') && !JSON.stringify(request.body).includes("TOOL_TURN_LIMIT_REACHED")) {
+        requests.push({ stage: "verification-read", url: request.url });
+        return { status: 200, headers: {}, body: { stop_reason: "tool_use", content: [{ type: "tool_use", id: `read-${requests.length}`, name: "repo_read_file", input: { path: "a.ts", startLine: 100, endLine: 110 } }], usage: { input_tokens: 10, output_tokens: 20 } } };
+      }
       requests.push({ stage: "verification", url: request.url, ...(ceiling === undefined ? {} : { ceiling }) });
       // With a first ceiling that is reached, the failure comes at the raised one: the question stopped, then the run broke.
       if (failVerification && (options.verificationOutputLimit === undefined || (ceiling ?? 0) > 16_000)) return { status: 503, headers: {}, body: {} };
@@ -232,10 +244,17 @@ async function fixture(options: { secondFile?: boolean; revision?: "resolved" | 
       const input = JSON.parse(user) as { questions: { request: { candidateId: string; question: string; context: { citedContext: { evidenceId: string }[] } }; findings: Record<string, unknown>[] }[]; repository: { path: string }[] };
       for (const { request: question, findings } of input.questions) verificationInputs.push({ candidateId: question.candidateId, unresolvedPeerOperations: [], sourcePaths: input.repository.map(({ path }) => path), question: question.question, findings, request: question });
       // A group answer that misses its questions is refused until its repairs run out.
-      output = options.invalidGroupVerification === true ? { answers: [] } : { answers: input.questions.map(({ request: question }) => {
+      const groupAnswers = input.questions.map(({ request: question }) => {
         const outcome = options.verificationByPlace === true ? byPlace(question.question) : "CONFIRMED";
         return { candidateId: question.candidateId, outcome, evidenceIds: question.context.citedContext.map(({ evidenceId }) => evidenceId), confidence: 0.8, reason: `Fixture group ${outcome} at ${(question.question.match(/a\.ts:\d+/gu) ?? []).join(", ")}.` };
-      }) };
+      });
+      // A reply that fails its first claim only: left out, given twice, or resting on the second claim's evidence.
+      const [firstAnswer, secondAnswer, ...otherAnswers] = groupAnswers;
+      const partial = firstAnswer === undefined || secondAnswer === undefined ? groupAnswers
+        : options.partialGroupVerification === "missing" ? [secondAnswer, ...otherAnswers]
+        : options.partialGroupVerification === "repeated" ? [firstAnswer, { ...firstAnswer, outcome: "REJECTED" }, secondAnswer, ...otherAnswers]
+        : options.partialGroupVerification === "foreign_evidence" ? [{ ...firstAnswer, evidenceIds: secondAnswer.evidenceIds }, secondAnswer, ...otherAnswers] : groupAnswers;
+      output = options.invalidGroupVerification === true ? { answers: [] } : { answers: partial };
     } else if (system.startsWith("Read the complete accepted issues")) {
       requests.push({ stage: "planner-brief", url: request.url });
       plannerConstraint("planner-brief", user);
@@ -2122,6 +2141,197 @@ describe("composed model audits", () => {
     expect(requests.filter(({ stage }) => stage === "verification")).toHaveLength(groups.flatMap(({ candidateIds }) => candidateIds).length + (await read<{ candidateIds: string[] }[]>("verification-groups")).filter(({ candidateIds }) => candidateIds.length === 1).length);
     const issues = await read<{ issues: { verificationOutcome: string | null }[] }>("canonical-issues");
     expect(issues.issues.every(({ verificationOutcome }) => verificationOutcome === "CONFIRMED")).toBe(true);
+  });
+
+  it.each(["missing", "repeated", "foreign_evidence"] as const)("asks again alone only the claim a grouped reply leaves without its own valid answer (%s)", async (fault) => {
+    // The claim is neither dropped nor answered from its neighbour, the group's valid answers stand, and the group is
+    // not sent again to repair one claim (a repair carries the group's whole source once more).
+    const { create, config, requests, verificationInputs } = await fixture({ largePeerContext: true, partialGroupVerification: fault });
+    config.verification = { ...config.verification, maxQuestionsPerCall: 3 };
+    const core = create(); const result = await core.run(config);
+    const events = []; for await (const event of core.events(result.runId)) events.push(event);
+    expect(result.state, JSON.stringify(events.at(-1))).toBe("COMPLETED");
+    const artifacts = await core.artifacts(result.runId);
+    const read = async <T>(kind: string) => JSON.parse((await core.artifact(result.runId, artifacts.find((artifact) => artifact.kind === kind)?.artifactId ?? "") as { content: string }).content) as T;
+    expect((await read<{ protocolVersion: string }>("model-protocol-targeted-verification")).protocolVersion).toBe("1.2.0");
+    const groups = await read<{ candidateIds: string[]; activityId: string }[]>("verification-groups");
+    const [grouped] = groups.filter(({ candidateIds }) => candidateIds.length > 1);
+    expect(groups.map(({ candidateIds }) => candidateIds.length)).toEqual([3, 1]);
+    // In the call, the questions stand in their order of rank; the reply failed the first of them.
+    const failed = verificationInputs.find(({ request }) => request !== undefined)?.candidateId;
+    expect(grouped?.candidateIds).toContain(failed);
+    const split = await read<{ activityId: string; candidateIds: string[]; answeredTogether: number; reason: string }>(artifacts.find(({ kind }) => kind.startsWith("verification-group-split-"))?.kind ?? "");
+    expect(split).toMatchObject({ activityId: grouped?.activityId, candidateIds: [failed], answeredTogether: 2 });
+    expect(split.reason).toContain(fault === "missing" ? "VERIFICATION_GROUP_ANSWER_MISSING" : fault === "repeated" ? "VERIFICATION_GROUP_ANSWER_REPEATED" : "INVALID_VERIFICATION_EVIDENCE");
+    // One group call, never repaired; the failed claim's own question and the question that was alone from the start.
+    expect(requests.filter(({ stage }) => stage === "verification-group")).toHaveLength(1);
+    expect(requests.filter(({ stage }) => stage === "verification")).toHaveLength(2);
+    const operations = await read<{ candidateId: string; verification: { activityId: string; result: string } }[]>("verification-operations");
+    expect(operations.find(({ candidateId }) => candidateId === failed)?.verification).toMatchObject({ activityId: `verification/${failed}/question`, result: "CONFIRMED" });
+    expect(operations.filter(({ candidateId }) => candidateId !== failed && grouped?.candidateIds.includes(candidateId) === true).map(({ verification }) => verification.activityId)).toEqual([grouped?.activityId, grouped?.activityId]);
+    // Each answer keeps its own reason: the claim asked alone has a single question's, the others the group's.
+    const reasons = await read<{ candidateId: string; reason?: string }[]>("verification-results");
+    expect(reasons.find(({ candidateId }) => candidateId === failed)?.reason).toMatch(/^Fixture CONFIRMED at /u);
+    expect(reasons.filter(({ candidateId }) => candidateId !== failed && grouped?.candidateIds.includes(candidateId) === true).every(({ reason }) => /^Fixture group CONFIRMED at /u.test(reason ?? ""))).toBe(true);
+  });
+
+  it("forms the same groups, in the same order, every time it is given the same questions", async () => {
+    const groupsOf = async () => {
+      const { create, config } = await fixture({ largePeerContext: true });
+      config.verification = { ...config.verification, maxQuestionsPerCall: 2 };
+      const core = create(); const result = await core.run(config);
+      expect(result.state).toBe("COMPLETED");
+      const artifacts = await core.artifacts(result.runId);
+      return JSON.parse((await core.artifact(result.runId, artifacts.find(({ kind }) => kind === "verification-groups")?.artifactId ?? "") as { content: string }).content) as { candidateIds: string[]; activityId: string }[];
+    };
+    const first = await groupsOf();
+    expect(first.map(({ candidateIds }) => candidateIds.length)).toEqual([2, 2]);
+    expect(await groupsOf()).toEqual(first);
+  });
+
+  it("groups as protocol 1.1.0 did when the run is pinned there, so a run that grouped before resumes on the same calls", async () => {
+    const { create, config, requests } = await fixture({ largePeerContext: true, partialGroupVerification: "missing" });
+    config.verification = { ...config.verification, maxQuestionsPerCall: 3 };
+    config.protocols = { ...config.protocols, "targeted-verification": "1.1.0" };
+    const core = create(); const result = await core.run(config);
+    const events = []; for await (const event of core.events(result.runId)) events.push(event);
+    expect(result.state, JSON.stringify(events.at(-1))).toBe("COMPLETED");
+    const artifacts = await core.artifacts(result.runId);
+    const read = async <T>(kind: string) => JSON.parse((await core.artifact(result.runId, artifacts.find((artifact) => artifact.kind === kind)?.artifactId ?? "") as { content: string }).content) as T;
+    // As 1.1.0 did: a reply that leaves a claim out is refused whole, repaired, and then every question is asked alone.
+    const split = await read<{ candidateIds: string[]; reason: string }>(artifacts.find(({ kind }) => kind.startsWith("verification-group-split-"))?.kind ?? "");
+    expect(split.candidateIds).toHaveLength(3);
+    expect(split.reason).toContain("VERIFICATION_GROUP_ANSWERS_INVALID");
+    expect(split).not.toHaveProperty("answeredTogether");
+    expect(requests.filter(({ stage }) => stage === "verification")).toHaveLength(4);
+  });
+
+  it("asks every question as before when no switch is on: protocol 1.1.0 and the same prompt, byte for byte", async () => {
+    const promptsOf = async (verification: Record<string, string | number>) => {
+      const { create, config } = await fixture({ largePeerContext: true, relatedSource: true });
+      config.verification = { ...config.verification, ...verification };
+      const core = create(); const result = await core.run(config);
+      expect(result.state).toBe("COMPLETED");
+      const artifacts = await core.artifacts(result.runId);
+      const read = async <T>(artifactId: string) => JSON.parse((await core.artifact(result.runId, artifactId) as { content: string }).content) as T;
+      const pinned = await read<{ protocolVersion: string }>(artifacts.find(({ kind }) => kind === "model-protocol-targeted-verification")?.artifactId ?? "");
+      const prompts = (await Promise.all(artifacts.filter(({ kind, nodeId }) => kind.startsWith("compiled-prompt-") && nodeId?.startsWith("verification/") === true).map(async ({ artifactId, nodeId }) => ({ nodeId, text: (await read<{ text: string }>(artifactId)).text }))))
+        .sort((a, b) => (a.nodeId ?? "") < (b.nodeId ?? "") ? -1 : 1);
+      // The protocol's bytes, and so its hash, follow the checkout's line endings: the digest reads them as LF, in the
+      // protocol itself and in the instruction that repeats it.
+      const portable = (text: string) => {
+        const [locked = "", ...rest] = text.split("\n");
+        const layer = JSON.parse(locked) as { value: { protocol: { hash?: string } } };
+        delete layer.value.protocol.hash;
+        return [JSON.stringify(layer), ...rest].join("\n").replaceAll("\\r\\n", "\\n");
+      };
+      return { version: pinned.protocolVersion, prompts, digest: createHash("sha256").update(JSON.stringify(prompts.map(({ nodeId, text }) => [nodeId, portable(text)]))).digest("hex") };
+    };
+    const unset = await promptsOf({}); const one = await promptsOf({ maxQuestionsPerCall: 1 }); const windowOff = await promptsOf({ sourceWindow: "off" });
+    expect(unset.prompts).toHaveLength(4);
+    expect([unset.version, one.version, windowOff.version]).toEqual(["1.1.0", "1.1.0", "1.1.0"]);
+    expect(one.prompts).toEqual(unset.prompts);
+    expect(windowOff.prompts).toEqual(unset.prompts);
+    // The digest of the four questions' compiled prompts, taken from the build before the switches existed (148535c).
+    expect(unset.digest).toBe(VERIFICATION_PROMPTS_BEFORE_SWITCHES);
+  });
+
+  // The compiled first prompts of a run's verification questions, by activity, and the records the window writes.
+  const windowRun = async (options: Parameters<typeof fixture>[0], verification: Record<string, string | number>, toolTurns?: number) => {
+    const { create, config, requests } = await fixture({ largePeerContext: true, largeCitedFile: true, ...options });
+    config.verification = { ...config.verification, sourceWindow: "large_files", ...verification };
+    const verifier = config.models["auditor-b"]; if (verifier === undefined) throw new Error("FIXTURE_PROFILE_ABSENT");
+    if (toolTurns !== undefined) verifier.quirks = { ...verifier.quirks, toolLoopLimit: toolTurns };
+    const core = create(); const result = await core.run(config);
+    const events = []; for await (const event of core.events(result.runId)) events.push(event);
+    expect(result.state, JSON.stringify(events.at(-1))).toBe("COMPLETED");
+    const artifacts = await core.artifacts(result.runId);
+    const read = async <T>(artifactId: string) => JSON.parse((await core.artifact(result.runId, artifactId) as { content: string }).content) as T;
+    const prompts = new Map(await Promise.all(artifacts.filter(({ kind, nodeId }) => kind.startsWith("compiled-prompt-") && nodeId?.startsWith("verification/") === true).map(async ({ artifactId, nodeId }) => [nodeId ?? "", (await read<{ text: string }>(artifactId)).text] as const)));
+    const fallbacks = await Promise.all(artifacts.filter(({ kind }) => kind.startsWith("verification-window-fallback-")).map(({ artifactId }) => read<{ activityId: string; candidateIds: string[]; askedAgainAs: string[]; firstOutcomes: (string | null)[] }>(artifactId)));
+    const severities = new Map((await read<{ issues: { candidateId: string; severity: string }[] }>(artifacts.find(({ kind }) => kind === "canonical-issues")?.artifactId ?? "")).issues.map(({ candidateId, severity }) => [candidateId, severity]));
+    // Each issue's verdict with the activity that gave it, as the verification operations record them.
+    const operations = await read<{ candidateId: string; verification: { result: string; activityId: string } }[]>(artifacts.find(({ kind }) => kind === "verification-operations")?.artifactId ?? "");
+    const results = operations.map(({ candidateId, verification: answered }) => ({ candidateId, outcome: answered.result, activityId: answered.activityId }));
+    const pinned = await read<{ protocolVersion: string }>(artifacts.find(({ kind }) => kind === "model-protocol-targeted-verification")?.artifactId ?? "");
+    // What a prompt carries of a.ts: the entry of its input's repository.
+    const cited = (prompt: string) => {
+      const [framed = ""] = (JSON.parse(prompt.split("\n")[2] ?? "{}") as { value: { artifacts: string[] } }).value.artifacts;
+      const payload = JSON.parse(framed.split("\n").slice(4, -1).join("\n").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&")) as { repository: { path: string; content: string; excerpted?: boolean; lineNumbers?: string; window?: { lines: number; outline: string[]; outlineLeftOut?: number } }[] };
+      return payload.repository.find(({ path }) => path === "a.ts");
+    };
+    return { requests, prompts, fallbacks, severities, results, version: pinned.protocolVersion, cited };
+  };
+
+  it("sends a question below high a window of a large cited file, with its lines numbered as in the file and each gap marked, and a high one the whole file", async () => {
+    const { prompts, fallbacks, severities, version, cited } = await windowRun({ severities: ["medium", "high", "medium", "critical"] }, {});
+    expect(version).toBe("1.2.0");
+    expect(fallbacks).toEqual([]);
+    const whole = "const value = null;\n".repeat(4) + Array.from({ length: 600 }, (_, index) => `export function filler${index}() {\n  return ${index};\n}\n`).join("");
+    const lines = whole.split("\n");
+    let windows = 0;
+    for (const [activityId, prompt] of prompts) {
+      const candidateId = /^verification\/(.+)\/question$/u.exec(activityId)?.[1] ?? "";
+      const entry = cited(prompt);
+      if (["high", "critical"].includes(severities.get(candidateId) ?? "")) {
+        // A critical or high issue keeps the whole file, and is not told of windows.
+        expect(entry).toMatchObject({ content: whole });
+        expect(entry).not.toHaveProperty("window");
+        expect(prompt).not.toContain("supplied as a window");
+        continue;
+      }
+      windows += 1;
+      expect(entry).toMatchObject({ excerpted: true, lineNumbers: "original_source", window: { lines: lines.length, outlineLeftOut: 450 } });
+      const sent = entry?.content.split("\n") ?? [];
+      // Every line sent stands under its own number in the file, the cited line among them with the 20 lines after it.
+      const numbered = sent.filter((line) => /^\d+: /u.test(line));
+      for (const line of numbered) { const [, number = "0", text = ""] = /^(\d+): (.*)$/u.exec(line) ?? []; expect(text).toBe(lines[Number(number) - 1]); }
+      expect(numbered.slice(0, 4)).toEqual([1, 2, 3, 4].map((line) => `${line}: const value = null;`));
+      expect(numbered.length).toBeGreaterThanOrEqual(21);
+      // What is left out is said where it was, to the file's last line.
+      const last = Number(/^(\d+): /u.exec(numbered.at(-1) ?? "")?.[1]);
+      expect(sent.at(-1)).toBe(`(lines ${last + 1} to ${lines.length} omitted)`);
+      expect(entry?.window?.outline).toContain("5-7 filler0");
+      expect(Buffer.byteLength(entry?.content ?? "")).toBeLessThan(Buffer.byteLength(whole) / 4);
+      expect(prompt).toContain("do not confirm or reject on what they might hold");
+    }
+    expect(windows).toBe(2);
+  });
+
+  it("asks a windowed question once more with whole files when its reads ran out, and takes that answer", async () => {
+    const { requests, prompts, fallbacks, severities, results, cited } = await windowRun({ severities: ["medium", "high", "medium", "critical"], readsPastLimit: true }, {}, 2);
+    const medium = [...severities].filter(([, severity]) => severity === "medium").map(([candidateId]) => candidateId).sort();
+    expect(medium).toHaveLength(2);
+    // Each windowed question read until its two tool turns were spent, answered, and was asked again with the file whole.
+    expect(fallbacks.map(({ candidateIds }) => candidateIds[0]).sort()).toEqual(medium);
+    for (const { activityId, askedAgainAs, firstOutcomes } of fallbacks) {
+      expect(askedAgainAs).toEqual([`${activityId}/whole-files`]);
+      expect(firstOutcomes).toEqual(["CONFIRMED"]);
+      expect(cited(prompts.get(activityId) ?? "")).toHaveProperty("window");
+      const again = cited(prompts.get(`${activityId}/whole-files`) ?? "");
+      expect(again).not.toHaveProperty("window");
+      expect(again?.content.startsWith("const value = null;\n")).toBe(true);
+      expect(prompts.get(`${activityId}/whole-files`)).not.toContain("supplied as a window");
+    }
+    expect(results.filter(({ candidateId }) => medium.includes(candidateId)).map(({ activityId }) => activityId).sort()).toEqual(medium.map((candidateId) => `verification/${candidateId}/question/whole-files`));
+    // The high and critical questions were never windowed, so they asked for nothing and were asked once.
+    expect(requests.filter(({ stage }) => stage === "verification-read").length).toBeGreaterThanOrEqual(4);
+    expect(requests.filter(({ stage }) => stage === "verification")).toHaveLength(6);
+  });
+
+  it("leaves a windowed answer open when its reads ran out and the run's limit leaves no question to ask it whole", async () => {
+    const { fallbacks, severities, results } = await windowRun({ severities: ["medium", "high", "medium", "critical"], readsPastLimit: true }, { maxModelQuestionsPerRound: 4 }, 2);
+    expect(fallbacks).toEqual([]);
+    for (const { candidateId, outcome } of results) expect(outcome).toBe(severities.get(candidateId) === "medium" ? "STILL_NEEDS_VERIFICATION" : "CONFIRMED");
+  });
+
+  it("windows the files of a group none of whose issues is high, and asks each of its questions whole when the group's reads ran out", async () => {
+    const { prompts, fallbacks, version, cited } = await windowRun({ severities: ["medium", "medium", "medium", "medium"] }, { maxQuestionsPerCall: 2 });
+    expect(version).toBe("1.2.0");
+    expect(fallbacks).toEqual([]);
+    const groups = [...prompts].filter(([activityId]) => activityId.startsWith("verification/group/"));
+    expect(groups).toHaveLength(2);
+    for (const [, prompt] of groups) { expect(cited(prompt)).toHaveProperty("window"); expect(prompt).toContain("supplied as a window"); }
   });
 
   it("gives a verification question only the files its candidate cites", async () => {
