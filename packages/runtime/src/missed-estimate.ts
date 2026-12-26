@@ -14,6 +14,10 @@
  * app's 634 confirmed issues (November 2026), only 49 of them shared and several standing more than once, give 1,500
  * missed. A run that seems to have missed more than it found is therefore given no number.
  *
+ * Finders that share nothing with the others, not even through a third, say nothing about what those missed. The count
+ * is then made from the group that shares the most, and what the rest found is taken off it, as an issue a later step
+ * found is. Where they found more than the group is said to have missed, the count is wrong, and no number is given.
+ *
  * On the audits of October 21 to November 11, 2026 the found issues come to 74 to 91% of the total by this count on
  * seven projects, and to 65 and 60% on two (docs/qa/real-runs.md).
  *
@@ -29,6 +33,8 @@ export type MissedEstimate =
   /** By this count more were missed than found, where it is too unsure for a number. */
   | { readonly status: "mostly_missed"; readonly shared: number }
   | { readonly status: "too_few_shared"; readonly shared: number }
+  /** Some finders share no issue with the others, and what they found does not fit the others' overlap. */
+  | { readonly status: "unconnected"; readonly shared: number }
   /** Fewer than two finders found a confirmed issue, so there is nothing to compare. */
   | { readonly status: "one_finder" };
 
@@ -41,15 +47,30 @@ export function missedEstimate(finders: readonly (readonly string[])[]): MissedE
   if (new Set(found.flat()).size < 2) return Object.freeze({ status: "one_finder" });
   const shared = found.filter((ids) => ids.length > 1).length;
   if (shared < MINIMUM_SHARED) return Object.freeze({ status: "too_few_shared", shared });
+  const group = mostSharing(found);
+  const grouped = found.filter(([finder]) => finder !== undefined && group.has(finder));
+  if (grouped.filter((ids) => ids.length > 1).length < MINIMUM_SHARED) return Object.freeze({ status: "unconnected", shared });
   const alone = new Map<string, number>();
-  for (const [finder, ...others] of found) if (finder !== undefined && others.length === 0) alone.set(finder, (alone.get(finder) ?? 0) + 1);
+  for (const [finder, ...others] of grouped) if (finder !== undefined && others.length === 0) alone.set(finder, (alone.get(finder) ?? 0) + 1);
   const counts = [...alone.values()];
   const total = counts.reduce((sum, count) => sum + count, 0);
   // The sum of a_i·a_j over the pairs, from the square of the whole.
   const products = (total ** 2 - counts.reduce((sum, count) => sum + count ** 2, 0)) / 2;
-  const unseen = products / (1 + found.filter((ids) => ids.length === 2).length);
-  const missed = Math.max(0, Math.round(unseen - (finders.length - found.length)));
+  const unseen = products / (1 + grouped.filter((ids) => ids.length === 2).length);
+  if (Math.round(unseen) < found.length - grouped.length) return Object.freeze({ status: "unconnected", shared });
+  const missed = Math.max(0, Math.round(unseen - (finders.length - grouped.length)));
   return Object.freeze(missed > finders.length ? { status: "mostly_missed", shared } : { status: "estimated", missed, shared });
+}
+
+/** Of the groups of finders that share issues, directly or through another finder, the one that shares the most. */
+function mostSharing(found: readonly (readonly string[])[]): ReadonlySet<string> {
+  let groups: { readonly finders: ReadonlySet<string>; readonly shared: number }[] = [];
+  for (const ids of found) {
+    const met = groups.filter(({ finders }) => ids.some((id) => finders.has(id)));
+    const joined = { finders: new Set([...ids, ...met.flatMap(({ finders }) => [...finders])]), shared: met.reduce((sum, { shared }) => sum + shared, ids.length > 1 ? 1 : 0) };
+    groups = [...groups.filter((group) => !met.includes(group)), joined];
+  }
+  return groups.reduce((most, group) => group.shared > most.shared ? group : most, { finders: new Set<string>(), shared: 0 }).finders;
 }
 
 /** The estimate as the Summary, the Evaluation tab and the text report say it, for a run that confirmed `confirmed` issues. */
@@ -58,6 +79,7 @@ export function missedWords(estimate: MissedEstimate, confirmed: number): { read
   const { shared } = estimate;
   const overlap = `${shared === 0 ? "none" : shared.toLocaleString("en")} of the ${confirmed.toLocaleString("en")} confirmed issues ${shared === 1 ? "was" : "were"} found by more than one model`;
   if (estimate.status === "too_few_shared") return { headline: "No estimate for this run", note: `It compares what the models found, and ${overlap}. It takes ${MINIMUM_SHARED} to tell.` };
+  if (estimate.status === "unconnected") return { headline: "No estimate for this run", note: "It compares what the models found, and here some of them share no confirmed issue with the others, so there is too little to compare." };
   if (estimate.status === "mostly_missed") return { headline: "Perhaps more were missed than found", note: `Only ${overlap}, too few to put a number on the rest. Either much is still hidden, or some issues are listed twice.` };
   const headline = estimate.missed === 0 ? "By this count, none was missed" : `About ${roughly(estimate.missed)} more ${estimate.missed === 1 ? "was" : "were"} probably missed`;
   return { headline, note: `A rough count from how far the models' lists overlap: ${overlap}. The true number may be much higher, because an issue every model overlooks leaves no trace.` };

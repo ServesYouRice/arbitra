@@ -38,6 +38,29 @@ describe("how much a run's finders missed", () => {
     expect(missedEstimate(issues({ a: 142, b: 412, c: 31, ab: 49 }))).toEqual({ status: "mostly_missed", shared: 49 });
   });
 
+  it("never says that none was missed when finders that share nothing with the others show otherwise", () => {
+    // a and b found the same seven, and c found twenty that neither saw: the lists of a and b alone say nothing is left.
+    expect(missedEstimate(issues({ ab: 7, c: 20 }))).toEqual({ status: "unconnected", shared: 7 });
+    expect(missedEstimate(issues({ ab: 7, c: 1 }))).toEqual({ status: "unconnected", shared: 7 });
+    // Two pairs that never meet, whichever comes first.
+    expect(missedEstimate(issues({ a: 5, b: 5, ab: 10, c: 5, d: 5, cd: 9 }))).toEqual({ status: "unconnected", shared: 19 });
+    expect(missedEstimate(issues({ c: 5, d: 5, cd: 9, a: 5, b: 5, ab: 10 }))).toEqual({ status: "unconnected", shared: 19 });
+    // Seven shared in all, but no group of finders with seven of its own.
+    expect(missedEstimate(issues({ a: 30, b: 30, ab: 4, c: 1, d: 1, cd: 4 }))).toEqual({ status: "unconnected", shared: 8 });
+  });
+
+  it("counts finders that meet only through a third as one group", () => {
+    // (10·10 + 10·10 + 10·10) / (4 + 4 + 1) = 33.3
+    expect(missedEstimate(issues({ a: 10, c: 10, b: 10, ab: 4, bc: 4 }))).toEqual({ status: "estimated", missed: 33, shared: 8 });
+  });
+
+  it("keeps the others' count beside a finder that shares nothing and found no more than they missed", () => {
+    // memoria's audit of November 10 and 11, 2026, had Gemini's one shared issue been its own: 134 · 89 / (64 + 1) = 183.5, less its 5.
+    expect(missedEstimate(issues({ a: 134, b: 89, ab: 64, c: 5 }))).toEqual({ status: "estimated", missed: 178, shared: 64 });
+    // Nor does an issue a later step added undo it.
+    expect(missedEstimate(issues({ a: 45, b: 15, ab: 42, c: 3, none: 6 }))).toEqual({ status: "estimated", missed: 7, shared: 42 });
+  });
+
   it("counts a finder once for an issue it reported twice", () => {
     expect(missedEstimate([...issues({ a: 44, b: 15, ab: 42 }), ["a", "a"]])).toEqual({ status: "estimated", missed: 16, shared: 42 });
   });
@@ -52,6 +75,8 @@ describe("how much a run's finders missed", () => {
       note: "Only 49 of the 634 confirmed issues were found by more than one model, too few to put a number on the rest. Either much is still hidden, or some issues are listed twice." });
     expect(missedWords({ status: "too_few_shared", shared: 1 }, 20).note).toBe("It compares what the models found, and 1 of the 20 confirmed issues was found by more than one model. It takes 7 to tell.");
     expect(missedWords({ status: "too_few_shared", shared: 0 }, 20).note).toBe("It compares what the models found, and none of the 20 confirmed issues were found by more than one model. It takes 7 to tell.");
+    expect(missedWords({ status: "unconnected", shared: 7 }, 27)).toEqual({ headline: "No estimate for this run",
+      note: "It compares what the models found, and here some of them share no confirmed issue with the others, so there is too little to compare." });
     expect(missedWords({ status: "one_finder" }, 20)).toEqual({ headline: "No estimate for this run", note: "It compares the confirmed issues of at least two models, and this run has those of fewer." });
   });
 });
