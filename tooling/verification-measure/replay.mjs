@@ -28,7 +28,9 @@ for (let index = 0; index < given.length; index += 1) {
   if (!["--size", "--repository", "--arm", "--effort", "--parallel", "--maximum-tokens"].includes(word) || given[index + 1] === undefined) fail(usage);
   options[word.slice(2)] = given[index += 1];
 }
-const ARMS = { control: {}, grouped: { maxQuestionsPerCall: 3 }, window: { sourceWindow: "large_files" } };
+// Both switches are named in every arm: windows are a run's default, and the stored run may have set either.
+const OFF = { maxQuestionsPerCall: 1, sourceWindow: "off" };
+const ARMS = { control: OFF, grouped: { ...OFF, maxQuestionsPerCall: 3 }, window: { ...OFF, sourceWindow: "large_files" } };
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const built = (path) => import(pathToFileURL(join(root, "packages/runtime/dist/src", path)).href);
 const { RunStore } = await built("run-store.js");

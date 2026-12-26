@@ -434,9 +434,9 @@ the calls, tool calls and cache use of its questions (`verification questions`),
 of the cited files' modules, each of 51 questions read 47 of a project's 57 files, because one
 chain of imports joins most of a project, and the questions of one run read 5.3M tokens.
 `verification.maxQuestionsPerCall` (default 1, meant for 2 or 3) lets questions whose claims cite
-the same files share a call. A run that sets it above 1 asks under `targeted-verification` 1.2.0
-(`auditProtocolDefaults`); with it at 1 a run stays on 1.1.0 and every question's prompt is byte
-for byte what it was. From 1.2.0 the groups are formed by
+the same files share a call. A run asks under `targeted-verification` 1.2.0 (`auditProtocolDefaults`)
+unless both this and the windows below are off; then it stays on 1.1.0 and every question's prompt
+is byte for byte what it was. From 1.2.0 the groups are formed by
 [`verification-groups.ts`](../packages/runtime/src/verification-groups.ts), in code and the same
 way every time: a group starts with the first question not yet grouped, in the order of rank,
 and takes, of the later questions the same checker answers, those whose cited files strongly
@@ -472,7 +472,8 @@ those calls carry, and three to a call 434 and 202 calls and 30.9% and 27.6%; a 
 then sent 2.9 and 2.6 times, where it had been sent 3.8 and 3.3 times. The P20 pilot set it for protocol 2.7.0 and took it
 out the same evening, before any run.
 
-`verification.sourceWindow: "large_files"` (`"off"` by default; also `targeted-verification` 1.2.0) sends a question
+`verification.sourceWindow: "large_files"` (the default since December 26, 2026; `"off"` turns it off; also
+`targeted-verification` 1.2.0, so a run pinned earlier keeps whole files) sends a question
 about an issue below high a window of each cited file over 16 KB in place of the whole file
 ([`source-window.ts`](../packages/runtime/src/source-window.ts)): the file's first lines, every cited span with 20 lines
 either side and the definition that encloses it, and an outline of the file's definitions, all under the file's own line
@@ -480,11 +481,12 @@ numbers with each gap marked. A window that would save less than a quarter of it
 issues keep whole files, and so does a checker without tools. The question says that lines left out are evidence of
 nothing until read. A question that was refused a read because its tool turns or bytes were spent is asked once more
 with its files whole, and only that answer counts (`verification-window-fallback-<hash>`); with no question left in the
-run's limit, its issue stays open.
+run's limit, its issue stays open. It was measured with Opus 5.5 as the checker, and with no other model.
 
 `node tooling/verification-measure/replay.mjs` asks a sample of a finished run's questions again with both switches
 off, with questions grouped and with windows, and compares verdicts and tokens; a switch becomes a default on that.
-Measured on December 26, neither met the bar and both stay off; windows lost no issue the run had confirmed
+Measured on December 26, grouping lost issues and stays off. Windows lost none, saved 21 to 25%, and changed one or two
+more verdicts than two unswitched passes change between them; the owner made them the default knowing that
 ([real runs](qa/real-runs.md#the-two-checking-switches-measured-december-26)).
 
 A question its provider declines, or whose reply stays invalid or stops at the output

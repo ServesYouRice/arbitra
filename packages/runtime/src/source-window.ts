@@ -1,6 +1,12 @@
 import { fileDefinitions } from "@arbitra/tools/repo/symbol-index.js";
 import { numberedLines, type SourceRange } from "./model-context.js";
 
+/** Whether a run's questions may carry windows: unless it says `verification.sourceWindow: "off"` (the default since
+ * December 26, 2026: over 42 questions asked again, windows lost no confirmed issue and saved 21 to 25%). */
+export function windowsOn(verification: Readonly<Record<string, unknown>>): boolean {
+  return verification["sourceWindow"] !== "off";
+}
+
 /** A cited file larger than this may go to a verification question as a window (`verification.sourceWindow`).
  * Measured on two finished runs (December 11, 2026; 691 and 305 questions): the files a question cites came to 38 KB
  * and 36 KB of its first call, and each was sent 3.8 and 3.3 times. */
