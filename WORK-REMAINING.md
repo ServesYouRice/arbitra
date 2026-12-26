@@ -1,6 +1,6 @@
 # Remaining work
 
-Updated December 24, 2026, on `main`. This file lists open work only, each item with its next step and its place in
+Updated December 26, 2026, on `main`. This file lists open work only, each item with its next step and its place in
 the order below; an item is deleted once it is done, and Git keeps its history. Run records and measurements are in
 [real-project runs](docs/qa/real-runs.md), phase status in the [completion plan](docs/completion-plan.md), the design
 review in the [design audit](docs/design-audit.md), the research behind the pipeline in [research](docs/research.md),
@@ -9,7 +9,11 @@ and how the project's own testing runs, the vendors' terms and how to pick the w
 
 ## State
 
-- **Releases:** v0.6.1 (December 24: the Windows exe, its SHA-256 and the source zip) is the latest: likelier
+- **Releases:** v0.8.0 (December 26: the Windows exe, its SHA-256 and the source zip) is the latest: a finder at its
+  usage limit goes back to work at the reset while the others go on, checks below high read the relevant part of a
+  large file, discovery units are sized by what a call writes, a stopped run's work is reused from the command line,
+  and the dollars left are the ones the run decides by. v0.7.0 (December 25) estimates how many issues an audit
+  missed. v0.6.1 (December 24) brought likelier
   duplicates asked about first and in any file, a usage limit that reset early seen within the hour, every try of a
   call counted against its dollar limit, Feature calls that carry about twice the source, sleep left out of a run's
   times, and dependencies past their known flaws. v0.6.0 (December 22) brought the folder chooser inside the page, the
@@ -105,12 +109,15 @@ and how the project's own testing runs, the vendors' terms and how to pick the w
 On the projects not audited yet, one change at a time; each decides a default. The research is in the session's report
 of November 1 (its sources are named in [real runs](docs/qa/real-runs.md#what-the-reading-costs-november-1)).
 
-- **Unit sizes:** Opus's units are smaller than Sol's only because sizing reserves each model's whole output ceiling
-  (84 units against 49 on the social web app). Even them out and compare confirmed issues and tokens.
+- **Unit sizes:** evened out December 25 (production-audit 2.2.0: a unit reserves 72,000 output tokens, not the
+  model's whole ceiling; Opus had 162 units against Sol's 96 on the property-management app). On the next run compare
+  Opus's confirmed issues and tokens a line with the runs before it.
 - **Effort across whole units:** about 15 units at xhigh against high and medium on both vendors, counting confirmed
   issues and quota. Effort cannot change inside a tool loop. No study measures effort on finding bugs.
-- **The cited files in a question:** send the lines around a location instead of a whole file over about 16 KB, and
-  compare verdicts. This is the largest lever on checking, and it removes what the checker can see.
+- **The cited files in a question:** windows of large files are the default since December 26 (`verification.sourceWindow`,
+  [real runs](docs/qa/real-runs.md#the-two-checking-switches-measured-december-26)), measured with Opus 5.5 only. On the
+  next run compare the tokens a question and the share left open with the runs before it, and on a balanced or cheap run
+  the same for Sonnet.
 - **Balanced and cheap:** neither has a measured run on a real project. A run of each sets their estimates, and tests
   turn limits of 6 and 5, which would have touched at most 9 and 17 of the social web app's 175 confirmed issues.
 - **Opus 5.6 and GPT-6.3 Astra as finders:** New run offers both; the depths stay on Opus 5.5 and GPT-6.1 Sol, the
@@ -172,7 +179,9 @@ From the research review; each decides a cut or a build.
   window: a fallback route, else a stand-in of another vendor (never Gemini) for a second opinion, else the step goes
   without it and a severe rejection stays unsettled; `optional_step_limited` events and the `optional-steps` artifact.
   Count on the next runs how often it moved a step and what it cost in unsettled issues (the property-management app:
-  once, Argon's 140 remaining units left undone at its weekly limit). Still pausing: a finder out
+  once, Argon's 140 remaining units left undone at its weekly limit). Since December 26 a limited finder waits for
+  its reset while another finder is at work, and is left out only once the others have finished (`finder-waits.ts`):
+  on the next run with a limited third finder, count the units it answers after its first reset. Still pausing: a finder out
   during peer review or conflict votes, and an optional profile at its dollar cap. A limit resetting within
   `fallbackWaitMs` is waited for in place by the step's call; a second opinion does so in its question's place among
   the questions asked side by side, so one fewer is asked meanwhile. Watch whether that slows verification.

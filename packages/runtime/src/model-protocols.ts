@@ -2,16 +2,36 @@ import { ProtocolRegistry, type PinnedProtocol, type ProtocolControlPlane } from
 import { bundledProtocolControlPlane } from "@arbitra/protocols/bundled.js";
 import { assertProtocolId, hashProtocolBytes, parseSemver } from "@arbitra/protocols/versioning.js";
 import type { RunStore } from "./run-store.js";
+import { windowsOn } from "./source-window.js";
 
 /** The versions an Audit uses for a protocol its run does not select. Every stage that predicts or pins an Audit's
  * protocols (the run itself, an incremental audit's reuse, a replay) reads this one map, or they disagree on what an
  * unselected protocol is. The critic asks only what code cannot check from 1.1.0 (October 14, 2026); discovery reads
  * beyond its unit from production-audit 2.0.0 (October 25, 2026), and refuses to resume a run pinned earlier; from 2.1.0
- * (November 1, 2026) it looks names up and is told its tool turns left, and a run pinned at 2.0.0 goes on as it was. A
+ * (November 1, 2026) it looks names up and is told its tool turns left, and a run pinned at 2.0.0 goes on as it was; from
+ * 2.2.0 (December 11, 2026) its units are sized by what discovery writes, and a run pinned earlier keeps its units. A
  * verification question carries related source and a layout for caches from targeted-verification 1.1.0 (November 1,
- * 2026); a run pinned at 1.0.0 asks as it did. Every question a plan leaves open carries a suggested answer from planner
+ * 2026), and large cited files as windows from 1.2.0 (December 26, 2026); a run pinned earlier asks as it did. Every question a plan leaves open carries a suggested answer from planner
  * 1.1.0 (November 21, 2026); a run pinned at 1.0.0 is sent the schema it was always sent. */
-export const AUDIT_PROTOCOL_DEFAULTS: Readonly<Record<string, string>> = Object.freeze({ "plan-critic": "1.1.0", planner: "1.1.0", "production-audit": "2.1.0", "targeted-verification": "1.1.0" });
+export const AUDIT_PROTOCOL_DEFAULTS: Readonly<Record<string, string>> = Object.freeze({ "plan-critic": "1.1.0", planner: "1.1.0", "production-audit": "2.2.0", "targeted-verification": "1.2.0" });
+
+/** From this version of targeted-verification, questions share a call only over cited files that strongly overlap, a
+ * claim a grouped reply leaves without a valid answer is asked again alone, and a large cited file may be sent as a
+ * window (December 11, 2026). */
+export const VERIFICATION_GROUPS_FROM = "1.2.0";
+
+/**
+ * `AUDIT_PROTOCOL_DEFAULTS` for one run's configuration. Windows of large cited files are on by default and questions
+ * that share a call are not, and either is asked under `VERIFICATION_GROUPS_FROM`, the protocol that says how such a
+ * question is read. A run with both off (`verification.sourceWindow: "off"`, `verification.maxQuestionsPerCall` unset or
+ * 1) asks its questions under 1.1.0, byte for byte as before either existed. As any default, it chooses only for a run
+ * that has no pin and selects no version itself.
+ */
+export function auditProtocolDefaults(config: { readonly verification: Readonly<Record<string, unknown>> }): Readonly<Record<string, string>> {
+  const perCall = config.verification["maxQuestionsPerCall"];
+  const bothOff = !(typeof perCall === "number" && perCall > 1) && !windowsOn(config.verification);
+  return bothOff ? Object.freeze({ ...AUDIT_PROTOCOL_DEFAULTS, "targeted-verification": "1.1.0" }) : AUDIT_PROTOCOL_DEFAULTS;
+}
 
 /** The same for a Feature run. Its exploration and reviews record what no file settles apart from what they could not
  * read, and may read more of a large project, from 1.1.0 (November 30, 2026), and are told that line numbers and masked

@@ -304,7 +304,9 @@ far the auditors' reading overlapped (decided October 25, 2026).
 **Checking by severity.** A critical or high issue is checked by `roles.verifier`, the
 strongest checker; one below high by `roles.mediumVerifier` when the run names one (balanced
 and cheap check medium issues with Sonnet 5.5), else by the verifier. Questions are grouped
-(`maxQuestionsPerCall`) only with others the same checker answers. `roles.merger`, when set,
+(`verification.maxQuestionsPerCall`, off by default) only with others the same checker answers
+whose cited files strongly overlap, and each claim keeps its own answer
+([provider model](provider-model.md#budget-scheduling-and-continuation)). `roles.merger`, when set,
 decides whether two findings are one issue (cheap merges with Sonnet); otherwise the verifier
 does.
 

@@ -69,8 +69,10 @@ export const runConfigSchema = z.object({
     // `belowPlanScope: "skip"` leaves issues below the plan's minimum severity to the peer vote; `reaskMergedPlaces`
     // re-asks a rejected merged issue place by place only when its places are in different files (`"across_files"`, the
     // default) or at every place (`"always"`); `secondOpinion: "severe_rejections"` asks a second model before a
-    // critical or high issue a reviewer backed is rejected, and leaves it open when the two disagree.
-    for (const [key, allowed] of [["belowPlanScope", ["verify", "skip"]], ["reaskMergedPlaces", ["always", "across_files"]], ["secondOpinion", ["off", "severe_rejections"]]] as const) {
+    // critical or high issue a reviewer backed is rejected, and leaves it open when the two disagree;
+    // `sourceWindow: "large_files"`, the default, sends a question about an issue below high a window of each large file
+    // it cites in place of the whole file (`"off"` sends whole files).
+    for (const [key, allowed] of [["belowPlanScope", ["verify", "skip"]], ["reaskMergedPlaces", ["always", "across_files"]], ["secondOpinion", ["off", "severe_rejections"]], ["sourceWindow", ["off", "large_files"]]] as const) {
       const value = verification[key];
       if (value !== undefined && (typeof value !== "string" || !(allowed as readonly string[]).includes(value))) context.addIssue({ code: "custom", path: [key], message: `Expected one of ${allowed.join(", ")}` });
     }

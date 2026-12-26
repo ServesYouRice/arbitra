@@ -3,7 +3,8 @@ import type { RunConfig } from "@arbitra/schemas/config.js";
 import { providerExecutionSchema } from "@arbitra/schemas/provider-execution.js";
 
 /** Input and output capacity for one model stage. Input admission reserves the full
- * output allowance (see ModelHarness.estimateInitialTokens); output capacity bounds how
+ * output allowance (see ModelHarness.estimateInitialTokens; a discovery unit's size reserves what
+ * discovery writes, see discoveryOutputReserve); output capacity bounds how
  * many per-record decisions a single structured response may be asked to carry. */
 export interface StageBudget { readonly maximumInputTokens: number; readonly outputCapacity: number }
 
@@ -25,6 +26,30 @@ export function outputCeiling(config: RunConfig, modelProfileId: string): number
 /** The output ceiling of one request: the one its stage sets (a verification answer's), or else its model's. */
 export function requestCeiling(config: RunConfig, request: { readonly modelProfileId: string; readonly maximumOutputTokens?: number | undefined }): number {
   return request.maximumOutputTokens ?? outputCeiling(config, request.modelProfileId);
+}
+
+/**
+ * Output tokens the size of a discovery unit leaves room for, unless the run sets `discoveryOutputReserveTokens`. Until
+ * production-audit 2.2.0 a unit's size reserved its model's whole output ceiling, so the model that may write most got
+ * the smallest units: 128,000 bytes of prompt for Opus 5.5 (ceiling 128,000) against 185,600 for GPT Sol (64,000), 162
+ * units against 96 on a property-management app, though Opus never wrote half its ceiling.
+ * Measured December 11, 2026 from the recorded calls of three real-project runs (2,829 answered discovery calls,
+ * thinking included in every count): all the turns of one unit together wrote at most 52,493 tokens on Opus 5.5 at
+ * xhigh under production-audit 2.1.0 (268 units, p99 46,746), 60,135 on Gemini at high (30 units) and 19,716 on Sol at
+ * xhigh (150 units); under production-audit 1.0.0, one call a unit, Opus at high wrote at most 67,531 (90 units). No
+ * discovery call stopped at its ceiling. A unit of Opus wrote 116 to 166 tokens more for each 1,000 bytes more of
+ * prompt, so its units at their new size would write about 9,000 more: a p99 of about 56,000. 72,000 is that with 29%
+ * to spare, and more than any unit of any of the runs wrote.
+ * It is not a limit: a call still asks for its model's whole ceiling, and one that stops there is split as before.
+ */
+export const DISCOVERY_OUTPUT_RESERVE_TOKENS = 72_000;
+
+/** What the size of a discovery unit of this model reserves for its answer: the run's figure for it, or the measured
+ * one, and never more than the model may write. */
+export function discoveryOutputReserve(config: RunConfig, modelProfileId: string): number {
+  const set = providerExecutionSchema.parse(config.workflow["modelExecution"]).discoveryOutputReserveTokens;
+  const reserve = typeof set === "number" ? set : set !== undefined && Object.hasOwn(set, modelProfileId) ? set[modelProfileId] : undefined;
+  return Math.min(reserve ?? DISCOVERY_OUTPUT_RESERVE_TOKENS, outputCeiling(config, modelProfileId));
 }
 
 /** arbitra sizes what it sends at one token a byte unless the run sets `estimatedBytesPerToken`. Real prompts

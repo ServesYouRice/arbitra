@@ -84,6 +84,12 @@ export async function readCodexUsage(options: UsageReadOptions = {}): Promise<Ve
   } catch { return { state: "not_read", reason: "Codex could not be asked" }; }
 }
 
+/** The vendor whose usage window a subscription's limit is, from the CLI a reason or a route names; an API's credit has none. */
+export function vendorOf(cli: string | null): "codex" | "claude" | null {
+  if (cli === null) return null;
+  return /codex/iu.test(cli) ? "codex" : /claude/iu.test(cli) ? "claude" : null;
+}
+
 /**
  * Claude Code's meters appear only in a stream-json call (`rate_limit_event`), which costs a model call; arbitra makes
  * none to read them, and records only the event that says a limit was reached. So they are not read. Whether a limit a

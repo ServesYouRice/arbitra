@@ -228,7 +228,22 @@ export function buildSymbolIndex(files: readonly SourceLines[]): SymbolIndex {
   };
 }
 
-const DECLARATION_WORDS = /^(?:export|default|declare|async|function|def|defp|defmacro|class|interface|type|enum|struct|const|let|var|fn|func|pub|public|private|protected|static)$/u;
+export interface FileDefinition { readonly name: string; readonly startLine: number; readonly endLine: number;
+  /** As `SymbolDefinition.cut`. */
+  readonly cut: boolean }
+
+/** Every definition one file holds, in line order: what `definitions` finds by name, for a file. Empty for a file of
+ * a language the index reads no definitions in. */
+export function fileDefinitions(path: string, lines: readonly string[]): readonly FileDefinition[] {
+  const family = familyOf(path);
+  if (family === undefined) return [];
+  return lines.flatMap((line, index) => family.names(line.slice(0, LINE_HEAD)).map((name): FileDefinition => {
+    const { end, cut } = END_OF[family.shape](lines, index);
+    return { name, startLine: index + 1, endLine: Math.max(end, index) + 1, cut };
+  }));
+}
+
+const DECLARATION_WORDS =/^(?:export|default|declare|async|function|def|defp|defmacro|class|interface|type|enum|struct|const|let|var|fn|func|pub|public|private|protected|static)$/u;
 
 /** The name in what a model asks for: `setUser(`, `queryClient.clear`, `Posts.get_post/2`, `def show`. Null when it holds none. */
 export function symbolName(raw: string): string | null {

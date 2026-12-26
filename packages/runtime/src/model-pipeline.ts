@@ -13,9 +13,9 @@ import { verifyItems, type ModelVerificationRequest, type ModelVerificationRespo
 import type { VerificationAttempt, VerificationItem, VerificationTools } from "@arbitra/workflow/nodes/verification/ladder.js";
 import { promptByteLimit } from "@arbitra/providers/transports/cli/dialects.js";
 import { FINDER_LEFT_OUT, ModelActivities, type ModelActivityOptions } from "./model-activities.js";
-import { AUDIT_PROTOCOL_DEFAULTS, ModelProtocols } from "./model-protocols.js";
+import { auditProtocolDefaults, ModelProtocols, VERIFICATION_GROUPS_FROM } from "./model-protocols.js";
 import { isModelOutputRejection, ModelHarness } from "./model-harness.js";
-import { discoverWithModel, groundFindings } from "./model-discovery.js";
+import { discoverWithModel, discoveryUnitSizing, groundFindings } from "./model-discovery.js";
 import { repositoryIndex } from "./repository-index.js";
 import { pathsOfSeeds, reportedPlaces, VARIANT_SEARCH_ACTOR, VARIANT_SEARCH_INSTRUCTION, VARIANT_SEARCH_READ_BYTES, variantBatches, variantBatchId, variantCandidateId, variantSeeds, withoutDuplicates, type VariantFinding, type VariantSeed } from "./variant-search.js";
 import { AUDIT_PLAN_CONSTRAINT, INSTRUCTION_SHAPED_TEXT_RULE, PLAN_TEXT_RULE } from "./prompt-conventions.js";
@@ -30,7 +30,8 @@ import { peerOperationsResultSchema, peerReplyEnvelopeSchema, type PeerReplyEnve
 import { changedVotesWithoutNewEvidence, EARLIER_VOTES_RULE, earlierPeerVotes, translateValidPeerOperations, type PeerOperationBatch } from "./model-peer-operations.js";
 import { ModelPeerBoard } from "./model-peer-board.js";
 import { boardEvidenceSchema } from "@arbitra/schemas/board-operation.js";
-import { allocateStageContext, withinStringBudget, type SourceScope } from "./model-context.js";
+import { allocateStageContext, withinStringBudget, type SourceOptions, type SourceScope } from "./model-context.js";
+import { sourceWindow, WINDOW_RULE, windowsOn } from "./source-window.js";
 import { assertMergeCheckOperations, peerReviewBatches, segmentText, type PeerReviewBatch } from "./peer-review-batches.js";
 import { criticContextParts, criticPartIdentity, type CriticContextPart } from "./critic-context.js";
 import { auditPlannerRecords, planWithContext, type PlannerRecordSet, type PlannerStage } from "./planner-context.js";
@@ -47,9 +48,13 @@ import { agreedConflictResolution, conflictId, conflictResolutionView, independe
 import { sideBySide } from "./side-by-side.js";
 import { validateBatchLanes } from "./model-batch-lane.js";
 import { relatedSourceFinder, type RelatedSource } from "./verification-context.js";
+import { groupedAnswers, VERIFICATION_GROUP_SOURCE_CHARACTERS, verificationGroups, type GroupedAnswer } from "./verification-groups.js";
 import { compareSemver } from "@arbitra/protocols/versioning.js";
 import { ProviderUsageLimitError } from "@arbitra/providers/runtime.js";
+import { FinderWaits } from "./finder-waits.js";
+import { SYSTEM_WAIT_CLOCK } from "./limit-waits.js";
 import { limitedWords, OptionalSteps, secondOpinionStandIns } from "./optional-steps.js";
+import { hasUsageRoom, vendorOf } from "./usage-windows.js";
 
 interface ModelStageInput<T> { activityId: string; modelProfileId: string; signal: AbortSignal; protocol: string; instruction: string; input: unknown; schema: { parse(value: unknown): T }; jsonSchema: unknown; preferredPaths?: readonly string[];
   /** The checking stage this call belongs to; its effort may be set apart from the audit's (`stageEffort`). */
@@ -64,12 +69,10 @@ interface ModelStageInput<T> { activityId: string; modelProfileId: string; signa
    * what they read there is recorded (`readsBeyondSource`), as for a discovery unit. */
   sourcePaths?: readonly string[]; readBeyondSource?: { readonly maximumBytes: number };
   /** The prompt is laid out for caches (verification under protocol 1.1.0); see `ModelActivityRequest.cacheLayout`. */
-  cacheLayout?: boolean }
+  cacheLayout?: boolean;
+  /** With the "cited" scope: a large cited file is carried as a window instead of whole (`SourceOptions.window`). */
+  sourceWindow?: NonNullable<SourceOptions["window"]> }
 
-/** The most characters of source a group of verification questions reads by itself: about four of the P20 projects'
- * larger files. A question reads the files its claim cites (two on average there), so a group of three stays near
- * what one question read before questions were grouped. */
-const VERIFICATION_GROUP_SOURCE_CHARACTERS = 60_000;
 /** The most one verification answer may write, reasoning included; a group may write this much per question.
  * Measured (October 2026, 28 run stores on this machine, about 5,500 verification turns of Opus 5.5 and Sonnet 5.5 at
  * medium effort and GPT-6.1 second opinions): the longest turn wrote 2,284 tokens and 99.9% wrote under 1,800.
@@ -214,6 +217,8 @@ export class ModelAuditPipeline {
   readonly #leftOut: Set<string>;
   /** The optional steps that went to another model, or on without one, when their model's allowance was out. */
   readonly #optional: OptionalSteps;
+  /** The finders out of their allowance, whose calls wait for the reset while another finder is at work. */
+  readonly #finders: FinderWaits;
   /** One finder is left out at a time, so two out together cannot both go when only one may. */
   #leaving: Promise<unknown> = Promise.resolve();
   /** Why each finder this process left out was left out, for the units of it still in flight. */
@@ -227,11 +232,13 @@ export class ModelAuditPipeline {
     this.#leftOut = new Set(context.leftOut ?? []);
     this.#optional = new OptionalSteps(context.store, providerExecutionSchema.parse(config.workflow["modelExecution"]).fallbackWaitMs ?? DEFAULT_FALLBACK_WAIT_MS);
     this.#activities = new ModelHarness(new ModelActivities(context.store, config, options, units?.seed, context.leftOut), config, context.snapshot, context.store);
+    this.#finders = new FinderWaits({ store: context.store, clock: options.waitClock ?? SYSTEM_WAIT_CLOCK, finders: context.auditors.map(({ auditorId }) => auditorId), needed: (auditorId) => !this.#mayLeaveOut(auditorId),
+      hasRoom: async (auditorId) => { const vendor = this.#subscriptionVendor(auditorId); return vendor !== null && await (options.hasUsageRoom ?? hasUsageRoom)(vendor); } });
     this.#units = units === undefined ? undefined : new DiscoveryUnits(context.store, config, context.snapshot, units.identity, units.seed);
     this.#peerReviewSeed = units?.seed?.contract.peerReviewSeed ?? undefined;
     // The audit's critic follows the narrower protocol unless the run selects another version. It is a default, not a
     // selection: a run that pinned the earlier default keeps its pin when it resumes on this build.
-    this.#protocols = new ModelProtocols(context.store, config.protocols, undefined, AUDIT_PROTOCOL_DEFAULTS);
+    this.#protocols = new ModelProtocols(context.store, config.protocols, undefined, auditProtocolDefaults(config));
   }
 
   /** Removes what the run's transports keep for a later turn; called once the run settles. */
@@ -242,26 +249,41 @@ export class ModelAuditPipeline {
       ...(this.#answerCheckSetting().on ? ["answer-check"] : [])].map((id) => this.#protocols.resolve(id)));
   }
 
-  async discover(auditorId: string, signal: AbortSignal) {
+  discover(auditorId: string, signal: AbortSignal) { return this.#finders.run(auditorId, () => this.#discover(auditorId, signal)); }
+
+  async #discover(auditorId: string, signal: AbortSignal) {
     const protocol = await this.#protocols.resolve("production-audit");
     const execution = providerExecutionSchema.parse(this.config.workflow["modelExecution"]);
     const contextLimit = Math.min(execution.maximumContextTokens ?? 128_000, execution.maximumDiscoveryTokens ?? Number.POSITIVE_INFINITY, this.config.models[auditorId]?.limits.contextTokens ?? Number.POSITIVE_INFINITY);
     // A unit is sized at one byte a token whatever the run counts for later stages (estimatedBytesPerToken): the
     // size of a unit is how finely the audit reads the source, and a larger one is a different audit.
-    // A finder the run can go on without (two others stay, and it holds no role but the variant search) is left out
-    // once its allowance is out for longer than the run waits: its answered units stand and the rest are its gaps.
+    // A finder whose allowance is out waits for its reset while another finder is at work (FinderWaits). Once none is, a
+    // finder the run can go on without (two others stay, and it holds no role but the variant search) is left out when
+    // the others have finished: its answered units stand and the rest are its gaps.
     const invoke = async <T>(request: ModelActivityRequest<T>): Promise<T> => {
-      try { return await this.#activities.invoke(request); }
-      catch (error) {
-        if (!(error instanceof ProviderUsageLimitError) || signal.aborted || this.#activities.waitsFor(auditorId, error)) throw error;
-        const words = await this.#leaveOut(auditorId, error);
-        if (words === null) throw error;
-        throw new ProviderInvocationFailure(`${FINDER_LEFT_OUT}: ${auditorId} was left out of the run: ${words}`, 0, "LEFT_OUT", FINDER_LEFT_OUT);
+      for (let limit = this.#finders.limitOf(auditorId);;) {
+        if (limit !== undefined) {
+          const held = await this.#finders.hold(auditorId, limit, signal);
+          if (held.next === "cancelled") throw new ProviderInvocationFailure("Provider request cancelled while it waited for its usage limit to reset", 0, "CANCELLED");
+          if (held.next === "paused") throw held.error;
+          if (held.next === "alone") {
+            if (signal.aborted || this.#activities.waitsFor(auditorId, limit)) throw limit;
+            const words = await this.#leaveOut(auditorId, limit);
+            if (words === null) throw limit;
+            throw new ProviderInvocationFailure(`${FINDER_LEFT_OUT}: ${auditorId} was left out of the run: ${words}`, 0, "LEFT_OUT", FINDER_LEFT_OUT);
+          }
+        }
+        try { return await this.#activities.invoke(request); }
+        catch (error) {
+          if (!(error instanceof ProviderUsageLimitError) || signal.aborted) throw error;
+          limit = error;
+        }
       }
     };
-    const activities = { invoke, estimateInitialTokens: (request: ModelActivityRequest<unknown>) => this.#activities.estimateInitialTokens(request, 1),
+    const sizing = discoveryUnitSizing(this.#activities, this.config, auditorId, protocol);
+    const activities = { invoke, estimateInitialTokens: sizing.estimateInitialTokens,
       readsBeyondSource: (activityId: string) => this.#activities.readsBeyondSource(activityId), toolUse: (activityId: string) => this.#activities.toolUse(activityId) };
-    return discoverWithModel({ auditorId, modelProfileId: auditorId, snapshot: this.context.snapshot, activities, store: this.context.store, signal, effort: stageEffort(this.config, "discovery", auditorId), protocol, depth: this.config.auditDepth, maximumInputTokens: Math.floor(contextLimit * 0.8), concurrency: execution.maximumParallelCalls ?? 1, ...(this.#units === undefined ? {} : { units: this.#units }), ...(this.config.scope.alsoRead === undefined ? {} : { alsoRead: this.config.scope.alsoRead }) });
+    return discoverWithModel({ auditorId, modelProfileId: auditorId, snapshot: this.context.snapshot, activities, store: this.context.store, signal, effort: stageEffort(this.config, "discovery", auditorId), protocol, depth: this.config.auditDepth, maximumInputTokens: Math.floor(contextLimit * 0.8), ...(sizing.outputReserveTokens === undefined ? {} : { outputReserveTokens: sizing.outputReserveTokens }), concurrency: execution.maximumParallelCalls ?? 1, ...(this.#units === undefined ? {} : { units: this.#units }), ...(this.config.scope.alsoRead === undefined ? {} : { alsoRead: this.config.scope.alsoRead }) });
   }
 
   async converge(findings: Readonly<Record<string, readonly AuditFinding[]>>, signal: AbortSignal): Promise<ConvergenceResult> {
@@ -663,7 +685,11 @@ export class ModelAuditPipeline {
     // From protocol 1.1.0 a question is laid out for caches and carries related source: where the names used at the cited
     // lines are defined and who calls the function they sit in (`relatedSource`), found by text. A run pinned at 1.0.0
     // asks as it did, so its recorded answers replay.
-    const cacheLayout = compareSemver((await this.#protocols.resolve("targeted-verification")).protocolVersion, "1.1.0") >= 0;
+    const protocolVersion = (await this.#protocols.resolve("targeted-verification")).protocolVersion;
+    const cacheLayout = compareSemver(protocolVersion, "1.1.0") >= 0;
+    // From 1.2.0 questions share a call by the overlap rule of verification-groups.ts, and a claim a grouped reply
+    // leaves without a valid answer is asked again alone. A run pinned earlier groups, and splits a group, as it did.
+    const regrouped = compareSemver(protocolVersion, VERIFICATION_GROUPS_FROM) >= 0;
     const related = new Map<string, RelatedSource | null>(); const withoutRelated = new Set<string>();
     const relatedOf = (candidateId: string, findings: readonly AuditFinding[]): RelatedSource | undefined => {
       if (!cacheLayout || withoutRelated.has(candidateId)) return undefined;
@@ -672,13 +698,23 @@ export class ModelAuditPipeline {
       if (!related.has(key)) related.set(key, (this.#relatedSource ??= relatedSourceFinder(this.context.snapshot.files))(places));
       return related.get(key) ?? undefined;
     };
-    const question = (request: ModelVerificationRequest, findings: readonly AuditFinding[] = candidateFindings[request.candidateId] ?? [], activityId = `verification/${request.candidateId}/question`) => {
+    // Unless the run says `verification.sourceWindow: "off"`, from 1.2.0 a cited file over 16 KB goes to a question as a
+    // window (source-window.ts): its cited spans with the code around them, its header and an outline, each run of
+    // lines left out marked. A critical or high issue keeps whole files, and so does a checker without tools, which
+    // could not read what a window leaves out. Which calls carried a window is kept, for the fallback below.
+    const windows = regrouped && windowsOn(this.config.verification);
+    const severe = (candidateId: string) => { const candidate = candidates[candidateId]; return candidate === undefined || ["critical", "high"].includes(severityOf(candidate)); };
+    const windowed = new Set<string>();
+    const windowFor = (activityId: string, candidateIds: readonly string[], checker: string): NonNullable<SourceOptions["window"]> | undefined => !windows || candidateIds.some(severe) || this.config.models[checker]?.supports.tools !== true ? undefined
+      : (path, content, cited) => { const window = sourceWindow(path, content, cited); if (window !== undefined) windowed.add(activityId); return window; };
+    const question = (request: ModelVerificationRequest, findings: readonly AuditFinding[] = candidateFindings[request.candidateId] ?? [], activityId = `verification/${request.candidateId}/question`, wholeFiles = false) => {
       const names = neutralNames(); const presented = names.present(request, findings);
       const known = new Set(presented.request.context.citedContext.map(({ evidenceId }) => evidenceId));
       const checker = checkerOf(request.candidateId);
       const relatedSource = relatedOf(request.candidateId, findings);
-      return { activityId, modelProfileId: checker, signal, protocol: "targeted-verification", stage: "verification" as const, sourceScope: "cited" as const, ...(cacheLayout ? { cacheLayout: true } : {}),
-        instruction: VERIFICATION_INSTRUCTION, maximumOutputTokens: answerCeiling(checker),
+      const window = wholeFiles ? undefined : windowFor(activityId, [request.candidateId], checker);
+      return { activityId, modelProfileId: checker, signal, protocol: "targeted-verification", stage: "verification" as const, sourceScope: "cited" as const, ...(cacheLayout ? { cacheLayout: true } : {}), ...(window === undefined ? {} : { sourceWindow: window }),
+        instruction: window === undefined ? VERIFICATION_INSTRUCTION : `${VERIFICATION_INSTRUCTION}${WINDOW_RULE}`, maximumOutputTokens: answerCeiling(checker),
         input: { ...(relatedSource === undefined ? {} : { relatedSource }), request: presented.request, findings: presented.findings, executedChecks: executedChecks.get(request.candidateId), executionInterpretation, unresolvedPeerOperations: conflictsInvolving(operationConflicts, [request.candidateId]).map(conflictOutline), repository: this.repository() },
         schema: { parse(value: unknown) {
           const parsed = modelVerificationResultSchema.parse(value);
@@ -693,29 +729,46 @@ export class ModelAuditPipeline {
     const pathsOf = (candidateId: string) => [...new Set((candidateFindings[candidateId] ?? []).flatMap(({ locations }) => locations.map(({ path }) => path)))];
     // The order a question's files are carried in is by path, so questions sorted by their cited paths, as lists, put those
     // that share a first file side by side. The sort is stable: questions citing alike keep their order.
-    const byCitedFiles = (requests: readonly ModelVerificationRequest[]) => requests.map((request) => ({ request, paths: [...pathsOf(request.candidateId)].sort((a, b) => a.localeCompare(b)) })).sort((a, b) => {
-      for (let index = 0; index < Math.max(a.paths.length, b.paths.length); index += 1) { const left = a.paths[index]; const right = b.paths[index]; if (left === right) continue; return left === undefined ? -1 : right === undefined ? 1 : left.localeCompare(right); }
+    const byPathLists = (a: readonly string[], b: readonly string[]) => {
+      for (let index = 0; index < Math.max(a.length, b.length); index += 1) { const left = a[index]; const right = b[index]; if (left === right) continue; return left === undefined ? -1 : right === undefined ? 1 : left.localeCompare(right); }
       return 0;
-    }).map(({ request }) => request);
+    };
+    const byCitedFiles = (requests: readonly ModelVerificationRequest[]) => requests.map((request) => ({ request, paths: [...pathsOf(request.candidateId)].sort((a, b) => a.localeCompare(b)) })).sort((a, b) => byPathLists(a.paths, b.paths)).map(({ request }) => request);
     const characters = new Map(this.context.snapshot.files.map(({ path, lines }) => [path, lines.reduce((sum, line) => sum + line.length + 1, 0)]));
-    const groupQuestion = (requests: readonly ModelVerificationRequest[]) => {
+    type GroupAnswer = { outcome: ModelVerificationResponse["outcome"]; evidenceIds: string[]; confidence: number; reason: string };
+    const groupQuestion = (requests: readonly ModelVerificationRequest[], wholeFiles = false) => {
       const names = neutralNames(); const presented = requests.map((request) => names.present(request, candidateFindings[request.candidateId] ?? []));
       const known = new Map(presented.map(({ request }) => [request.candidateId, new Set(request.context.citedContext.map(({ evidenceId }) => evidenceId))]));
       const ids = requests.map(({ candidateId }) => candidateId);
       // A group shares one checker: questions are grouped only with others their checker answers.
       const checker = checkerOf(ids[0] ?? "");
-      return { activityId: `verification/group/${createHash("sha256").update(JSON.stringify(ids)).digest("hex").slice(0, 24)}/questions`, modelProfileId: checker, signal, protocol: "targeted-verification", stage: "verification" as const, sourceScope: "cited" as const, maximumOutputTokens: answerCeiling(checker, requests.length),
-        instruction: `Answer each of the verification questions supplied, one answer per candidateId, using the source, including control flow and counterexamples. The questions are asked together because their claims cite the same files; judge every claim on its own, from its own question, findings and evidence: one claim's answer settles nothing about another's. A finding says where a defect is, what triggers it and what goes wrong; judge that against the code, and treat a candidate's title as a label only. An exact quotation alone does not prove a defect. The source supplied is only the files the claims cite: read whatever else an answer depends on (a helper the cited code calls, a caller, a test) with the source tools before you answer. Answer STILL_NEEDS_VERIFICATION when an answer depends on what the source cannot show, such as runtime behaviour, configuration or code outside the repository: that answer is expected, not a failure. Cite only the evidence IDs supplied with that claim's own question. For each answer: ${VERIFICATION_REASON_RULE}`,
-        input: { questions: presented.map(({ request, findings }) => ({ request, findings, executedChecks: executedChecks.get(request.candidateId), unresolvedPeerOperations: conflictsInvolving(operationConflicts, [request.candidateId]).map(conflictOutline) })),
+      // From 1.2.0 a grouped question is laid out for caches and carries its related source as one asked alone does,
+      // less what lies in a file the call carries whole for another of its questions.
+      const carried = new Set(ids.flatMap(pathsOf));
+      const relatedBeyond = (candidateId: string): RelatedSource | undefined => {
+        const related = regrouped ? relatedOf(candidateId, candidateFindings[candidateId] ?? []) : undefined;
+        if (related === undefined) return undefined;
+        const beyond = (excerpts: RelatedSource["definitions"]) => excerpts.filter(({ at }) => !carried.has(at.slice(0, at.lastIndexOf(":"))));
+        const definitions = beyond(related.definitions); const callers = beyond(related.callers);
+        return definitions.length === 0 && callers.length === 0 ? undefined : { note: related.note, definitions, callers };
+      };
+      const activityId = `verification/group/${createHash("sha256").update(JSON.stringify(ids)).digest("hex").slice(0, 24)}/questions`;
+      // A group is windowed as a question is: not when any of its issues is critical or high.
+      const window = wholeFiles ? undefined : windowFor(activityId, ids, checker);
+      return { activityId, modelProfileId: checker, signal, protocol: "targeted-verification", stage: "verification" as const, sourceScope: "cited" as const, maximumOutputTokens: answerCeiling(checker, requests.length), ...(regrouped ? { cacheLayout: true } : {}), ...(window === undefined ? {} : { sourceWindow: window }),
+        instruction: `Answer each of the verification questions supplied, one answer per candidateId, using the source, including control flow and counterexamples. The questions are asked together because their claims cite the same files; judge every claim on its own, from its own question, findings and evidence: one claim's answer settles nothing about another's. A finding says where a defect is, what triggers it and what goes wrong; judge that against the code, and treat a candidate's title as a label only. An exact quotation alone does not prove a defect. The source supplied is only the files the claims cite: read whatever else an answer depends on (a helper the cited code calls, a caller, a test) with the source tools before you answer. Answer STILL_NEEDS_VERIFICATION when an answer depends on what the source cannot show, such as runtime behaviour, configuration or code outside the repository: that answer is expected, not a failure. Cite only the evidence IDs supplied with that claim's own question. For each answer: ${VERIFICATION_REASON_RULE}${regrouped ? " A claim left without exactly one answer of its own is asked again by itself, so leave none out and repeat none." : ""}${window === undefined ? "" : WINDOW_RULE}`,
+        input: { questions: presented.map(({ request, findings }) => { const related = relatedBeyond(request.candidateId); return { ...(related === undefined ? {} : { relatedSource: related }), request, findings, executedChecks: executedChecks.get(request.candidateId), unresolvedPeerOperations: conflictsInvolving(operationConflicts, [request.candidateId]).map(conflictOutline) }; }),
           executionInterpretation, repository: this.repository() },
-        schema: { parse(value: unknown) {
+        schema: { parse(value: unknown): readonly GroupedAnswer<GroupAnswer>[] {
           const { answers } = modelVerificationGroupResultSchema.parse(value);
+          // Each claim is read on its own: the answers that are valid stand, and the others are asked again alone.
+          if (regrouped) return groupedAnswers(ids, answers, (id) => known.get(id) ?? new Set()).map((entry) => "unanswered" in entry ? entry : { answer: { outcome: entry.answer.outcome, evidenceIds: entry.answer.evidenceIds.map(names.real), confidence: entry.answer.confidence, reason: entry.answer.reason } });
           const received = answers.map(({ candidateId }) => candidateId);
           if (received.length !== ids.length || new Set(received).size !== received.length || ids.some((id) => !received.includes(id))) throw new Error(`VERIFICATION_GROUP_ANSWERS_INVALID: give exactly one answer for each of ${ids.join(", ")}`);
           return ids.map((id) => {
             const { outcome, evidenceIds, confidence, reason } = answers.find(({ candidateId }) => candidateId === id) ?? answers[0] as (typeof answers)[number];
             if (evidenceIds.some((evidenceId) => !known.get(id)?.has(evidenceId)) || outcome !== "STILL_NEEDS_VERIFICATION" && evidenceIds.length === 0) throw new Error(`INVALID_VERIFICATION_EVIDENCE: the answer for ${id} cites evidence its own question does not supply`);
-            return { outcome, evidenceIds: evidenceIds.map(names.real), confidence, reason };
+            return { answer: { outcome, evidenceIds: evidenceIds.map(names.real), confidence, reason } };
           });
         } }, jsonSchema: modelVerificationGroupResultSchema.toJSONSchema() };
     };
@@ -748,6 +801,28 @@ export class ModelAuditPipeline {
         return { ...await this.call(again), activityId: again.activityId, artifactRefs: [] };
       }
     };
+    // A call that carried a window and was refused a read because its tool turns or its bytes of source were spent
+    // may have answered without lines it was not given. Its answer is not taken: the question is asked once more with
+    // its files whole, as a question is asked without the setting, under an activity of its own, so a finished run
+    // replays as it ran (`verification-window-fallback-*`). Which read was refused is not judged: any is enough.
+    const readsRanOut = (activityId: string) => windowed.has(activityId) && [activityId, `${activityId}/higher-ceiling`].some((id) => this.#activities.readBudgetSpent(id));
+    const fallbackKind = (activityId: string) => `verification-window-fallback-${createHash("sha256").update(activityId).digest("hex").slice(0, 24)}`;
+    const askQuestion = async (request: ModelVerificationRequest, findings: readonly AuditFinding[] | undefined, activityId: string | undefined): Promise<ModelVerificationResponse> => {
+      const stage = question(request, findings, activityId);
+      let answer: ModelVerificationResponse | undefined; let failure: unknown;
+      try { answer = await askOne(stage, request.candidateId); }
+      catch (error) { if (!isModelOutputRejection(error) || !readsRanOut(stage.activityId)) throw error; failure = error; }
+      if (!readsRanOut(stage.activityId)) return answer as ModelVerificationResponse;
+      const whole = question(request, findings, `${stage.activityId}/whole-files`, true);
+      // The second attempt is a question like the first and comes out of the same limit. Without room the answer given
+      // on a window stays unconfirmed: the issue is left open, neither kept nor dropped on it.
+      if (!allowed(request.candidateId, whole.activityId)) {
+        if (answer === undefined) throw failure;
+        return { ...answer, outcome: "STILL_NEEDS_VERIFICATION", reason: `The checker answered ${answer.outcome} on a window of a large file after its reads ran out: ${answer.reason ?? "no reason given."} It was not asked again with the whole file: the run's limit on verification questions was reached.` };
+      }
+      await context.store.publish(fallbackKind(stage.activityId), { activityId: stage.activityId, candidateIds: [request.candidateId], askedAgainAs: [whole.activityId], firstOutcomes: [answer?.outcome ?? null] });
+      return askOne(whole, request.candidateId);
+    };
     // A rejected candidate whose findings cite places that do not overlap may have joined different defects, so
     // each place is asked about on its own, in order. The issue then stands for the findings of every place that was
     // confirmed, under the first one's title. One extra question per place, for rejected merges only.
@@ -769,7 +844,7 @@ export class ModelAuditPipeline {
         const stage = question(single, findings, `verification/${request.candidateId}/place/${createHash("sha256").update(JSON.stringify(sourceFindingIds)).digest("hex").slice(0, 16)}`);
         if (!allowed(request.candidateId, stage.activityId)) continue;
         let answer: ModelVerificationResponse;
-        try { answer = await askOne(stage, request.candidateId); }
+        try { answer = await askQuestion(single, findings, stage.activityId); }
         catch (error) { answer = await unanswered(single, stage.activityId, error); }
         asked.push({ sourceFindingIds, activityId: stage.activityId, outcome: answer.outcome });
         if (answer.outcome === "CONFIRMED") confirmed.push({ answer, findings });
@@ -843,23 +918,51 @@ export class ModelAuditPipeline {
       return answer.outcome === "REJECTED" ? rejected : { outcome: "STILL_NEEDS_VERIFICATION", evidenceIds: [...new Set([...rejected.evidenceIds, ...answer.evidenceIds])], artifactRefs: [], activityId: answer.activityId, confidence: Math.min(rejected.confidence, answer.confidence),
         reason: `The verifier rejected it: ${rejected.reason ?? "no reason given."} A second model answered ${answer.outcome}: ${answer.reason ?? "no reason given."}` };
     };
+    // A question of a group asked by itself after all, within the run's limit on questions like any re-ask.
+    const askAlone = async (request: ModelVerificationRequest, wholeFiles = false): Promise<ModelVerificationResponse> => {
+      const single = wholeFiles ? question(request, undefined, `verification/${request.candidateId}/question/whole-files`, true) : question(request);
+      if (!allowed(request.candidateId, single.activityId)) return { outcome: "STILL_NEEDS_VERIFICATION", evidenceIds: [], artifactRefs: [], activityId: single.activityId, confidence: 0 };
+      try { return wholeFiles ? await askOne(single, request.candidateId) : await askQuestion(request, undefined, undefined); }
+      catch (failure) { return unanswered(request, single.activityId, failure); }
+    };
     const askTogether = async (requests: readonly ModelVerificationRequest[]): Promise<readonly ModelVerificationResponse[]> => {
       const stage = groupQuestion(requests);
-      try { return (await this.call(stage)).map((answer) => ({ ...answer, activityId: stage.activityId, artifactRefs: [] })); }
+      const splitKind = `verification-group-split-${createHash("sha256").update(stage.activityId).digest("hex").slice(0, 24)}`;
+      let replies: readonly GroupedAnswer<GroupAnswer>[];
+      try { replies = await this.call(stage); }
       catch (error) {
         // A group its provider declines, or whose reply stays invalid or stops at the output ceiling, is asked
         // again one question at a time, so one hard question does not leave the others of its group open.
         if (!(error instanceof ModelRefusalError) && !(error instanceof ModelOutputLimitError) && !isModelOutputRejection(error)) throw error;
-        await context.store.publish(`verification-group-split-${createHash("sha256").update(stage.activityId).digest("hex").slice(0, 24)}`, { activityId: stage.activityId, candidateIds: requests.map(({ candidateId }) => candidateId), reason: (error as Error).message.slice(0, 1_000) });
+        await context.store.publish(splitKind, { activityId: stage.activityId, candidateIds: requests.map(({ candidateId }) => candidateId), reason: (error as Error).message.slice(0, 1_000) });
+        // A group that carried a window and ran out of reads is asked with whole files, as below.
+        const wholeFiles = readsRanOut(stage.activityId);
+        if (wholeFiles) await context.store.publish(fallbackKind(stage.activityId), { activityId: stage.activityId, candidateIds: requests.map(({ candidateId }) => candidateId), askedAgainAs: requests.map(({ candidateId }) => `verification/${candidateId}/question/whole-files`), firstOutcomes: requests.map(() => null) });
         const answers: ModelVerificationResponse[] = [];
-        for (const request of requests) {
-          const single = question(request);
-          if (!allowed(request.candidateId, single.activityId)) { answers.push({ outcome: "STILL_NEEDS_VERIFICATION", evidenceIds: [], artifactRefs: [], activityId: single.activityId, confidence: 0 }); continue; }
-          try { answers.push(await askOne(single, request.candidateId)); }
-          catch (failure) { answers.push(await unanswered(request, single.activityId, failure)); }
-        }
+        for (const request of requests) answers.push(await askAlone(request, wholeFiles));
         return answers;
       }
+      // A group that carried a window and was refused a read answered without lines it was not given: none of its
+      // answers is taken, and each question is asked alone with its files whole.
+      if (readsRanOut(stage.activityId)) {
+        await context.store.publish(fallbackKind(stage.activityId), { activityId: stage.activityId, candidateIds: requests.map(({ candidateId }) => candidateId), askedAgainAs: requests.map(({ candidateId }) => `verification/${candidateId}/question/whole-files`),
+          firstOutcomes: requests.map((_, index) => { const reply = replies[index]; return reply === undefined || "unanswered" in reply ? null : reply.answer.outcome; }) });
+        const answers: ModelVerificationResponse[] = [];
+        for (const request of requests) answers.push(await askAlone(request, true));
+        return answers;
+      }
+      // From 1.2.0 a reply may leave claims without a valid answer of their own (missing, given twice, or citing
+      // another question's evidence). Those are asked again alone, in order; the group's other answers stand, and no
+      // claim takes a neighbour's. The whole group is not repaired for them: a repair sends its source once more.
+      const alone = requests.flatMap((request, index) => { const reply = replies[index]; return reply === undefined || "unanswered" in reply ? [{ candidateId: request.candidateId, reason: reply === undefined ? "VERIFICATION_GROUP_ANSWER_MISSING" : reply.unanswered }] : []; });
+      if (alone.length > 0) await context.store.publish(splitKind, { activityId: stage.activityId, candidateIds: alone.map(({ candidateId }) => candidateId), answeredTogether: requests.length - alone.length,
+        reason: alone.map(({ candidateId, reason }) => `${candidateId}: ${reason}`).join("; ").slice(0, 1_000) });
+      const answers: ModelVerificationResponse[] = [];
+      for (const [index, request] of requests.entries()) {
+        const reply = replies[index];
+        answers.push(reply === undefined || "unanswered" in reply ? await askAlone(request) : { ...reply.answer, activityId: stage.activityId, artifactRefs: [] });
+      }
+      return answers;
     };
     // A rejection, asked alone or in a group, goes on to the places of a merge and then to a second opinion.
     const settled = async (request: ModelVerificationRequest, answer: ModelVerificationResponse) => answer.outcome === "REJECTED" ? confirmRejection(request, await separately(request, answer)) : answer;
@@ -889,7 +992,7 @@ export class ModelAuditPipeline {
         verify: async (request) => {
           const stage = question(request);
           let answer;
-          try { answer = await askOne(stage, request.candidateId); }
+          try { answer = await askQuestion(request, undefined, undefined); }
           catch (error) { return unanswered(request, stage.activityId, error); }
           return settled(request, answer);
         },
@@ -898,6 +1001,22 @@ export class ModelAuditPipeline {
         group: async (requests) => {
           // Questions go in the order of the files they cite, so neighbours share the most of their start.
           if (perCall <= 1) { spare -= requests.length; return (cacheLayout ? byCitedFiles(requests) : requests).map((request) => [request]); }
+          // From 1.2.0: only questions of one checker whose cited files strongly overlap, the same primary file first
+          // (verification-groups.ts), while a call that carries their files whole fits. The calls go out in the order
+          // of the files they cite, as single questions do, so neighbours share the most of their start.
+          if (regrouped) {
+            const placed = await verificationGroups(requests.map((request) => ({ candidateId: request.candidateId, checker: checkerOf(request.candidateId), request,
+              locations: (candidateFindings[request.candidateId] ?? []).flatMap(({ locations }) => locations.map(({ path, startLine, endLine }) => ({ path, startLine, endLine }))) })),
+              { perCall, fileSize: (path) => characters.get(path) ?? 0, maximumSourceSize: VERIFICATION_GROUP_SOURCE_CHARACTERS, 
+                // The call must fit with every cited file whole, windows or not: the bound is the same under both
+                // settings, and a group that falls back to whole files has room for them.
+                fits: (group) => this.carriesCitedSource(groupQuestion(group.map(({ request }) => request), true)) });
+            const ordered = placed.map((group) => ({ group: group.map(({ request }) => request), paths: [...new Set(group.flatMap(({ candidateId }) => pathsOf(candidateId)))].sort((a, b) => a.localeCompare(b)) }))
+              .sort((a, b) => byPathLists(a.paths, b.paths)).map(({ group }) => group);
+            await context.store.publish(scope.groupsKind, ordered.map((group) => ({ candidateIds: group.map(({ candidateId }) => candidateId), activityId: group.length === 1 ? question(group[0] as ModelVerificationRequest).activityId : groupQuestion(group).activityId })));
+            spare -= ordered.length;
+            return ordered;
+          }
           const groups: ModelVerificationRequest[][] = []; const taken = new Set<string>();
           for (const [index, first] of requests.entries()) {
             if (taken.has(first.candidateId)) continue;
@@ -1515,8 +1634,7 @@ export class ModelAuditPipeline {
   #leaveOut(auditorId: string, error: ProviderUsageLimitError): Promise<string | null> {
     const leaving = this.#leaving.then(async () => {
       if (this.#leftOut.has(auditorId)) return this.#leftOutWords.get(auditorId) ?? `${auditorId} was left out`;
-      const held = Object.entries(this.#roles).filter(([role, id]) => id === auditorId && role !== "variantSearcher");
-      if (held.length > 0 || this.context.auditors.filter(({ auditorId: id }) => !this.#leftOut.has(id) && id !== auditorId).length < 2) return null;
+      if (!this.#mayLeaveOut(auditorId)) return null;
       const words = limitedWords(this.config, auditorId, await this.#optional.limited(auditorId, error));
       this.#leftOut.add(auditorId); this.#leftOutWords.set(auditorId, words);
       this.#activities.leaveOut(auditorId);
@@ -1527,6 +1645,17 @@ export class ModelAuditPipeline {
     });
     this.#leaving = leaving.catch(() => undefined);
     return leaving;
+  }
+  /** Whether the run can go on without a finder: two others at least stay, and it holds no role but the variant search. */
+  #mayLeaveOut(auditorId: string): boolean {
+    return !Object.entries(this.#roles).some(([role, id]) => id === auditorId && role !== "variantSearcher")
+      && this.context.auditors.filter(({ auditorId: id }) => !this.#leftOut.has(id) && id !== auditorId).length >= 2;
+  }
+  /** The vendor whose usage window a finder's calls take from; null for an API key, and for a subscription that shows no window. */
+  #subscriptionVendor(auditorId: string): "codex" | "claude" | null {
+    const execution = providerExecutionSchema.parse(this.config.workflow["modelExecution"]);
+    const endpoint = execution.endpoints.find(({ id }) => id === execution.modelEndpoints[auditorId]);
+    return endpoint !== undefined && "auth" in endpoint && endpoint.auth === "subscription_login" ? vendorOf(endpoint.transport) : null;
   }
   /** The accepted issues the plan covers: all of them, or those of at least the run's minimum severity. Anthropic's
    * reviewers rank and fix the most important first; the plan and its critic cost grow with every task. */
@@ -1540,6 +1669,13 @@ export class ModelAuditPipeline {
    * `withCitedSource` also asks that the stage carries the source its input cites, whole or as an excerpt. */
   private async sendable<T>(input: ModelStageInput<T>, asRequired: boolean, withCitedSource = false): Promise<boolean> {
     try { const prepared = await this.prepareCall(input, asRequired); return !withCitedSource || prepared.coverage.citedPathsLeftOut.length === 0; }
+    catch (error) { if (isCapacityError(error)) return false; throw error; }
+  }
+
+  /** Whether a stage fits with every file its input cites carried as the stage means to send it: whole, never cut to an
+   * excerpt to make room. A group of verification questions is formed only so. */
+  private async carriesCitedSource<T>(input: ModelStageInput<T>): Promise<boolean> {
+    try { const { coverage } = await this.prepareCall(input, false); return coverage.citedPathsLeftOut.length === 0 && coverage.excerptPaths.length === 0; }
     catch (error) { if (isCapacityError(error)) return false; throw error; }
   }
 
@@ -1567,7 +1703,7 @@ export class ModelAuditPipeline {
     const byteLimit = promptByteLimit(this.config.models[input.modelProfileId]?.transport ?? "");
     const sizingMaximum = byteLimit === null ? maximum : Math.min(maximum, Math.floor(byteLimit / inputBytesPerToken(this.config).usual) + requestCeiling(this.config, input));
     const allocated = allocateStageContext(input.input, { fits, sizing: { measure, maximum: sizingMaximum, of: (source) => this.#activities.estimateSourceTokens(source) },
-      ...(input.sourceScope === undefined ? {} : { scope: input.sourceScope }), ...(input.citedPaths === undefined ? {} : { citedPaths: input.citedPaths }), ...(input.preferredPaths === undefined ? {} : { preferredPaths: input.preferredPaths }), ...(asRequired ? { smaller: withConflictOutlines(input.input),
+      ...(input.sourceScope === undefined ? {} : { scope: input.sourceScope }), ...(input.citedPaths === undefined ? {} : { citedPaths: input.citedPaths }), ...(input.sourceWindow === undefined ? {} : { window: input.sourceWindow }), ...(input.preferredPaths === undefined ? {} : { preferredPaths: input.preferredPaths }), ...(asRequired ? { smaller: withConflictOutlines(input.input),
       admits: (payload: unknown) => withinStringBudget(payload, maximum * inputBytesPerToken(this.config).required) && this.#activities.estimateRequiredTokens(request(payload)) <= maximum } : {}) });
     const key = createHash("sha256").update(activityId).digest("hex");
     const admitted = (value: ModelActivityRequest<T>): ModelActivityRequest<T> => allocated.admittedAsRequired ? { ...value, admittedAsRequired: true } : value;

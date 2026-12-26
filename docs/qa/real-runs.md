@@ -393,6 +393,33 @@ verifying every question (`run-98e2ee7a`, in the experiments folder):
     unsettled (about 28K tokens a question, against about 122K for an agent to decide a check), off until the next
     real run shows it holds beyond these 7 cases. High and critical stay with frontier verifiers, as in deep audits.
 
+## The two checking switches measured (December 26)
+
+42 of the messaging app's 377 verification questions (22 confirmed, 12 rejected and 8 left open by the run; 11 high)
+were asked again on Opus 5.5 at high, each time with one setting changed (`tooling/verification-measure/replay.mjs`).
+The sample favours questions that share files, large files, and rejected, open and severe issues, so it is harder and
+dearer than a run's average.
+
+| Arm | Calls | Tokens | At list-price weights | Same verdict as the unswitched arm | Same verdict as the run |
+|---|---|---|---|---|---|
+| Both switches off | 211 | 10.7M | 4.17M | – | 33 of 42 |
+| `maxQuestionsPerCall: 3` | 101 | 6.6M | 2.66M (−36%) | 37 of 42 | 33 of 42 |
+| `sourceWindow: "large_files"` | 205 | 7.7M | 3.13M (−25%) | 38 of 42 | 34 of 42 |
+
+- **Neither met the bar** set on December 11 (98% of verdicts the same, no critical or high issue lost, tokens saved).
+- **Grouped,** the checker rejected a high issue that the run and the unswitched arm left open, and a medium one that
+  both confirmed.
+- **With windows** it confirmed all 22 issues the run had confirmed (the unswitched arm left two of them open) and one
+  medium the run had rejected. High issues get no window: the one high verdict that changed is the checker's own noise.
+- **The bar was stricter than the checker is steady:** a second unswitched pass of the same 42 questions (10.2M tokens,
+  3.97M at list-price weights) gave 3 of them another verdict than the first. Windows differ from the two passes on 4
+  and 5, so they miss even that bar by one or two questions, which 42 questions cannot tell from chance.
+- **What windows changed:** they kept all 23 issues both unswitched passes confirmed (grouping kept 21). The two extra
+  differences are medium issues both passes rejected and windows confirmed, at 0.55 confidence and from the same facts:
+  a borderline case judged the other way, not source that was missed. They save 21% against the second pass.
+- **Decided** by the owner on December 26: windows are the default (`verification.sourceWindow: "off"` turns them off),
+  and grouping stays off. Only Opus 5.5 was measured as the checker.
+
 ## Test files packed with their source (October 24)
 
 Units were packed in path order, so `tests/` filled units of its own: 6 to 14 accepted issues a run were claims about
@@ -607,6 +634,8 @@ disagreed, the choice and its reason are given.
 
 **Changed since:** since December 24 the Summary, the run's report and the Evaluation tab do give a rough number of
 the issues the models missed, never a percentage, and none when too few issues were found by more than one model. The likeliest duplicates are asked about first since December 23, and the short summary
-was built on December 12 without waiting for severity's fields.
+was built on December 12 without waiting for severity's fields. Units reserve 72,000 output tokens since December 25.
+Both checking switches were [replayed on December 26](#the-two-checking-switches-measured-december-26): windows are the
+default although they missed the 98% by one or two questions, and sharing stays off.
 
 What was dropped, each with its reason, is listed in [remaining work](../../WORK-REMAINING.md#dropped-on-december-11).

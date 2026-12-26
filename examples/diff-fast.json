@@ -63,7 +63,7 @@
   "budgets": {},
   "security": {},
   "protocols": {
-    "audit": "2.1.0"
+    "audit": "2.2.0"
   },
   "promptOverrides": {},
   "contextPolicies": {}
