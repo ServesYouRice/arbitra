@@ -40,12 +40,12 @@ export async function runReport(orchestrator: Orchestrator, runId: string, envir
     const severities = Object.entries(outcome.confirmedBySeverity).map(([severity, count]) => `${severity} ${count}`).join(", ");
     add("", "checked against the source",
       `  ${outcome.candidates} candidates · ${outcome.confirmed} confirmed${severities === "" ? "" : ` (${severities})`} · ${outcome.rejected} rejected · ${outcome.unsettled} the source could not settle · ${outcome.acceptedUnchecked} accepted without a check · ${outcome.notChecked} not checked`,
-      `  ${outcome.tokens === null ? "tokens not recorded" : `${tokenCount(outcome.tokens)} tokens`}${outcome.tokensPerConfirmed === null ? "" : ` · ${tokenCount(outcome.tokensPerConfirmed)} per confirmed issue`}`);
+      `  ${outcome.tokens === null ? "tokens not recorded" : `${tokenCount(outcome.tokens)} tokens${withoutTokens(traces)}`}${outcome.tokensPerConfirmed === null ? "" : ` · ${tokenCount(outcome.tokensPerConfirmed)} per confirmed issue`}`);
     if (outcome.missed !== null) { const { headline, note } = missedWords(outcome.missed, outcome.confirmed); add(`  missed: ${headline}. ${note}`); }
     // Each finder's units answered of those it sent: a finder that answered 5 of 32 is not an opinion on the other 27.
     const coverage = new Map((await orchestrator.progress(runId).catch(() => null))?.auditors.map(({ auditorId, coverage: units }) => [auditorId, units]) ?? []);
     for (const auditor of outcome.auditors)
-      add(`  ${auditor.auditorId} (${auditor.modelId ?? "?"}): ${auditor.findings} findings · ${auditor.confirmed} confirmed · ${auditor.confirmedAlone} confirmed that no other auditor found${unitsAnswered(coverage.get(auditor.auditorId) ?? null)} · discovery ${auditor.discoveryTokens === null ? "tokens not recorded" : `${tokenCount(auditor.discoveryTokens)} tokens`}`);
+      add(`  ${auditor.auditorId} (${auditor.modelId ?? "?"}): ${auditor.findings} findings · ${auditor.confirmed} confirmed · ${auditor.confirmedAlone} confirmed that no other auditor found${unitsAnswered(coverage.get(auditor.auditorId) ?? null)} · discovery ${auditor.discoveryTokens === null ? "tokens not recorded" : `${tokenCount(auditor.discoveryTokens)} tokens${withoutTokens(traces.filter(({ nodeId }) => nodeId === auditor.auditorId))}`}`);
   }
   const carried = metrics?.planResults ?? null;
   // A plan saved and not yet carried out has a results.json with no result in it (observed October 27, 2026: "0 of 111
@@ -56,16 +56,15 @@ export async function runReport(orchestrator: Orchestrator, runId: string, envir
     ...(carried.foundWhileFixing.reported === 0 ? [] : [`  found while fixing, no issue named them: ${carried.foundWhileFixing.reported} · ${carried.foundWhileFixing.provenByFailingTest} failed first, as the agent reports`]),
     // Entries the plan's check-results.mjs would reject: a field of the wrong type was counted as not recorded.
     ...(carried.invalid > 0 ? [`  ${carried.invalid} ${carried.invalid === 1 ? "entry breaks" : "entries break"} the rules of the plan's check-results.mjs; a field of the wrong type counts as not recorded`] : []));
-  const stages = new Map<string, { calls: number; failed: number; ms: number; tokens: number }>();
-  for (const trace of traces) {
-    const stage = stages.get(trace.nodeId) ?? { calls: 0, failed: 0, ms: 0, tokens: 0 };
-    stage.calls += 1; stage.ms += trace.durationMs; if (trace.outcome !== "success") stage.failed += 1;
-    stage.tokens += (trace.tokenUsage?.inputTokens ?? 0) + (trace.tokenUsage?.outputTokens ?? 0);
-    stages.set(trace.nodeId, stage);
-  }
+  const stages = new Map<string, (typeof traces)[number][]>();
+  for (const trace of traces) stages.set(trace.nodeId, [...stages.get(trace.nodeId) ?? [], trace]);
   add("", `model calls ${traces.length} · failed ${traces.filter(({ outcome }) => outcome !== "success").length}`);
-  for (const [stage, value] of [...stages.entries()].sort(([left], [right]) => left.localeCompare(right)))
-    add(`  ${stage}: ${value.calls} calls · ${value.failed} failed · ${Math.round(value.ms / 60_000 * 10) / 10} call-minutes · ${value.tokens} tokens`);
+  for (const [stage, calls] of [...stages.entries()].sort(([left], [right]) => left.localeCompare(right))) {
+    const minutes = Math.round(calls.reduce((total, { durationMs }) => total + durationMs, 0) / 60_000 * 10) / 10;
+    const counted = calls.filter(({ tokenUsage }) => tokenUsage != null);
+    const tokens = counted.reduce((total, { tokenUsage }) => total + (tokenUsage?.inputTokens ?? 0) + (tokenUsage?.outputTokens ?? 0), 0);
+    add(`  ${stage}: ${calls.length} calls · ${calls.filter(({ outcome }) => outcome !== "success").length} failed · ${minutes} call-minutes · ${counted.length === 0 ? "tokens not recorded" : `${tokens} tokens${withoutTokens(calls)}`}`);
+  }
   add(...verificationQuestions(traces));
   const failed = traces.filter(({ outcome }) => outcome !== "success");
   if (failed.length > 0) {
@@ -126,9 +125,12 @@ function verificationQuestions(traces: Awaited<ReturnType<Orchestrator["modelTra
   if (calls.length === 0) return [];
   const questions = new Set(calls.map(({ activityId }) => activityId.replace(/\/turn-\d+$/u, "")));
   const perCall = (list: typeof calls) => {
-    const sum = (field: "inputTokens" | "cacheReadTokens" | "cacheWriteTokens") => list.reduce((total, trace) => total + (trace.tokenUsage?.[field] ?? 0), 0);
-    const mean = (value: number) => tokenCount(Math.round(value / Math.max(1, list.length)));
-    return `${mean(sum("inputTokens"))} tokens in, ${mean(sum("cacheReadTokens"))} read from the cache, ${mean(sum("cacheWriteTokens"))} written to it`;
+    // The mean of the calls that reported their tokens: one that did not is not a call of 0.
+    const counted = list.filter(({ tokenUsage }) => tokenUsage != null);
+    if (counted.length === 0) return "tokens not recorded";
+    const sum = (field: "inputTokens" | "cacheReadTokens" | "cacheWriteTokens") => counted.reduce((total, trace) => total + (trace.tokenUsage?.[field] ?? 0), 0);
+    const mean = (value: number) => tokenCount(Math.round(value / counted.length));
+    return `${mean(sum("inputTokens"))} tokens in, ${mean(sum("cacheReadTokens"))} read from the cache, ${mean(sum("cacheWriteTokens"))} written to it${withoutTokens(list)}`;
   };
   const first = calls.filter(({ activityId }) => activityId.endsWith("/turn-0")); const later = calls.filter(({ activityId }) => !activityId.endsWith("/turn-0"));
   const failed = calls.reduce((total, trace) => total + (trace.toolCallErrors ?? 0), 0);
@@ -141,6 +143,12 @@ function unitsAnswered(coverage: FinderCoverage | null): string {
   if (coverage === null) return "";
   const gaps = Object.entries(coverage.notExamined).sort(([left], [right]) => left.localeCompare(right));
   return ` · ${coverage.answered} of ${coverage.units} units answered${gaps.length === 0 ? "" : ` (${coverage.units - coverage.answered} not examined: ${gaps.map(([cause, count]) => `${cause} ${count}`).join(", ")})`}`;
+}
+
+/** ` (3 of 32 calls reported none)` beside a total of tokens that leaves those calls out; nothing when every call reported. */
+function withoutTokens(traces: Awaited<ReturnType<Orchestrator["modelTraces"]>>): string {
+  const missing = traces.filter(({ tokenUsage }) => tokenUsage == null).length;
+  return missing === 0 ? "" : ` (${missing} of ${traces.length} calls reported none)`;
 }
 
 function tokenCount(value: number): string {

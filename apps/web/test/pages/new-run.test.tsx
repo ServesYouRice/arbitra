@@ -710,6 +710,29 @@ describe("the new-run page", () => {
     expect([getIn(sent, ["models", "fallback-auditor-a", "transport"]), getIn(sent, ["models", "fallback-auditor-a", "modelId"])]).toEqual(["claude-code-cli", "claude-sonnet-5-5"]);
   });
 
+  it("says which dollar limits a change removed, until they are set again, and nothing when a person clears one", async () => {
+    stubBrowser();
+    stubControlPlane({ ...BASE_ROUTES, "GET /diagnostics/environment": ENVIRONMENT, "POST /preflight": READY });
+    visit(FORM);
+    render(<App />);
+    await screen.findByRole("table", { name: "CLIs on this computer" });
+    const limit = (): HTMLElement => screen.getByRole("spinbutton", { name: "dollar limit for auditor-a" });
+    const removed = (): string | null => screen.queryByRole("status", { name: "dollar limits removed" })?.textContent ?? null;
+    fireEvent.click(screen.getByRole("radio", { name: "API keys" }));
+    fireEvent.change(limit(), { target: { value: "150" } });
+    fireEvent.change(limit(), { target: { value: "" } });
+    expect(removed()).toBeNull();
+    fireEvent.change(limit(), { target: { value: "150" } });
+    fireEvent.click(screen.getByRole("radio", { name: "the CLIs on this computer" }));
+    expect(removed()).toMatch(/^The \$150 limit on Opus 5\.5 \(auditor-a\) was removed/u);
+    // Going back to API keys starts without a limit, and still says so.
+    fireEvent.click(screen.getByRole("radio", { name: "API keys" }));
+    expect((limit() as HTMLInputElement).value).toBe("");
+    expect(removed()).toMatch(/\$150 limit on Opus 5\.5/u);
+    fireEvent.change(limit(), { target: { value: "80" } });
+    expect(removed()).toBeNull();
+  });
+
   // Observed live (November 21, 2026, agy 1.5.14): Gemini 4 Argon High met a weekly limit of its own after 34 minutes and
   // the finder was left out, while the other Gemini models had all of theirs.
   it("starts the Gemini finder on Neon with Argon, Antigravity's other usage limit, to go on with, and lets the person take it away", async () => {

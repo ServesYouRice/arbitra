@@ -151,6 +151,25 @@ export function withCostCap(draft: Draft, alias: string, usd: number | null): Dr
   return Object.keys(capsOf(next)).length === 0 ? setIn(next, [...EXECUTION, "maximumCostUsd"], undefined) : next;
 }
 
+/** A dollar limit a change removed with the model it was on, or with that model's way through an API key. */
+export interface DroppedLimit { readonly alias: string; readonly model: string; readonly usd: number }
+
+/**
+ * The dollar limits `after` no longer has although nobody cleared them: their model now goes another way than through
+ * the API key it had in `before`, or is gone. A limit still in `dropped` stays until its model has one again; one a
+ * person clears, on a model that stays where it was, is not among them.
+ */
+export function droppedLimits(dropped: readonly DroppedLimit[], before: Draft, after: Draft): readonly DroppedLimit[] {
+  const kept = capsOf(after);
+  const now = Object.entries(capsOf(before)).flatMap(([alias, usd]) => {
+    const profile = profileOf(before, alias);
+    return typeof usd !== "number" || kept[alias] !== undefined || profileOf(after, alias)["transport"] === profile["transport"] ? []
+      : [{ alias, model: modelName(String(profile["modelId"] ?? alias)), usd }];
+  });
+  const waiting = dropped.filter(({ alias }) => kept[alias] === undefined && !now.some((entry) => entry.alias === alias));
+  return now.length === 0 && waiting.length === dropped.length ? dropped : [...waiting, ...now];
+}
+
 /** The lineup with every fallback, fallback profile and dollar cap removed: a change of route sets them afresh. */
 export function withoutFallbacks(draft: Draft): Draft {
   let next = draft;

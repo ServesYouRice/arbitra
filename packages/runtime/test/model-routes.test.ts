@@ -10,6 +10,7 @@ import type { TransportFactory } from "@arbitra/providers/registry.js";
 import { redactSecrets } from "@arbitra/security/redaction";
 import { FINDER_LEFT_OUT, MAXIMUM_LIMIT_WAITS, ModelActivities, UsageLimitAfterWaitError } from "../src/model-activities.js";
 import type { WaitClock } from "../src/limit-waits.js";
+import { leftUsd } from "../src/dollar-limit.js";
 import { MODEL_ROUTES_KIND, type ModelRouteState } from "../src/model-routes.js";
 import { RunStore } from "../src/run-store.js";
 import { loadActivityTraces } from "@arbitra/persistence/trace.js";
@@ -272,6 +273,10 @@ describe("fallbacks between an API profile and a subscription profile of one mod
     expect(state?.unpricedCalls["opus-api"]).toBe(2);
     expect(state?.spentUsd["opus-api"] ?? 0).toBe(0);
     expect(state?.uncertainUsd?.["opus-api"]).toBeGreaterThan(1.2);
+    // What the run page says is left is what the third call, of a little over $0.60, did not fit in.
+    const left = leftUsd(state ?? {}, "opus-api", 1.5);
+    expect(left).toBeGreaterThan(0);
+    expect(left).toBeLessThan(0.6);
     expect(await f.switches()).toMatchObject([{ from: "opus-api", to: "opus-cc", reason: "cost_cap" }]);
   });
 

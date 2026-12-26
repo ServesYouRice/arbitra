@@ -121,7 +121,7 @@ resumed half would not be comparable to the first:
   files were changed, added and removed since the run recorded its `snapshot-identity`,
   naming the first ten. For a model Audit the way on, short of putting the files back, is an
   incremental audit with the run as its base, which reuses the discovery units it finished
-  (`POST /runs/:id/incremental`, or `run <config> --incremental <runId>`; see
+  (`start-incremental <runId>` or `POST /runs/:id/incremental`, with the run's own settings; see
   [Incremental Audit](workflows.md#incremental-audit)). Observed live (October 27, 2026,
   v0.3.1, macOS): the refusal was a bare code answered as a 500, and the five edited files
   had to be found with `find -newer`.

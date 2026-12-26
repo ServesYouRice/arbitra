@@ -1,5 +1,6 @@
 import "./summary.css";
 import { useState, type ReactElement, type ReactNode } from "react";
+import { committedUsd, leftUsd, type DollarRecord } from "@arbitra/runtime/dollar-limit.js";
 import { readFailure } from "@arbitra/runtime/failure-kinds.js";
 import type { ArtifactDescriptor } from "../../api/artifacts.js";
 import { useLoaded, useNow, type Loaded, type RunOverview, type RunProgress, type RunResource } from "../../api/runs.js";
@@ -92,7 +93,7 @@ function WatchView(props: SummaryProps & { readonly state: string }): ReactEleme
   const stageTime = first?.elapsedMs ?? null;
   const doing = node === undefined ? data?.stages.some(({ status }) => status === "done") === true ? "Between stages" : "Starting" : stepDoing(node, mode);
   const parts = value?.auditors.reduce((total, { partsRead }) => total + partsRead, 0) ?? 0;
-  const spend = useApiSpend(runId, props.artifacts, props.refreshKey);
+  const { spend, recorded } = useApiSpend(runId, props.artifacts, props.refreshKey);
   const facts = [
     ...(value !== null && value.auditors.length > 0 && parts > 0 ? [`${counted(parts, "part")} read`] : []),
     ...(value !== null && value.auditors.length > 0 ? [`${counted(value.found.total, "issue")} found, not checked yet`] : []),
@@ -104,8 +105,9 @@ function WatchView(props: SummaryProps & { readonly state: string }): ReactEleme
     ...(value !== null && value.tokens.limit !== null ? [`${tokenWords(Math.max(0, value.tokens.limit - value.tokens.used))} tokens remaining`] : []),
     ...Object.entries(caps).flatMap(([alias, cap]) => {
       if (typeof cap !== "number") return [];
-      const spent = spend?.byProfile.find(([id]) => id === alias)?.[1] ?? 0;
-      return [`${dollars(Math.max(0, cap - spent))} of ${dollars(cap)} remaining (${profileOf(overview, alias).model})`];
+      // Calls in progress and calls of unknown cost count too, as they do when the run decides whether it may send another.
+      const unsettled = committedUsd(recorded, alias) - (recorded.spentUsd?.[alias] ?? 0);
+      return [`${dollars(leftUsd(recorded, alias, cap))} of ${dollars(cap)} remaining (${profileOf(overview, alias).model})${unsettled < 0.005 ? "" : `, with up to ${dollars(unsettled)} held for calls in progress or of unknown cost`}`];
     }),
   ];
   const lastSuccess = lastSuccessfulActivity(props.events, value, overview);
@@ -226,17 +228,20 @@ export function RouteNotes({ events, overview, excludeOpenWaits = false }: { rea
   return lines.length === 0 ? null : <ul aria-label="model switches" className="plain-list note" data-switches="">{lines.map((line, index) => <li key={`${index}:${line}`}>{line}</li>)}</ul>;
 }
 
-/** What the run's priced API profiles have spent (the `model-routes` artifact), or null before any has. */
-interface RouteRecord { readonly spentUsd?: Readonly<Record<string, number>>; readonly pricesAsOf?: string; readonly unpricedCalls?: Readonly<Record<string, number>>; readonly uncertainUsd?: Readonly<Record<string, number>> }
+/** What the run's priced API profiles have spent, may have been charged and hold (the `model-routes` artifact); `spend` is null before any has spent. */
+interface RouteRecord extends DollarRecord { readonly pricesAsOf?: string; readonly unpricedCalls?: Readonly<Record<string, number>> }
+interface ApiSpend { readonly total: number; readonly byProfile: readonly (readonly [string, number])[]; readonly pricesAsOf: string | null; readonly unpriced: number; readonly uncertain: number }
+const NOTHING_RECORDED: RouteRecord = Object.freeze({});
 /** `uncertain`: dollars that may have been charged and are not known (model-routes.ts), each call at the most it could cost. */
-function useApiSpend(runId: string, artifacts: readonly ArtifactDescriptor[] | null, refreshKey: unknown): { readonly total: number; readonly byProfile: readonly (readonly [string, number])[]; readonly pricesAsOf: string | null; readonly unpriced: number; readonly uncertain: number } | null {
+function useApiSpend(runId: string, artifacts: readonly ArtifactDescriptor[] | null, refreshKey: unknown): { readonly spend: ApiSpend | null; readonly recorded: DollarRecord } {
   const { artifacts: api } = useApis();
   const present = artifacts === null || artifacts.some(({ kind }) => kind === "model-routes");
   const routes = useRunArtifact<RouteRecord>(api, present ? runId : null, "model-routes", refreshKey).value;
+  const recorded = routes ?? NOTHING_RECORDED;
   const byProfile = Object.entries(routes?.spentUsd ?? {}).filter(([, usd]) => typeof usd === "number" && usd > 0);
   const uncertain = Object.values(routes?.uncertainUsd ?? {}).reduce((sum, usd) => sum + (typeof usd === "number" ? usd : 0), 0);
-  if (byProfile.length === 0 && uncertain <= 0) return null;
-  return { total: byProfile.reduce((sum, [, usd]) => sum + usd, 0), byProfile, pricesAsOf: routes?.pricesAsOf ?? null, unpriced: Object.values(routes?.unpricedCalls ?? {}).reduce((sum, count) => sum + count, 0), uncertain };
+  if (byProfile.length === 0 && uncertain <= 0) return { spend: null, recorded };
+  return { recorded, spend: { total: byProfile.reduce((sum, [, usd]) => sum + usd, 0), byProfile, pricesAsOf: routes?.pricesAsOf ?? null, unpriced: Object.values(routes?.unpricedCalls ?? {}).reduce((sum, count) => sum + count, 0), uncertain } };
 }
 
 function Restarted({ restarted }: { readonly restarted: RunProgress["restarted"] }): ReactElement {
@@ -439,7 +444,7 @@ export function RanFacts({ runId, mode, overview, progress, confirmed, critique,
     return coverage === null ? label : `${label} · ${partsReadWords(coverage)}`;
   });
   const covered = progress?.auditors.some(({ coverage }) => coverage !== null) === true;
-  const spend = useApiSpend(runId, null, overview?.state ?? null);
+  const { spend } = useApiSpend(runId, null, overview?.state ?? null);
   const scripted = overview?.executor === "scripted";
   const tokensUsed = progress?.tokens.used ?? confirmed?.tokens ?? null;
   // Every Audit with a planner says whether its plan was reviewed, also when Review the plan was off (the default).

@@ -18,6 +18,9 @@ run_checks() {
   # Every step runs; any failure fails the whole check.
   local failed=()
   step() { echo "== $*"; "$@" || failed+=("$*"); }
+  # The push gate's own tests (require-checks.sh reads its input with Python).
+  local python=python3; "$python" -c '' 2>/dev/null || python=python
+  step "$python" -B .claude/hooks/test_require_checks.py
   step pnpm run ci
   step pnpm build
   # The browser tests' screenshots go to a temporary folder, not over the
@@ -51,5 +54,5 @@ if [ "$before" != "$after" ]; then
   echo "Review the changes and run this script again." >&2
   exit 1
 fi
-echo "$after" > "$(git rev-parse --git-dir)/claude-checks-passed"
+echo "$after" > "$(git rev-parse --git-path claude-checks-passed)"
 echo "ALL CHECKS PASSED (recorded for tree $after)"

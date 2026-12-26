@@ -88,7 +88,7 @@ function captureIo(): { io: { writeStdout(text: string): void; writeStderr(text:
 describe("CLI commands", () => {
   it("exposes the complete public command registry with estimate implemented", () => {
     expect([...IMPLEMENTED_COMMANDS].sort()).toEqual(
-      ["validate", "estimate", "run", "audit", "resume", "status", "replay", "diff", "trace", "export", "report", "requirements", "approve-requirements", "revise-requirements", "apply-requirements-revision", "respond-checkpoint", "batches", "resolve-batch", "workflow", "incremental", "apply-changes"].sort(),
+      ["validate", "estimate", "run", "audit", "resume", "status", "replay", "diff", "trace", "export", "report", "requirements", "approve-requirements", "revise-requirements", "apply-requirements-revision", "respond-checkpoint", "batches", "resolve-batch", "workflow", "incremental", "start-incremental", "apply-changes"].sort(),
     );
     expect(IMPLEMENTED_COMMANDS).toContain("estimate");
     expect(IMPLEMENTED_COMMANDS).toContain("audit");
@@ -332,6 +332,23 @@ describe("CLI commands", () => {
     expect((await runCli(["run", "audit.json", "--base", "run-1"], core, io)).output.policy.reasons).toEqual(["invalid_arguments:run"]);
     expect((await runCli(["run", "--incremental", "run-1"], core, io)).output.policy.reasons).toEqual(["missing_argument:run"]);
     expect(runs).toHaveLength(3);
+  });
+
+  it("starts a new audit from a run with the run's own settings, needing no configuration file", async () => {
+    const bases: string[] = [];
+    const core = Object.assign(new FakeWorkflowCore(), {
+      async startIncremental(baseRunId: string) { bases.push(baseRunId); return { disposition: "passed" as const, value: { runId: "run-2", state: "COMPLETED" } }; },
+    });
+    const io = captureIo().io;
+    const started = await runCli(["start-incremental", "run-1", "--json"], core, io);
+    expect(started.exit).toBe(0);
+    expect(started.output).toMatchObject({ command: "start-incremental", result: { runId: "run-2", state: "COMPLETED" } });
+    expect(bases).toEqual(["run-1"]);
+    expect((await runCli(["start-incremental"], core, io)).output.policy.reasons).toEqual(["missing_argument:start-incremental"]);
+    expect((await runCli(["start-incremental", "run-1", "audit.json"], core, io)).output.result).toEqual({ message: "USAGE: start-incremental <base-run-id>" });
+    // A core without the operation refuses rather than starting something else.
+    expect((await runCli(["start-incremental", "run-1"], new FakeWorkflowCore(), io)).exit).toBe(2);
+    expect(bases).toHaveLength(1);
   });
 
   it("applies a verified change set only to an explicitly named checkout and fails on stale destinations", async () => {

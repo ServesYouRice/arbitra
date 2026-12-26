@@ -354,8 +354,8 @@ check — and only then asks a single model question (`engine.ts`). In a live-mo
 deterministic rungs are placeholders that answer *inconclusive* (`inconclusiveTools` in
 `packages/runtime/src/model-pipeline.ts`): only a configured allowlisted test runs, and its
 output goes to the model question rather than deciding the claim. Every live claim is
-therefore decided by a model; the execution rung is a planned experiment
-([design audit](design-audit.md#what-changes), item 16). A high-risk, evidence-
+therefore decided by a model; the execution rung was
+[dropped on December 11](../WORK-REMAINING.md#dropped-on-december-11). A high-risk, evidence-
 backed, location-citing objection escalates an issue here rather than being outvoted. The
 number of disputes verification resolves is reported, because that number is what says
 whether the stage was worth building.
@@ -880,16 +880,23 @@ default and is always requested explicitly:
 ```text
 node apps/cli/dist/src/bin.js run audit.json --incremental <base-run-id>
 POST /runs   {"configurationId": "…", "incremental": {"baseRunId": "<base-run-id>"}}
-POST /runs/<base-run-id>/incremental                       (the base's own settings and repository)
+node apps/cli/dist/src/bin.js start-incremental <base-run-id>   (the base's own settings and repository)
+POST /runs/<base-run-id>/incremental                             (the same, over HTTP)
 workflow.incremental: {"baseRunId": "<base-run-id>"}      (in the saved configuration)
 ```
 
 The CLI flag and the HTTP field override the saved configuration's value. The request
-becomes part of the run's stored configuration. `POST /runs/:id/incremental` takes no body:
-it starts a new Audit of the run's repository as it is now, with the configuration the run
-was created with and the run as its base, and returns once the run exists. The web UI offers
-it when a resume is refused because the project's files changed (see
-[resume checks](durability.md#resume-checks)). `node apps/cli/dist/src/bin.js incremental <run-id>`,
+becomes part of the run's stored configuration. `run <config> --incremental` takes its
+settings from the file and audits the folder the CLI is opened in, so it reuses a base only
+when that folder is the base's repository. `start-incremental <base-run-id>` and
+`POST /runs/:id/incremental` (no body) need neither: they start a new Audit of the run's
+repository as it is now, with the configuration the run was created with and the run as its
+base. That is the way on for a run started in the app, which has no configuration file and
+whose project is another folder than the one arbitra was opened in. The CLI command is given
+in the folder that keeps the run and waits for the new run to finish, as `run` does; the
+route returns once the run exists. The web UI offers it when a resume is refused because the
+project's files changed (see [resume checks](durability.md#resume-checks)), and the refusal
+names the CLI command. `node apps/cli/dist/src/bin.js incremental <run-id>`,
 `GET /runs/:id/incremental` and the run summary's `incremental` field (with the base's
 `baseState`) report the outcome.
 `scope.exclude` (repository-relative path prefixes) removes paths from the snapshot for

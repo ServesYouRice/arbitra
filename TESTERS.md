@@ -49,6 +49,10 @@ arbitra. Then go on at [Run an audit](#run-an-audit).
 
 ## Run an audit
 
+New run opens on **Just go**: choose the project's folder, and arbitra chooses the rest and shows each choice and why.
+Steps 1 and 2 and **Start audit** are then all you need. **Change these choices** opens the full form, which steps 3 to 5
+describe.
+
 1. Click **New run**. Near the bottom, **This computer** shows each tool arbitra found, whether it is signed in
    and the newest models it offers; for one that is missing, **how to fix** says what to do.
 2. Under **Project**, click **Browse…**. Open folders until you are in the project you want audited, then click
@@ -69,14 +73,13 @@ arbitra. Then go on at [Run an audit](#run-an-audit).
    "changed"; clicking it again resets the step). Steps that can be left out have a tick: **Review round** and
    **Review the plan** are recommended off, with the measured reason one click down, and **Search for variants** is
    new and off.
-5. Under **What to read**, untick a folder to leave it out; each shows its share of the estimate. Tests are audited by
-   default. Generated, vendored and minified files are left out, each with its reason, and can be ticked back in.
+5. Under **What to read**, untick a folder to leave it out; each shows its share of the estimate. Tests, and
+   generated, vendored and minified files, are left out, each with its reason, and can be ticked back in.
    **What goes into the plan** chooses between medium issues too (the default) and critical and high only, which
    costs less.
 6. Click **Start audit**. Next to it the page says whether the run can start and, if not, what is missing. At depth
-   deep on the two default finders, a project of 26,100 lines took 71 minutes and 15.8 million tokens, and one of
-   103,600 lines about five and a half hours of work and 70 million, most of them Claude's. Start with a small
-   project and mind your plans' usage.
+   deep on the two default finders, a project of 84,400 lines without its tests took about three and a quarter hours of
+   work and 112 million tokens, most of them Claude's. Start with a small project and mind your plans' usage.
 7. When it finishes, the run page's Summary leads with **the plan**: **Save the plan into the project** writes a
    `.arbitra/plans/` folder into your project: it lists every open issue, so keep it out of a public repository until
    they are fixed. Tick the box under it to send the developer the run's report as you save (see
@@ -100,7 +103,8 @@ minutes, and the run's page says when it slept. If a call cannot finish across t
 resume it once the computer is awake.
 
 If a run pauses at its token limit, its page offers **Raise to … and resume**: it goes on from where it stopped and
-keeps everything it has done. If a run reaches a usage limit of one of your plans, it pauses and keeps everything too;
+keeps everything it has done. A model you run through an API key can have a dollar limit (New run, **when a model
+runs out**): at the limit its work goes to the fallback you chose, or the run pauses. If a run reaches a usage limit of one of your plans, it pauses and keeps everything too;
 when the plan says when the limit resets, arbitra resumes the run by itself a minute later while it stays open.
 Otherwise resume it from the run's page once the limit has reset. A stopped run resumes only on the files it read:
 if you edit the project meanwhile, **Resume** says which files changed, and offers **New audit that reuses what this run

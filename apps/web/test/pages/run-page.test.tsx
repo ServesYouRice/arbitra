@@ -349,7 +349,7 @@ describe("the run page", () => {
   // answered 500, and the way on was to put them back or start over, losing every finished part.
   it("names the files that changed when a resume is refused, and starts a new audit that reuses what the run finished", async () => {
     stubBrowser();
-    const refusal = "RUN_REPOSITORY_CHANGED:run-1: the repository no longer holds the files the run read. Put them back as they were to resume it, or start an incremental audit of the project as it is now with this run as its base (run <config> --incremental run-1), which reuses the discovery it finished. 12 files changed since the run read them (11 changed, 1 added): "
+    const refusal = "RUN_REPOSITORY_CHANGED:run-1: the repository no longer holds the files the run read. Put them back as they were to resume it, or start an incremental audit of the project as it is now with this run as its base and its settings (start-incremental run-1), which reuses the discovery it finished. 12 files changed since the run read them (11 changed, 1 added): "
       + [...Array.from({ length: 9 }, (_, index) => `changed scripts/step-${index}.sh`), "added docs/INSTALL.md"].join(", ") + " and 2 more";
     const calls = stubControlPlane({ "GET /runs/run-1": resource({ state: "FAILED", resumable: true }), "GET /runs/run-1/overview": modelOverview({ state: "FAILED", reason: "ProviderInvocationFailure: Provider openai failed after 3 attempts (TIMEOUT: Provider stage timed out after 900000ms)", gate: null }),
       "GET /runs/run-1/progress": finishedProgress({ state: "FAILED" }), "POST /runs/run-1/resume": () => json({ statusCode: 409, error: "REQUEST_FAILED", message: refusal }, 409),
@@ -765,6 +765,26 @@ describe("the run page", () => {
     expect(await screen.findByRole("button", { name: "Resume" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
     expect(calls).not.toContain("POST /runs/run-1/resume");
+  });
+
+  // Seen in the full check of December 26, 2026: an effect of the owner's arrival closed the warning the click had opened.
+  it("keeps the take-over warning open when Take over is clicked the moment it shows", async () => {
+    stubBrowser();
+    const owner = { pid: 4242, host: "studio", since: "2026-12-20T09:00:00.000Z", computer: "another" as const };
+    stubControlPlane({ "GET /runs/run-1": resource({ state: "PEER_REVIEW_RUNNING", resumable: false, owner }), "GET /runs/run-1/overview": overview({ state: "PEER_REVIEW_RUNNING", gate: null, live: false }), ...artifactRoutes("run-1") });
+    visit("?run=run-1");
+    let clicked = false;
+    const watching = new MutationObserver(() => {
+      const button = screen.queryByRole("button", { name: "Take over" });
+      if (clicked || button === null) return;
+      clicked = true; button.click();
+    });
+    watching.observe(document.body, { childList: true, subtree: true });
+    try {
+      render(<App />);
+      expect(await screen.findByRole("group", { name: "take over this run" })).toBeTruthy();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Leave it" }));
+    } finally { watching.disconnect(); }
   });
 
   it("says so in words when the run cannot be opened, with the recorded error one click down", async () => {

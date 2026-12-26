@@ -121,7 +121,8 @@ export async function incrementalFixture(files: Readonly<Record<string, string>>
     }
     return { status: 200, headers: {}, body: { output_text: JSON.stringify(output), usage: { input_tokens: 100, output_tokens: 10 } } };
   };
-  const orchestrator = (more: Pick<OrchestratorOptions, "newRunId"> = {}) => new Orchestrator({ repository: root, stateDirectory: join(root, ".runs"), providerOptions: { client: { send }, credential: () => "fixture-credential" }, ...more });
+  /** `more.repository` is the folder arbitra was opened in, when that is not the project: a run then names the project's folder as it starts. */
+  const orchestrator = (more: Pick<Partial<OrchestratorOptions>, "newRunId" | "repository"> = {}) => new Orchestrator({ repository: root, stateDirectory: join(root, ".runs"), providerOptions: { client: { send }, credential: () => "fixture-credential" }, ...more });
   /** Holds every discovery call over `path` until the returned release is called. */
   const hold = (path: string): (() => void) => {
     let release = (): void => undefined;

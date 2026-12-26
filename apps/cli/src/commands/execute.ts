@@ -66,6 +66,10 @@ export async function executeCommand(
       if (core.incremental === undefined || positional.length !== 1) throw new Error("USAGE: incremental <run-id>");
       return core.incremental(subject);
     }
+    case "start-incremental": {
+      if (core.startIncremental === undefined || positional.length !== 1) throw new Error("USAGE: start-incremental <base-run-id>");
+      return core.startIncremental(subject);
+    }
     case "validate": return core.validate(subject);
     case "estimate": return executeEstimate(core, subject);
     case "status": return core.status(subject);

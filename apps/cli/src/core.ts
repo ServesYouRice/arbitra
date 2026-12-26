@@ -27,6 +27,8 @@ export interface OrchestratorCore {
   /** `incremental` names a completed base Audit run, exactly as `POST /runs` accepts it. */
   run(configPath: string, options?: { readonly incremental?: { readonly baseRunId: string } }): Promise<CoreCommandResult>;
   incremental?(runId: string): Promise<CoreCommandResult>;
+  /** A new Audit of a run's project as it is now, with the run's own settings and folder and the run as its base, as `POST /runs/:id/incremental` starts. */
+  startIncremental?(baseRunId: string): Promise<CoreCommandResult>;
   /** Apply a Testing run's verified change set to an operator-named checkout, compare-and-swap per file. */
   applyChanges?(runId: string, targetDirectory: string): Promise<CoreCommandResult>;
   audit(request: { readonly preset: string; readonly target: AuditCliTarget }): Promise<CoreCommandResult>;

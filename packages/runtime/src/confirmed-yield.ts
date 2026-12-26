@@ -17,6 +17,8 @@ export interface AuditorYield {
   readonly confirmedAlone: number;
   /** Recorded tokens of its discovery calls. */
   readonly discoveryTokens: number | null;
+  /** Its discovery calls that reported no tokens, which `discoveryTokens` leaves out. */
+  readonly discoveryCallsWithoutTokens: number;
 }
 
 /**
@@ -39,6 +41,8 @@ export interface ConfirmedYield {
   readonly notChecked: number;
   readonly tokens: number | null;
   readonly tokensPerConfirmed: number | null;
+  /** The run's calls that reported no tokens, which `tokens` leaves out. */
+  readonly callsWithoutTokens: number;
   /** How many real issues the auditors probably missed; null for scripted detectors, which each look for other things. */
   readonly missed: MissedEstimate | null;
   readonly auditors: readonly AuditorYield[];
@@ -64,12 +68,13 @@ export function confirmedYield(set: CanonicalIssueSet, models: Readonly<Record<s
       confirmed: foundConfirmed.length,
       confirmedAlone: foundConfirmed.filter(({ sourceFindingIds }) => discoverers(sourceFindingIds).size === 1).length,
       discoveryTokens: recordedTokens(traces.filter(({ nodeId }) => nodeId === auditorId)),
+      discoveryCallsWithoutTokens: withoutTokens(traces.filter(({ nodeId }) => nodeId === auditorId)),
     });
   });
   return Object.freeze({
     candidates: set.issues.length, confirmed: confirmed.length, confirmedBySeverity: Object.freeze(bySeverity), rejected, unsettled, acceptedUnchecked,
     notChecked: set.issues.length - confirmed.length - rejected - unsettled - acceptedUnchecked,
-    tokens, tokensPerConfirmed: tokens === null || confirmed.length === 0 ? null : Math.round(tokens / confirmed.length),
+    tokens, tokensPerConfirmed: tokens === null || confirmed.length === 0 ? null : Math.round(tokens / confirmed.length), callsWithoutTokens: withoutTokens(traces),
     missed: Object.keys(models).length === 0 ? null : missedEstimate(confirmed.map(({ sourceFindingIds }) => [...discoverers(sourceFindingIds)].filter((id) => id !== VARIANT_SEARCH_ACTOR))),
     auditors: Object.freeze(auditors),
   });
@@ -78,6 +83,8 @@ export function confirmedYield(set: CanonicalIssueSet, models: Readonly<Record<s
 /** Source finding IDs begin with the auditor; peer review's carry `review-<round>` next (`auditor-a/review-1/...`). */
 function isDiscoveryFinding(id: string): boolean { return !/^review-\d+$/u.test(id.split("/")[1] ?? ""); }
 function auditorOf(id: string): string { return id.split("/")[0] ?? id; }
+
+const withoutTokens = (traces: readonly ModelActivityTraceRecord[]): number => traces.filter(({ tokenUsage }) => tokenUsage == null).length;
 
 function recordedTokens(traces: readonly ModelActivityTraceRecord[]): number | null {
   const recorded = traces.filter(({ tokenUsage }) => tokenUsage != null);

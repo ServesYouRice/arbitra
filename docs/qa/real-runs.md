@@ -377,7 +377,8 @@ verifying every question (`run-98e2ee7a`, in the experiments folder):
     failing test), and rejected the OBS gate on tunnelled sockets (check 07, real when audited). Opus confirmed the
     second and left the other two unsettled. One more Sonnet confirmation, "`TRUST_PROXY=1` enables IP spoofing",
     looks wrong too: Express's `req.ip` is only logged.
-  - **Scored against the carried-out plan** (nextra's `.arbitra/dev-notes/verifier-comparison.md`): 15 of the 22
+  - **Scored against the carried-out plan** (nextra's `.arbitra/dev-notes/verifier-comparison.md`, since removed there and
+    kept in its Git history at `607d3d1`): 15 of the 22
     differing verdicts have a known truth; the other 7 were Opus rejections that never reached the plan.
     - **Opus:** right on all 6 of its definite calls, all real defects proven by a failing test, which Sonnet left
       unsettled. It left the other 9 unsettled.
@@ -446,7 +447,8 @@ already exported for nextra keeps the wrong ids in those ten prompts.
 
 Carried out on nextra's `dev` branch (pushed October 24). One agent per item on the model its tier names (Haiku 19 tasks, Sonnet 70, Opus 15 tasks and the 20
 checks), up to 17 at once in git worktrees, each reviewed and merged by the driving session. Records are in
-nextra's `.arbitra/dev-notes/` (`log.md`, `followups.md`, `results/`).
+nextra's `.arbitra/dev-notes/` (`log.md`, `followups.md`, `results/`), of which only `followups.md` is still there; the
+rest is in its Git history at `607d3d1`.
 - **All 146 issues have a result:** 130 fixed, 1 fixed by another task, 15 no change needed (13 unsure claims
   that did not hold, check 07, and TASK-027, which check 17 had fixed). 124 are recorded as proven by a test that
   failed on the unchanged code (checked October 25, below). Unit tests went from 421 to 1,510, all passing, and the
@@ -587,3 +589,53 @@ the desktop automation app's against its source, with no model calls.
 - **Cost:** the critic, its check and the revision took 11.5% of nextra's tokens and 8.6% of its time (3.1M, 9 of 105
   minutes), and 16.9% and 10.6% of the desktop automation app's.
 - No prompt carries the 6 non-blocking items, and the agents dealt with 5 of them on their own.
+
+## Decisions of December 11
+
+The list of remaining work had grown to 511 lines, most of it waiting on a measurement from "the next run". The owner's
+direction: enough projects have been audited; decide from the runs above and build. Each decision below was put, with
+the same six questions, to two models of other vendors that answered apart: GPT-6.2 Sol at high through Codex, reading
+the repository read-only, and Gemini 4 Neon at high through Antigravity, given the list and this file. Where they
+disagreed, the choice and its reason are given.
+
+- **Checking's cost is cut by sharing source across questions and by windows on large files, each behind a switch
+  until a verdict replay.** Checking was 123.9M of the property-management app's 261.2M tokens, 179K a question; a
+  first call carries 48 KB of cited files on average and each cited file was sent 5.3 times. Both models proposed
+  the sharing unasked (`verification.maxQuestionsPerCall` exists and defaults to 1) and both wanted the windows
+  behind a switch: a different checker changed 12% of nextra's verdicts and was wrong where the truth is known
+  ("A cheaper verifier measured"). A switch becomes the default at 98% agreement on a replayed sample, no high or
+  critical issue lost and a net saving after follow-up reads.
+- **Discovery units are sized by what a call writes, not by the model's output ceiling.** Sizing reserved 128K of
+  output for Opus against 64K for Sol while a discovery call writes a few thousand tokens, which gave Opus 162 units
+  and 94.9M tokens on the last run against Sol's 96 and 22.0M. Both models chose this over moving work to Sol, whose
+  Codex Plus allowance already ran out four times in that run, and over lowering Opus's effort unmeasured: Opus found
+  142 confirmed issues alone there, 19 of them high, and more than Sol on the runs before.
+- **No recall percentage in the run report.** On the last run 585 of 634 confirmed issues were found by one finder
+  alone (142, 412 and 31) and 49 by more than one; capture–recapture reads that as a third found, where October's
+  runs read 82 to 87%. The finders are not independent and unmerged duplicates count as found alone, so the report
+  keeps the counts and makes no estimate.
+- **Duplicates are fixed before anything ranks issues by agreement,** and the new choice of pairs is measured on
+  labelled duplicates and near-misses from the finished runs before a ceiling is raised (Sol).
+- **New run's estimate is kept by lineup.** The 1,482 and 1,892 tokens a line of the two latest runs are three-finder
+  figures, one of them through the API route; the two-finder default measured 1,290 to 1,330 (Neon).
+- **The run helper resumes on the bucket that refused the call,** not on any window of that vendor (Sol).
+- **No run is made only to set a default.** Balanced and cheap are calibrated by the first ordinary run of each.
+- **The order after that:** severity from stated preconditions, then the short summary from its fields; the
+  incremental audit with an issue's status across runs; "Fix it for me" as a pilot with proof records. Sol put the
+  incremental audit first and Neon severity; severity goes first because it decides what is checked, how large the
+  plan is and what the summary shows on every project, where the incremental audit pays on a project's second run.
+  Both dropped "Ask your run" and parked the Feature interview.
+- **Where they differed otherwise:** the variant search's replay (Sol: none; Neon: one project) is dropped and the
+  search stays off; the bug report draft (Sol: now; Neon: later) is placed after the pilot; the short summary (Sol:
+  from code now; Neon: after duplicates) waits for severity's fields, which are its sentences.
+- **Still unproven, and watched:** the three large runs since October confirmed 89 to 96% of what they checked, against
+  65% on the two projects whose plans were carried out. Only a plan carried out tells a lenient checker from precise
+  finders.
+
+**Changed since:** since December 24 the Summary, the run's report and the Evaluation tab do give a rough number of
+the issues the models missed, never a percentage, and none when too few issues were found by more than one model. The likeliest duplicates are asked about first since December 23, and the short summary
+was built on December 12 without waiting for severity's fields. Units reserve 72,000 output tokens since December 25.
+Both checking switches were [replayed on December 26](#the-two-checking-switches-measured-december-26): windows are the
+default although they missed the 98% by one or two questions, and sharing stays off.
+
+What was dropped, each with its reason, is listed in [remaining work](../../WORK-REMAINING.md#dropped-on-december-11).

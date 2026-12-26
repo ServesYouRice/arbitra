@@ -51,6 +51,7 @@ export function chooseDepth(lines: number | null, windows: UsageWindows | null, 
   const facts: string[] = [];
   const whole: string[] = [];
   const pausing: string[] = [];
+  const unread: string[] = [];
   for (const limit of PLAN_WINDOWS) {
     const vendor = deep.vendors.find(({ name }) => name === limit.vendor);
     if (vendor === undefined) continue;
@@ -67,13 +68,16 @@ export function chooseDepth(lines: number | null, windows: UsageWindows | null, 
       pausing.push(`deep would take ${share}, and ${percent(meter.usedPercent)} of it is used now${reset === null ? "" : ` (it resets ${reset})`}, so it would likely pause before it ends${plan}`);
       continue;
     }
+    if (meter === null) unread.push(limit.vendor);
     facts.push(`${share}${meter === null ? limit.vendor === "Codex" ? "; Codex's meter was not read, so the window is taken as empty" : `; ${limit.vendor}'s meter is not read` : `, with ${percent(meter.usedPercent)} used now`}${plan}`);
   }
   const tokens = `At deep, ${lines.toLocaleString("en")} lines take ≈ ${tokenWords(deep.tokens.low)}–${tokenWords(deep.tokens.high)} tokens on the measured runs`;
   const unmeasured = "balanced and cheap have not run on a real project yet, so whether they fit is not known";
   if (whole.length > 0) return { depth: "cheap", reasons: [`${tokens}: ${whole.join("; ")}.`, `Cheap finds with the lighter models (Sonnet 5.5 and GPT-6 Luna), and Opus still checks the critical and high issues; ${unmeasured}.`] };
   if (pausing.length > 0) return { depth: "balanced", reasons: [`${tokens}: ${pausing.join("; ")}.`, `Balanced runs the same models at medium effort; ${unmeasured}.`] };
-  return { depth: "deep", reasons: [`${tokens}: ${facts.join("; ")}. It fits, so it runs at the depth the measured runs used.`] };
+  // A meter that was not read says nothing about what is left: "it fits" would be a guess.
+  const fits = unread.length === 0 ? "It fits" : `Whether it fits what is left now is not known for ${unread.join(" and ")}, but it would fit an empty window`;
+  return { depth: "deep", reasons: [`${tokens}: ${facts.join("; ")}. ${fits}, so it runs at the depth the measured runs used.`] };
 }
 
 export interface LineupChoice {

@@ -50,6 +50,23 @@ describe("a run whose model switched route", () => {
     await waitFor(() => { expect(screen.getByText(/^\$0\.00 · 2 calls reported no usage · up to \$1\.20 more may have been charged · priced as of 2026-11-11$/u)).toBeTruthy(); });
   });
 
+  // Found by reading the code (December 23, 2026): only settled costs were taken off the limit, so a run could stop at
+  // its limit while its page still showed money left.
+  it("takes calls in progress and calls of unknown cost off a dollar limit, as the run does", async () => {
+    stubBrowser(); eventStream();
+    const running = (routes: object) => stubControlPlane({ "GET /runs/run-1": resource({ state: "DISCOVERY_RUNNING", resumable: true }), "GET /runs/run-1/overview": modelOverview({ state: "DISCOVERY_RUNNING", gate: null, live: true, configuration: CONFIGURATION }),
+      "GET /runs/run-1/progress": discoveryProgress(), "GET /runs/run-1/traces*": EMPTY_TRACES, ...artifactRoutes("run-1", { "model-routes": routes }) });
+    running({ ...ROUTES, spentUsd: { "auditor-a": 100 }, uncertainUsd: { "auditor-a": 12 }, reservedUsd: { "auditor-a": 8 } });
+    visit("?run=run-1");
+    render(<App />);
+    expect(await within(await screen.findByRole("region", { name: "now" })).findByText(/\$30\.00 of \$150 remaining \(Opus 5\.5\), with up to \$20\.00 held for calls in progress or of unknown cost/u)).toBeTruthy();
+    cleanup();
+    // Before any call is settled, what the first ones hold counts too.
+    running({ ...ROUTES, spentUsd: {}, reservedUsd: { "auditor-a": 8 } });
+    render(<App />);
+    expect(await within(await screen.findByRole("region", { name: "now" })).findByText(/\$142 of \$150 remaining \(Opus 5\.5\), with up to \$8\.00 held/u)).toBeTruthy();
+  });
+
   it("says each optional step that did not wait for a model out of its allowance, beside the switches", async () => {
     // Observed live (November 11, 2026): one second opinion waited 3 h 04 on Codex's five-hour window.
     stubBrowser(); const stream = eventStream();

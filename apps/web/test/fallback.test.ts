@@ -4,7 +4,7 @@ import { dollars, optionalStepWords, routeSwitchWords } from "../src/app/words.j
 import { withDepth } from "../src/pages/new-run/depth.js";
 import { getIn, type Draft } from "../src/pages/new-run/draft.js";
 import { withThirdFinder } from "../src/pages/new-run/assign.js";
-import { fallbackChoices, withCostCap, withFallback, withSyncedFallbacks, withUsageLimitFallbacks } from "../src/pages/new-run/fallback.js";
+import { droppedLimits, fallbackChoices, withCostCap, withFallback, withSyncedFallbacks, withUsageLimitFallbacks } from "../src/pages/new-run/fallback.js";
 import { withStrongestOffered } from "../src/pages/new-run/model-catalog.js";
 import { routeOf, withRoute } from "../src/pages/new-run/routes.js";
 import { TEMPLATES } from "../src/pages/new-run/templates.js";
@@ -42,6 +42,19 @@ describe("when a model runs out", () => {
     expect(model(off, "fallback-auditor-a")).toEqual({});
     expect(execution(off)["endpoints"]).toEqual(execution(api)["endpoints"]);
     expect(execution(withCostCap(withCostCap(api, "auditor-a", 10), "auditor-a", null))["maximumCostUsd"]).toBeUndefined();
+  });
+
+  it("names the dollar limit a changed model took with it, not one a person cleared or one its model kept", () => {
+    const api = withCostCap(withRoute(template("subscription-audit"), "api"), "auditor-a", 150);
+    // Another model for the seat, reached through a CLI: no API key, so no dollar limit.
+    const changed = withSyncedFallbacks({ ...api, models: { ...record(api["models"]), "auditor-a": { ...model(api, "auditor-a"), transport: "codex-cli", modelId: "gpt-6.1-sol" } } });
+    expect(execution(changed)["maximumCostUsd"]).toBeUndefined();
+    const dropped = droppedLimits([], api, changed);
+    expect(dropped).toEqual([{ alias: "auditor-a", model: "Opus 5.5", usd: 150 }]);
+    expect(droppedLimits(dropped, changed, withDepth(changed, "cheap"))).toBe(dropped);
+    expect(droppedLimits(dropped, changed, api)).toEqual([]);
+    expect(droppedLimits([], api, withDepth(api, "cheap"))).toEqual([]);
+    expect(droppedLimits([], api, withCostCap(api, "auditor-a", null))).toEqual([]);
   });
 
   it("makes a fallback follow the depth chosen for its model, and drops fallbacks and caps when the route changes", () => {

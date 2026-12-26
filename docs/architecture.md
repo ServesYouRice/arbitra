@@ -118,7 +118,8 @@ See [`durability.md`](durability.md).
 ```text
 validate  estimate  run  audit  status  resume  replay  diff  trace  export  report
 requirements  approve-requirements  revise-requirements  apply-requirements-revision
-respond-checkpoint  batches  resolve-batch  workflow  incremental  apply-changes
+respond-checkpoint  batches  resolve-batch  workflow  incremental  start-incremental
+apply-changes
 ```
 
 `apps/cli/src/exit-policy.ts` is the sole mapping from outcome to process exit code:

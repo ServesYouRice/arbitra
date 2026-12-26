@@ -24,8 +24,10 @@ Set by the owner in the handbook (GitHub: `ServesYouRice/handbook`; read its `RE
 - Inspect the relevant code before making claims or edits. Match its naming, style and comments.
 - Do not weaken, skip or quarantine a test to make it pass.
 - Verification is local; hosted CI does not repeat it. `.claude/hooks/check.sh` runs `pnpm run ci`, the build and the browser
-  tests (see `CLAUDE.md`). Hosted CI is allowed only to build and test on platforms the dev PC cannot run.
-  One does: `.github/workflows/run-owner.yml` tries who owns a run on a real Mac and Windows.
+  tests (see `CLAUDE.md`). Hosted CI is allowed for two things only: to build and test on platforms the dev PC cannot
+  run, and a release build, which holds no stored secret. One workflow exists, of the first kind:
+  `.github/workflows/run-owner.yml` tries who owns a run on a real Mac and Windows. A release is still made by hand with
+  `pnpm release`. Add no other workflow without asking.
 - Do not name the owner's private projects in anything a reader of this repository sees. Describe them instead ("a web
   app", "a comments service"), the same description each time. `pnpm run privacy:check` refuses their names, which
   it holds only as hashes; add a new private project's there the same way. It can refuse an ordinary phrase that reads
