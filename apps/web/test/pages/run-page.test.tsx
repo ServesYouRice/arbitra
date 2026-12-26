@@ -767,6 +767,26 @@ describe("the run page", () => {
     expect(calls).not.toContain("POST /runs/run-1/resume");
   });
 
+  // Seen in the full check of December 26, 2026: an effect of the owner's arrival closed the warning the click had opened.
+  it("keeps the take-over warning open when Take over is clicked the moment it shows", async () => {
+    stubBrowser();
+    const owner = { pid: 4242, host: "studio", since: "2026-12-20T09:00:00.000Z", computer: "another" as const };
+    stubControlPlane({ "GET /runs/run-1": resource({ state: "PEER_REVIEW_RUNNING", resumable: false, owner }), "GET /runs/run-1/overview": overview({ state: "PEER_REVIEW_RUNNING", gate: null, live: false }), ...artifactRoutes("run-1") });
+    visit("?run=run-1");
+    let clicked = false;
+    const watching = new MutationObserver(() => {
+      const button = screen.queryByRole("button", { name: "Take over" });
+      if (clicked || button === null) return;
+      clicked = true; button.click();
+    });
+    watching.observe(document.body, { childList: true, subtree: true });
+    try {
+      render(<App />);
+      expect(await screen.findByRole("group", { name: "take over this run" })).toBeTruthy();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Leave it" }));
+    } finally { watching.disconnect(); }
+  });
+
   it("says so in words when the run cannot be opened, with the recorded error one click down", async () => {
     stubBrowser();
     // The control plane answers an absent run with 404 (it answered 500 until October 25, 2026).

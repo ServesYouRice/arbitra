@@ -62,11 +62,12 @@ export function RunHeader({ runId, mode, resource, overview, overviewError = nul
   useEffect(() => { if (confirming) keep.current?.focus(); }, [confirming]);
   // A run another computer left owned: this one cannot tell whether that arbitra still works on it, so a person says so.
   const held = resource?.owner?.computer === "another" && state !== "COMPLETED" ? resource.owner : null;
-  const [taking, setTaking] = useState(false);
-  const leave = useRef<HTMLButtonElement>(null);
-  // A take-over asked for one owner is not carried to the next, nor past the run being let go.
+  // A take-over asked for one owner is not carried to the next, nor past the run being let go: the owner it was asked
+  // for is kept, not a flag an effect resets, which could undo a click made the moment the button showed.
   const holder = held === null ? null : `${held.host}:${held.pid}:${held.since}`;
-  useEffect(() => { setTaking(false); }, [holder]);
+  const [takingFrom, setTakingFrom] = useState<string | null>(null);
+  const taking = holder !== null && takingFrom === holder;
+  const leave = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (taking) leave.current?.focus(); }, [taking]);
   // The server says `resumable` of every run that is not done; whether resuming a failed one can help is in its reason.
   const helps = state !== "FAILED" || failureWords(reason ?? overview?.reason ?? null, mode).resumable;
@@ -90,7 +91,7 @@ export function RunHeader({ runId, mode, resource, overview, overviewError = nul
           <button className="button" disabled={busy} type="button" onClick={() => { void act(() => runs.cancel(runId)).then(() => setConfirming(false)); }}>Confirm cancel</button>
           <button className="button" disabled={busy} ref={keep} type="button" onClick={() => setConfirming(false)}>Keep running</button>
         </> : <button className="button" disabled={busy} type="button" onClick={() => setConfirming(true)}>Cancel</button>}
-        {held === null || taking ? null : <button className="button" disabled={busy} type="button" onClick={() => setTaking(true)}>Take over</button>}
+        {held === null || taking ? null : <button className="button" disabled={busy} type="button" onClick={() => setTakingFrom(holder)}>Take over</button>}
         {resumable && state === "SUSPENDED_BUDGET" && typeof limit === "number" ? <form className="raise-limit" onSubmit={(event) => { event.preventDefault(); void act(() => runs.resume(runId, raised)); }}>
           <label className="field">token limit · now {tokens(limit)}<input aria-label="new token limit" min={limit + 1} step={1_000_000} type="number" value={raised} onChange={(event) => setRaised(Number(event.target.value))} /></label>
           <button className="button button--primary" disabled={busy || !(raised > limit)} type="submit">Raise to {tokens(raised)} and resume</button>
@@ -104,8 +105,8 @@ export function RunHeader({ runId, mode, resource, overview, overviewError = nul
     {held === null || !taking ? null : <div aria-label="take over this run" className="state take-over" data-state="degraded" role="group">
       <p>First make sure arbitra has stopped on {held.host}. This computer cannot check that. If it is still working there, you could pay twice for the same work and the run's records could be damaged.</p>
       <div className="actions">
-        <button className="button" disabled={busy} type="button" onClick={() => { void act(() => runs.takeOver(runId, held)).then(() => setTaking(false)); }}>It has stopped, take over</button>
-        <button className="button" disabled={busy} ref={leave} type="button" onClick={() => setTaking(false)}>Leave it</button>
+        <button className="button" disabled={busy} type="button" onClick={() => { void act(() => runs.takeOver(runId, held)).then(() => setTakingFrom(null)); }}>It has stopped, take over</button>
+        <button className="button" disabled={busy} ref={leave} type="button" onClick={() => setTakingFrom(null)}>Leave it</button>
       </div>
     </div>}
     {overview === null && overviewError !== null ? <Problem detail={overviewError}>The run's settings could not be read, so its project, models and times are missing here. Reload the page to try again.</Problem> : null}
