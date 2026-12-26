@@ -7,7 +7,7 @@ import { AFTER_RESET_MS } from "@arbitra/schemas/provider-execution.js";
 import { readFailure, readResumeRefusal, type FailureKind, type FailureReading } from "./failure-kinds.js";
 import type { RunObserver } from "./orchestrator.js";
 import { atomicJson, RunStore, runsDirectoryOf } from "./run-store.js";
-import { hasUsageRoom, readUsageWindows, type UsageWindow, type UsageWindows, type VendorUsage } from "./usage-windows.js";
+import { hasUsageRoom, readUsageWindows, vendorOf, type UsageWindow, type UsageWindows, type VendorUsage } from "./usage-windows.js";
 
 /**
  * The run helper (WORK-REMAINING, "Run helper", step 2): it follows each run this process starts or resumes, and when
@@ -629,12 +629,6 @@ function limitResumes(record: HelperRecord): readonly LimitResume[] {
     const reading = readFailure(reason);
     return action === "resume" && rule === "usage-limit" && reading.rule === "usage-limit" ? [{ at, stop: stopKey(reading), resetsAt: reading.resetsAt, calls: null, idle: 0 }] : [];
   });
-}
-
-/** The vendor whose usage window a subscription's limit is, from the CLI the reason names; an API's credit has none. */
-function vendorOf(cli: string | null): "codex" | "claude" | null {
-  if (cli === null) return null;
-  return /codex/iu.test(cli) ? "codex" : /claude/iu.test(cli) ? "claude" : null;
 }
 
 const iso = (time: number): string => new Date(time).toISOString();

@@ -401,7 +401,15 @@ found out, at least as capable, and never Gemini, which only does optional work 
 the variant search) and is not trusted with checking. With none, the issue stays open, never
 rejected on one model's word ("Second opinion unavailable: … limited until …"). The variant search's remaining batches
 are recorded unanswered, the critic is skipped (the gate holds on `degraded_critic_coverage`), and
-the finder is left out as a resume's `leaveOut` would (its answered units stand). Each move is
+the finder is left out as a resume's `leaveOut` would (its answered units stand). It is left out only
+once every other finder has finished: while another finder is at work, waiting costs the run nothing, so a
+finder's calls wait for the reset however far it is and then go on (`finder-waits.ts`, the same events). So
+does a finder the run needs, and once an hour arbitra looks whether Codex's or Claude Code's limit reset
+early. When no finder is at work any more and a needed one still waits, the run pauses at the needed
+one's reset, and a resume asks both again. Observed live (an audit of arbitra itself, December 25, 2026):
+Gemini's five-hour limit left it out for good with 13 of 124 units answered, while Astra needed several
+windows of its own; and Codex reset early, minutes after its limit had ended Astra's pass, but was not
+asked again until Opus had finished. Each move is
 recorded in `optional-steps` and as an `optional_step_limited` event, which the run page shows;
 a model found out is not asked again until its reset, and a resume keeps each decision. Observed
 live (November 11, 2026): one second opinion waited 3 h 04 on Codex's five-hour window after

@@ -186,7 +186,9 @@ From the research review; each decides a cut or a build.
   window: a fallback route, else a stand-in of another vendor (never Gemini) for a second opinion, else the step goes
   without it and a severe rejection stays unsettled; `optional_step_limited` events and the `optional-steps` artifact.
   Count on the next runs how often it moved a step and what it cost in unsettled issues (the property-management app:
-  once, Argon's 140 remaining units left undone at its weekly limit). Still pausing: a finder out
+  once, Argon's 140 remaining units left undone at its weekly limit). Since December 26 a limited finder waits for
+  its reset while another finder is at work, and is left out only once the others have finished (`finder-waits.ts`):
+  on the next run with a limited third finder, count the units it answers after its first reset. Still pausing: a finder out
   during peer review or conflict votes, and an optional profile at its dollar cap. A limit resetting within
   `fallbackWaitMs` is waited for in place by the step's call; a second opinion does so in its question's place among
   the questions asked side by side, so one fewer is asked meanwhile. Watch whether that slows verification.

@@ -672,6 +672,69 @@ describe("composed model audits", () => {
     expect(events.filter(({ t }) => t === "optional_step_limited")).toMatchObject([{ step: "finder", from: "auditor-c", to: null, resetsAt: "2099-01-01T00:00:00.000Z" }]);
   });
 
+  /** Gives auditor-a, a finder the run needs, a subscription CLI whose discovery `gate` holds; it is answered as its API is. */
+  const gatedFinder = (config: RunConfig, gate: () => Promise<void>): Readonly<Record<string, TransportFactory>> => {
+    const execution = config.workflow["modelExecution"] as { endpoints: Record<string, unknown>[] };
+    execution.endpoints[0] = { id: "auditor-a", providerId: "openai", transport: "fixture-cli", endpoint: "cli://fixture", auth: "subscription_login" };
+    const profile = config.models["auditor-a"]; if (profile === undefined) throw new Error("FIXTURE_PROFILE_ABSENT");
+    config.models["auditor-a"] = { ...profile, transport: "fixture-cli" };
+    return { "fixture-cli": (_configuration, options) => {
+      const api = BUILTIN_TRANSPORT_FACTORIES["openai-responses"]?.({ endpoint: "https://auditor-a.example/v1", apiKeyEnv: "FIXTURE_KEY" }, options);
+      if (api === undefined) throw new Error("FIXTURE_TRANSPORT_ABSENT");
+      return { id: "fixture-cli", send: async (request: TransportRequest, signal: AbortSignal) => { await gate(); return await api.send(request, signal); } };
+    } };
+  };
+
+  it("goes back to a finder it can do without once its allowance resets, when another finder is still at work", async () => {
+    // Observed live (an audit of arbitra itself, December 25, 2026): Gemini's limit, due to reset in five hours, left it out for
+    // good with 13 of 124 units answered, while another finder's own limits kept finding open far longer than that.
+    const { directory, create, config, requests, quotaWhen } = await fixture();
+    const execution = config.workflow["modelExecution"] as { roles: Record<string, string> };
+    execution.roles = { ...execution.roles, critic: "auditor-a" };
+    const clock = new FakeWaitClock(Date.now()); const reset = clock.now() + 5 * 60 * 60_000;
+    let open = (): void => undefined; const opened = new Promise<void>((resolve) => { open = resolve; });
+    const factories = gatedFinder(config, () => opened);
+    quotaWhen(({ stage, url }) => stage === "discovery" && url.includes("auditor-c") && clock.now() < reset ? new Date(reset).toISOString() : null);
+    const core = create(undefined, { factories, waitClock: clock });
+    const running = core.run(config);
+    const asked = () => requests.filter(({ stage, url }) => stage === "discovery" && url.includes("auditor-c")).length;
+    await vi.waitFor(() => { expect(clock.pending.length).toBeGreaterThan(0); }, { timeout: 15_000, interval: 20 });
+    expect(asked()).toBe(1);
+    clock.advance(5 * 60 * 60_000 + 2 * 60_000);
+    await vi.waitFor(() => { expect(asked()).toBe(2); }, { timeout: 15_000, interval: 20 });
+    open();
+    const result = await running; const events = []; for await (const event of core.events(result.runId)) events.push(event);
+    expect(result.state, JSON.stringify(events.slice(-3))).toBe("COMPLETED");
+    expect(events.filter(({ t }) => t === "optional_step_limited")).toEqual([]);
+    expect(events.filter(({ t }) => t === "model_waiting" || t === "model_wait_ended")).toMatchObject([{ t: "model_waiting", profile: "auditor-c" }, { t: "model_wait_ended", profile: "auditor-c", outcome: "went_on" }]);
+    // Its unit is answered and nothing of it is a gap; it reviews the others' findings too.
+    const read = async <T>(kind: string) => { const descriptor = (await core.artifacts(result.runId)).find((artifact) => artifact.kind === kind); return JSON.parse((await core.artifact(result.runId, descriptor?.artifactId ?? "") as { content: string }).content) as T; };
+    expect(await read<unknown[]>("findings-auditor-c")).toHaveLength(1);
+    expect(JSON.stringify(await read("discovery-validation-auditor-c"))).not.toContain("provider_failed");
+    expect((JSON.parse(await readFile(join(directory, ".runs", "runs", result.runId, "context.json"), "utf8")) as { leftOutFinders?: string[] }).leftOutFinders).toBeUndefined();
+  });
+
+  it("asks a finder it can do without again after a pause that another finder's limit made", async () => {
+    const { directory, create, config, requests, quotaWhen } = await fixture();
+    const execution = config.workflow["modelExecution"] as { roles: Record<string, string> };
+    execution.roles = { ...execution.roles, critic: "auditor-a" };
+    // auditor-b, which the run needs, is out until 2098, and auditor-c until 2099: the pause is auditor-b's.
+    quotaWhen(({ stage, url }) => stage !== "discovery" ? null : url.includes("auditor-b") ? "2098-01-01T00:00:00Z" : url.includes("auditor-c") ? "2099-01-01T00:00:00Z" : null);
+    const core = create(undefined, { waitClock: new FakeWaitClock(Date.now()) }); const result = await core.run(config);
+    expect(result.state).toBe("SUSPENDED_RATE_LIMIT");
+    const reason = (await core.overview(result.runId)).reason;
+    expect(reason).toContain("2098-01-01"); expect(reason).not.toContain("2099-01-01");
+    const context = async () => JSON.parse(await readFile(join(directory, ".runs", "runs", result.runId, "context.json"), "utf8")) as { leftOutFinders?: string[] };
+    expect((await context()).leftOutFinders).toBeUndefined();
+    quotaWhen(undefined);
+    const before = requests.length;
+    await core.resume(result.runId);
+    const finished = await core.wait(result.runId); const events = []; for await (const event of core.events(result.runId)) events.push(event);
+    expect(finished.state, JSON.stringify(events.slice(-3))).toBe("COMPLETED");
+    expect(requests.slice(before).filter(({ stage, url }) => stage === "discovery" && url.includes("auditor-c"))).toHaveLength(1);
+    expect(events.filter(({ t }) => t === "optional_step_limited")).toEqual([]);
+  });
+
   it("leaves out a finder a resume names, but not one the run needs, nor all but one", async () => {
     // A finder whose allowance runs out after its discovery (here while it reviews the others' findings) holds the run
     // as a core step does; the operator may leave out one that holds no role.

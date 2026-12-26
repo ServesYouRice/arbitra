@@ -22,7 +22,9 @@ import { ModelRoutes } from "./model-routes.js";
 import { LimitWaits, SYSTEM_WAIT_CLOCK, type LimitReset, type WaitClock } from "./limit-waits.js";
 
 /** The transports' options, and the clock a call that waits in place for a usage limit reads (a test's; the computer's by default). */
-export interface ModelActivityOptions extends TransportFactoryOptions { readonly waitClock?: WaitClock }
+export interface ModelActivityOptions extends TransportFactoryOptions { readonly waitClock?: WaitClock;
+  /** Whether a vendor's usage limit has room before its reset (`hasUsageRoom`, by default), asked while a finder waits for it (FinderWaits). */
+  readonly hasUsageRoom?: (vendor: "codex" | "claude") => Promise<boolean> }
 
 /**
  * At most this many waits in one call for its usage limit to reset. A call refused again after a reset (a reset that
