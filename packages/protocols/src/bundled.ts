@@ -1,6 +1,6 @@
 import { readFile, readdir } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, parse } from "node:path";
 import type { ProtocolControlPlane } from "./registry.js";
 import { assertProtocolId, parseSemver } from "./versioning.js";
 
@@ -9,7 +9,11 @@ import { assertProtocolId, parseSemver } from "./versioning.js";
  * installed packages, names where it unpacked them in ARBITRA_PROTOCOL_ASSETS.
  */
 export function bundledProtocolControlPlane(): ProtocolControlPlane {
-  const root = process.env["ARBITRA_PROTOCOL_ASSETS"] ?? join(dirname(createRequire(import.meta.url).resolve("@arbitra/protocols/package.json")), "assets");
+  const override = process.env["ARBITRA_PROTOCOL_ASSETS"];
+  if (override !== undefined && (!isAbsolute(override) || (process.platform === "win32" && parse(override).root.length === 1))) {
+    throw new Error("PROTOCOL_ASSETS_PATH_NOT_ABSOLUTE: ARBITRA_PROTOCOL_ASSETS");
+  }
+  const root = override ?? join(dirname(createRequire(import.meta.url).resolve("@arbitra/protocols/package.json")), "assets");
   return {
     async read(id, version) {
       assertProtocolId(id); parseSemver(version);
