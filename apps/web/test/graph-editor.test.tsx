@@ -43,7 +43,7 @@ describe("editor model", () => {
     for (const label of ["P", "Pr", "Pre"]) state = edit(state, { type: "edit", edit: { type: "updateNode", id: "preflight", patch: { label } }, coalesce: "preflight:label" });
     expect(state.past).toHaveLength(1);
     state = edit(state, { type: "edit", edit: { type: "setGraphId", id: "reviewed" } });
-    state = edit(state, { type: "saved", graph: state.graph, version: "a".repeat(64) });
+    state = edit(state, { type: "saved", submitted: state.graph, graph: state.graph, version: "a".repeat(64) });
     expect(isDirty(state)).toBe(false);
     expect(parentVersionOf(state)).toBe("a".repeat(64));
     state = edit(state, { type: "edit", edit: { type: "setGraphId", id: "renamed" } });
@@ -134,5 +134,48 @@ describe("graph editor", () => {
     expect((within(editor).getByLabelText("graph id") as HTMLInputElement).value).toBe("audit-deep-copy-2");
     expect(within(editor).getByText("no unsaved changes · not saved as a version")).toBeTruthy();
     expect(within(editor).getByText("Opened from the preset template audit-deep as a copy: a saved graph cannot take a shipped preset's ID.")).toBeTruthy();
+  });
+});
+
+describe("saving a workflow while editing", () => {
+  async function start(failRefresh = false) {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    let finish = (): void => {};
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const list = vi.fn().mockResolvedValueOnce({ graphs: [], templates: [template] });
+    if (failRefresh) list.mockRejectedValue(new Error("listing unavailable"));
+    else list.mockResolvedValue({ graphs: [], templates: [template] });
+    const save = vi.fn(async (graph: AuthoredGraph, parent: string | null) => {
+      await pending;
+      return { created: true, record: { graphId: graph.id, graph, version: "v1", parentVersion: parent } };
+    });
+    const onSaved = vi.fn();
+    const api = { list, save, validate: async () => ({ valid: true, diagnostics: [] }) } as unknown as WorkflowApi;
+    render(<GraphEditor api={api} configurationId={null} onSaved={onSaved} />);
+    const input = await screen.findByLabelText("graph id");
+    fireEvent.change(input, { target: { value: "submitted" } });
+    const button = screen.getByRole("button", { name: "save as new version" });
+    fireEvent.click(button);
+    return { finish, input, button, save, onSaved };
+  }
+
+  it("preserves edits made during a save and submits them next", async () => {
+    const { finish, input, button, save, onSaved } = await start();
+    fireEvent.change(input, { target: { value: "newer" } });
+    finish();
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(input).toHaveProperty("value", "newer");
+    expect(screen.getByText("unsaved changes")).toBeTruthy();
+    fireEvent.click(button);
+    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ id: "newer" }), null, null);
+  });
+
+  it("reports a stored version even if the listing refresh fails", async () => {
+    const { finish, onSaved } = await start(true);
+    finish();
+    await screen.findByText(/listing unavailable/u);
+    expect(screen.queryByText(/save refused/u)).toBeNull();
+    expect(screen.getByText(/saved submitted @ v1/u)).toBeTruthy();
+    expect(onSaved).toHaveBeenCalledTimes(1);
   });
 });

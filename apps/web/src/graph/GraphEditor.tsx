@@ -45,6 +45,8 @@ export function GraphEditor({ api, configurationId, preferredSource = null, onDi
   const [selection, setSelection] = useState<Selection>(null);
   const [validation, setValidation] = useState<ValidationState>({ result: null, pending: false, error: null });
   const [saveStatus, setSaveStatus] = useState<{ readonly kind: "saved" | "refused"; readonly text: string; readonly record?: GraphVersionRecord } | null>(null);
+  const loadedGraph = useRef(0);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [pendingSource, setPendingSource] = useState<string | null>(null);
   const region = useRef<HTMLElement>(null);
@@ -60,11 +62,11 @@ export function GraphEditor({ api, configurationId, preferredSource = null, onDi
       // A template keeps its preset's ID, which the server refuses for a saved graph (UNAUTHORIZED_CHANGE), so it opens
       // as a copy under an ID of its own. Observed (UI inventory, October 25, 2026): Workflows opened on that refusal.
       const template = available.templates.find(({ id }) => id === first);
-      if (template !== undefined) { dispatch({ type: "load", graph: { ...template, id: copyId(template.id, available) }, version: null }); setSource(key); setLoadedSource(key); }
+      if (template !== undefined) { loadedGraph.current++; setSaveStatus(null); setRefreshError(null); dispatch({ type: "load", graph: { ...template, id: copyId(template.id, available) }, version: null }); setSource(key); setLoadedSource(key); }
       return;
     }
     if (type === "saved" && first !== undefined && second !== undefined) {
-      try { const record = await api.version(first, second); dispatch({ type: "load", graph: record.graph, version: record.version }); setSource(key); setLoadedSource(key); }
+      try { const record = await api.version(first, second); loadedGraph.current++; setSaveStatus(null); setRefreshError(null); dispatch({ type: "load", graph: record.graph, version: record.version }); setSource(key); setLoadedSource(key); }
       catch (cause) { setListingError(message(cause)); }
     }
   }, [api]);
@@ -109,17 +111,30 @@ export function GraphEditor({ api, configurationId, preferredSource = null, onDi
   const redo = (): void => { setSaveStatus(null); dispatch({ type: "redo" }); };
   const save = async (): Promise<void> => {
     if (state === null || saving || !dirty) return;
+    const generation = loadedGraph.current;
     setSaving(true);
+    setRefreshError(null);
     try {
-      const saved = await api.save(state.graph, parentVersionOf(state), configurationId);
-      dispatch({ type: "saved", graph: saved.record.graph, version: saved.record.version });
-      const key = `saved:${saved.record.graphId}:${saved.record.version}`;
+      let saved;
+      try {
+        saved = await api.save(state.graph, parentVersionOf(state), configurationId);
+      } catch (cause) {
+        if (loadedGraph.current === generation) setSaveStatus({ kind: "refused", text: `save refused · ${cause instanceof WorkflowApiError ? cause.code : message(cause)}` });
+        return;
+      }
+      if (loadedGraph.current !== generation) return;
+      const { record } = saved;
+      dispatch({ type: "saved", submitted: state.graph, graph: record.graph, version: record.version });
+      const key = `saved:${record.graphId}:${record.version}`;
       setSource(key); setLoadedSource(key);
-      setListing(await api.list());
-      setSaveStatus({ kind: "saved", text: `saved ${saved.record.graphId} @ ${saved.record.version}${saved.created ? "" : " · identical version already saved"}`, record: saved.record });
-      onSaved?.(saved.record);
-    } catch (cause) {
-      setSaveStatus({ kind: "refused", text: `save refused · ${cause instanceof WorkflowApiError ? cause.code : message(cause)}` });
+      setSaveStatus({ kind: "saved", text: `saved ${record.graphId} @ ${record.version}${saved.created ? "" : " · identical version already saved"}`, record });
+      onSaved?.(record);
+      try {
+        const updated = await api.list();
+        if (loadedGraph.current === generation) setListing(updated);
+      } catch (cause) {
+        if (loadedGraph.current === generation) setRefreshError(message(cause));
+      }
     } finally { setSaving(false); }
   };
   const removeSelected = (): void => {
@@ -171,6 +186,7 @@ export function GraphEditor({ api, configurationId, preferredSource = null, onDi
     </div>
     {loadedSource.startsWith("template:") ? <p className="note">Opened from the preset template {loadedSource.slice("template:".length)} as a copy: a saved graph cannot take a shipped preset&apos;s ID.</p> : null}
     {saveStatus === null ? null : <p className="state" data-state={saveStatus.kind === "saved" ? "verified" : "refuted"} role={saveStatus.kind === "saved" ? "status" : "alert"}>{saveStatus.text}</p>}
+    {refreshError === null ? null : <p className="state" data-state="degraded" role="alert">Could not refresh saved workflows · {refreshError}</p>}
     {reference === null ? null : <p className="editor-reference">run configuration reference · <code aria-label="run configuration reference">{reference}</code></p>}
     <label>graph id<input aria-label="graph id" value={graph.id} onChange={(event) => edit({ type: "setGraphId", id: event.target.value }, "graph-id")} /></label>
     {/* Above 1180px the inspector and the server's validation sit beside the canvas, as a run's details sit beside its tab. */}

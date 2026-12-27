@@ -23,7 +23,7 @@ export interface EditorState {
 export type NodePatch = Partial<Pick<AuthoredNode, "id" | "label" | "maximum" | "purpose">> & { readonly objective?: string; readonly config?: Readonly<Record<string, JsonValue>> };
 export type EditorAction =
   | { readonly type: "load"; readonly graph: AuthoredGraph; readonly version: string | null }
-  | { readonly type: "saved"; readonly graph: AuthoredGraph; readonly version: string }
+  | { readonly type: "saved"; readonly submitted: AuthoredGraph; readonly graph: AuthoredGraph; readonly version: string }
   | { readonly type: "undo" }
   | { readonly type: "redo" }
   | { readonly type: "edit"; readonly edit: GraphEdit; readonly coalesce?: string };
@@ -47,7 +47,7 @@ export function initialEditorState(graph: AuthoredGraph, version: string | null 
 export function editorReducer(state: EditorState, action: EditorAction): EditorState {
   switch (action.type) {
     case "load": return initialEditorState(action.graph, action.version);
-    case "saved": return Object.freeze({ ...state, graph: action.graph, baseline: action.graph, baselineVersion: action.version, lastEdit: null });
+    case "saved": return Object.freeze({ ...state, graph: state.graph === action.submitted ? action.graph : state.graph, baseline: action.graph, baselineVersion: action.version, lastEdit: null });
     case "undo": {
       const previous = state.past.at(-1);
       if (previous === undefined) return state;
