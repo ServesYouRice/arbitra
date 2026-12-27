@@ -35,6 +35,8 @@ export function buildServer(core: ServerCore, schemas: HttpSchemas = HTTP_ROUTE_
   // Artifact IDs of model activities run to about 120 characters; Fastify refuses a path parameter over 100 by default.
   const app = Fastify({ logger: false, routerOptions: { maxParamLength: 512 }, ajv: { customOptions: { allowUnionTypes: true, coerceTypes: false, removeAdditional: false } } });
   app.addHook("onRequest", async (request, reply) => {
+    reply.header("X-Frame-Options", "DENY");
+    reply.header("Content-Security-Policy", "frame-ancestors 'none'");
     if (!localRequest(request.method, request.headers)) await reply.code(403).send({ error: "NON_LOCAL_CONTROL_PLANE_REQUEST" });
   });
   app.setErrorHandler((error, _request, reply) => {
@@ -73,7 +75,8 @@ function registerAll(server: RouteServer, core: ServerCore, schemas: HttpSchemas
  * address it was sent to, the same origin exactly: a page another program serves on another port of this computer is
  * another origin. The Vite dev server forwards its own address as the host (`changeOrigin: false`), so its pages are
  * their own origin too. A request a page sends without an origin (an image's address) still says where it comes from
- * (`Sec-Fetch-Site`); only a navigation, such as a link opened from elsewhere, may come from another site. A tool on
+ * (`Sec-Fetch-Site`); only a top-level document navigation may come from another site. Frames also
+ * navigate, so the destination matters. A tool on
  * this computer that sends neither header is let through: it can read the state directory anyway.
  */
 function localRequest(method: string, headers: IncomingHttpHeaders): boolean {
@@ -82,7 +85,7 @@ function localRequest(method: string, headers: IncomingHttpHeaders): boolean {
   if (headers.origin !== undefined && !sameOrigin(headers.origin, own)) return false;
   const site = headers["sec-fetch-site"];
   if (site === undefined || site === "same-origin" || site === "none") return true;
-  return method === "GET" && headers["sec-fetch-mode"] === "navigate";
+  return method === "GET" && headers["sec-fetch-mode"] === "navigate" && headers["sec-fetch-dest"] === "document";
 }
 
 function sameOrigin(origin: string, own: string): boolean {

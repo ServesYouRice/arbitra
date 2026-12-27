@@ -1,3 +1,4 @@
+import { serveWebApp } from "../src/web-app.js";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -154,7 +155,7 @@ describe("localhost control plane contracts", () => {
       expect((await app.inject({ method: "POST", url: "/runs/run-1/cancel", headers: { host: "127.0.0.1:4173", origin: "http://127.0.0.1:4173" } })).statusCode).toBe(200);
       // A tool on this computer (the launcher, curl) sends neither, and a link opened from elsewhere is a navigation.
       expect((await app.inject({ method: "GET", url: "/configurations", headers: { host: "127.0.0.1:4178" } })).statusCode).toBe(200);
-      expect((await app.inject({ method: "GET", url: "/configurations", headers: { host: "127.0.0.1:4178", "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate" } })).statusCode).toBe(200);
+      expect((await app.inject({ method: "GET", url: "/configurations", headers: { host: "127.0.0.1:4178", "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" } })).statusCode).toBe(200);
       expect(cancelled).toBe(3);
     } finally { await app.close(); }
   });
@@ -174,3 +175,34 @@ function fakeServer() { const server = { routes: [] as Array<{ method: string; u
 async function invoke(server: ReturnType<typeof fakeServer>, method: string, url: string, request: object, reply: unknown = {}): Promise<unknown> { const route = server.routes.find((candidate) => candidate.method === method && candidate.url === url); if (route === undefined) throw new Error("route missing"); return route.handler(request as never, reply as never); }
 function sseReply() { const chunks: string[] = []; return { chunks, header() {}, raw: { write(chunk: string) { chunks.push(chunk); return true; }, end() {}, on() {} } }; }
 async function configStoreModule(): Promise<{ ConfigStore: new <T>(directory: string, schema: { parse(value: unknown): T }, id: () => string) => { save(name: string, value: unknown): Promise<{ id: string; name: string; config: T }>; load(id: string): Promise<{ id: string; name: string; config: T }>; duplicate(id: string, name: string): Promise<{ config: T }>; export(id: string): Promise<string>; validate(value: unknown): T } }> { const moduleUrl = new URL("../../../packages/core/src/config/config-store.ts", import.meta.url).href; return await import(moduleUrl) as never; }
+
+it("admits only top-level navigations from other sites and ports", async () => {
+  const app = buildServer(core());
+  try {
+    for (const site of ["same-site", "cross-site"]) {
+      for (const destination of ["iframe", "frame", "embed", "object", undefined, "document"]) {
+        const headers = { host: "localhost:4178", "sec-fetch-site": site, "sec-fetch-mode": "navigate",
+          ...(destination === undefined ? {} : { "sec-fetch-dest": destination }) };
+        const response = await app.inject({ method: "GET", url: "/configurations", headers });
+        expect(response.statusCode, site + " " + String(destination)).toBe(destination === "document" ? 200 : 403);
+      }
+    }
+  } finally { await app.close(); }
+});
+
+it("denies framing on HTML, JSON and refusal responses", async () => {
+  const app = buildServer(core());
+  const web = await mkdtemp(join(tmpdir(), "web-headers-"));
+  try {
+    await writeFile(join(web, "index.html"), "<title>test</title>");
+    serveWebApp(app, web);
+    for (const [url, destination, status] of [["/", "document", 200], ["/configurations", "document", 200], ["/", "iframe", 403]] as const) {
+      const response = await app.inject({ method: "GET", url, headers: {
+        host: "localhost:4178", "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": destination,
+      } });
+      expect(response.statusCode).toBe(status);
+      expect(response.headers["x-frame-options"]).toBe("DENY");
+      expect(response.headers["content-security-policy"]).toBe("frame-ancestors 'none'");
+    }
+  } finally { await app.close(); await rm(web, { recursive: true, force: true }); }
+});
