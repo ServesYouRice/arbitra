@@ -203,7 +203,10 @@ function thisComputer(): FolderHost {
  */
 export function windowsDrives(ms: number): Promise<readonly string[]> {
   return new Promise((resolve, reject) => {
-    execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "[IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name }"], { windowsHide: true, timeout: ms }, (error, stdout) => {
+    const root = process.env["SystemRoot"] ?? "";
+    const system = nodePath.win32.isAbsolute(root) && /^[a-z]:[\\/]/iu.test(root) ? root : "C:\\Windows";
+    const powershell = nodePath.win32.join(system, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    execFile(powershell, ["-NoProfile", "-NonInteractive", "-Command", "[IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name }"], { windowsHide: true, timeout: ms }, (error, stdout) => {
       if (error === null) resolve(stdout.split(/\r?\n/u).filter((line) => /^[A-Z]:\\$/u.test(line))); else reject(error);
     });
   });

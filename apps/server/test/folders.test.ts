@@ -186,7 +186,9 @@ describe("the folders of this computer", () => {
   it("reads the drives' names from PowerShell, and gives up when it is missing or slow", async () => {
     if (process.platform === "win32") { expect(await windowsDrives(20_000)).toContain("C:\\"); return; }
     const bin = await directory();
-    const powershell = async (script: string): Promise<void> => { await writeFile(join(bin, "powershell.exe"), `#!/bin/sh\n${script}\n`, { mode: 0o755 }); };
+    // On POSIX the complete Windows path is a single filename in the test bin.
+    vi.stubEnv("SystemRoot", "D:\\Windows");
+    const powershell = async (script: string): Promise<void> => { await writeFile(join(bin, "D:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"), `#!/bin/sh\n${script}\n`, { mode: 0o755 }); };
     vi.stubEnv("PATH", bin);
     await expect(windowsDrives(1_000)).rejects.toMatchObject({ code: "ENOENT" });
     vi.stubEnv("PATH", `${bin}${delimiter}/usr/bin${delimiter}/bin`);
