@@ -56,3 +56,22 @@ function core(): OrchestratorCore {
   return { validate: clear, estimate: clear, run: clear, audit: clear, status: clear, resume: clear, replay: clear, diff: clear, trace: clear, exportRun: clear, async report() { return { disposition: "passed", value: { rows: [], denominator: { activityCount: 0, auditorCount: 0, groundTruthAvailable: false } } }; } };
 }
 function capture() { const stdout: string[] = []; const stderr: string[] = []; return { stdout, stderr, writeStdout: (text: string) => { stdout.push(text); }, writeStderr: (text: string) => { stderr.push(text); } }; }
+
+it("masks report keys and named values without dropping colliding entries", async () => {
+  const value = { password: "example-password", AKIAIOSFODNN7EXAMPLE: 1, AKIAIOSFODNN7EXAMPLF: 2, "[REDACTED:aws_access_key]": 3 };
+  const clean = redactReport(value);
+  expect(clean.redaction.count).toBeGreaterThanOrEqual(3);
+  expect(JSON.stringify(clean)).not.toMatch(/AKIA|example-password/u);
+  expect(Object.values(clean.report as Record<string, unknown>)).toEqual(["[REDACTED:assigned_secret]", 1, 2, 3]);
+  const execution = await runCli(["report", "run-1", "--json"], {
+    ...core(), async report() { return { disposition: "passed", value }; },
+  }, capture());
+  expect(execution.output.result).toEqual(clean);
+});
+
+it.each([null, { rows: [] }])("masks refusal reasons with report value %j", async (value) => {
+  const result = await executeReport({ async report() {
+    return { disposition: "system_failure", reasons: ["refused AKIAIOSFODNN7EXAMPLE"], value };
+  } }, ["run-1"]);
+  expect(result.reasons).toEqual(["refused [REDACTED:aws_access_key]"]);
+});
