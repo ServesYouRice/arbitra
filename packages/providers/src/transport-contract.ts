@@ -181,11 +181,16 @@ export class FetchHttpClient implements HttpClient {
       body = JSON.stringify(request.body);
     }
     try {
-      response = await fetch(request.url, { method, headers, ...(body === undefined ? {} : { body }), signal: request.signal });
+      response = await fetch(request.url, { method, headers, redirect: "manual", ...(body === undefined ? {} : { body }), signal: request.signal });
     } catch (error) {
       if (request.signal.aborted) throw new TransportError("CANCELLED", "Provider request cancelled", false);
       if (error instanceof DOMException && error.name === "TimeoutError") throw new TransportError("TIMEOUT", "Provider request timed out", true);
       throw error;
+    }
+    // Custom auth headers can survive redirects. Neither the target URL nor a body echoing it belongs in diagnostics.
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => undefined);
+      return { status: response.status, headers: {}, body: null };
     }
     const streamed = request.responseEncoding === "sse" && (response.headers.get("content-type") ?? "").includes("text/event-stream") && response.body !== null;
     const parsed: unknown = streamed ? await eventStreamData(response, request.signal)
