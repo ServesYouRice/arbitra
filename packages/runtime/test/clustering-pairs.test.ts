@@ -39,6 +39,9 @@ async function setup(options: { readonly contextTokens: number; readonly lineLen
   const findings = Object.fromEntries(ids.map((id) => [id, places.filter(({ auditorId }) => auditorId === id).map(({ defect, index, path }): AuditFinding => ({ sourceFindingId: `${id}/unit-${index}/1`, category: id === "auditor-a" ? "CORRECTNESS" : "RELIABILITY", title: `${defect} ${id === "auditor-a" ? "breaks" : "goes wrong"}`, severity: "medium", productionBlocker: false,
     locations: [{ id: "L1", path, startLine: 1, endLine: 1 }], evidence: [{ id: "E1", text: `export const text = "${defect} `, locationIds: ["L1"] }], problem: `The ${defect} is handled wrongly`, recommendedFix: `Repair the ${defect} in ${path}` }))]));
   const calls: { findings: Finding[]; pairs: number; repository: string[] }[] = []; const flight = { now: 0, most: 0 };
+  // A slow machine may take more than a timer tick to prepare the next pair.
+  // Hold the first parallel call for its peer, with a bound so serial execution still fails.
+  let releaseFirst: (() => void) | undefined;
   const send = async (request: HttpRequest): Promise<HttpResponse> => {
     const user = (request.body as { input: { role?: string; content?: string }[] }).input.find(({ role }) => role === "user")?.content ?? "{}";
     // The prompt comes in layers, the call's own input framed as repository content in one of them.
@@ -46,7 +49,15 @@ async function setup(options: { readonly contextTokens: number; readonly lineLen
     const content = (/-->\n([\s\S]*)\n<\/repository_content>$/u.exec(framed)?.[1] ?? "{}").replaceAll("&quot;", '"').replaceAll("&apos;", "'").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
     const input = JSON.parse(content) as { left?: Finding; right?: Finding; findings?: Record<string, Finding>; pairs?: { pairId: string; left: string; right: string }[]; repository: { path: string }[] };
     flight.now += 1; flight.most = Math.max(flight.most, flight.now);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    if ((options.parallel ?? 1) > 1 && calls.length === 0 && flight.now === 1) {
+      await new Promise<void>((resolve) => {
+        const timeout = setTimeout(resolve, 3000);
+        releaseFirst = () => { clearTimeout(timeout); resolve(); };
+      });
+    } else {
+      releaseFirst?.();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
     flight.now -= 1;
     const judge = (left: Finding | undefined, right: Finding | undefined) => ({ relationship: left?.title.split(" ")[0] === right?.title.split(" ")[0] ? "same_root_cause" : "unrelated", rationale: "Fixture judgement" });
     calls.push({ findings: input.findings === undefined ? [input.left, input.right].filter((value) => value !== undefined) : Object.values(input.findings), pairs: input.pairs?.length ?? 1, repository: input.repository.map(({ path }) => path) });
