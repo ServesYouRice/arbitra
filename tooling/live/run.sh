@@ -18,7 +18,8 @@ if [ -f "$root/.env" ]; then set -a; . "$root/.env"; set +a; fi
 awake=(); if command -v caffeinate >/dev/null 2>&1; then awake=(caffeinate -is); fi
 status=0
 ${awake[@]+"${awake[@]}"} node "$root/apps/cli/dist/src/bin.js" run "$configs/$name.json" "$@" --json 2>"$work/stderr.log" >"$work/result.json" || status=$?
-python3 - "$work" "$status" <<'PY'
+summary=0
+python3 - "$work" "$status" <<'PY' || summary=$?
 import glob, json, re, sys
 work, status = sys.argv[1], sys.argv[2]
 result = json.load(open(f"{work}/result.json"))
@@ -28,3 +29,5 @@ for journal in glob.glob(f"{work}/repo/.runs/runs/*/journal.jsonl"):
     reasons = sorted(set(re.findall(r'"error":"([^"]{0,300})', open(journal).read())))
     if reasons: print("failure:", reasons)
 PY
+if [ "$status" -ne 0 ]; then exit "$status"; fi
+exit "$summary"

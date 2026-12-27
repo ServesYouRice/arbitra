@@ -6,7 +6,8 @@ cd "$work/repo"; set -a; . "$root/.env"; set +a
 awake=(); if command -v caffeinate >/dev/null 2>&1; then awake=(caffeinate -is); fi
 status=0
 ${awake[@]+"${awake[@]}"} node "$root/apps/cli/dist/src/bin.js" resume "$run" --json 2>>"$work/stderr.log" >"$work/result.json" || status=$?
-python3 - "$work" "$status" "$run" <<'PY'
+summary=0
+python3 - "$work" "$status" "$run" <<'PY' || summary=$?
 import json, re, sys
 work, status, run = sys.argv[1:]
 result = json.load(open(f"{work}/result.json")); body = result.get("result") or {}
@@ -14,3 +15,5 @@ print(json.dumps({"exit": int(status), "policy": result.get("policy"), "runId": 
 reasons = sorted(set(re.findall(r'"error":"([^"]{0,300})', open(f"{work}/repo/.runs/runs/{run}/journal.jsonl").read())))
 if reasons: print("failures so far:", reasons)
 PY
+if [ "$status" -ne 0 ]; then exit "$status"; fi
+exit "$summary"
