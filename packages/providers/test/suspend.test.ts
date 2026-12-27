@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AWAKE_SETTLE_MS, SUSPEND_HEARTBEAT_MS, SuspendMonitor, type HostSuspend, type SuspendClock } from "../src/suspend.js";
 
 /**
@@ -65,4 +65,39 @@ describe("the computer's suspends", () => {
     controller.abort(new Error("cancelled by the operator"));
     await expect(waiting).rejects.toThrow("cancelled by the operator");
   });
+});
+
+it("keeps the heartbeat referenced only while calls wait after sleep", async () => {
+  const wall = vi.spyOn(Date, "now").mockReturnValue(0);
+  const intervals = vi.spyOn(globalThis, "setInterval");
+  const monitor = new SuspendMonitor();
+  try {
+    const timer = intervals.mock.results[0]!.value as NodeJS.Timeout;
+    expect(timer.hasRef()).toBe(false);
+    wall.mockReturnValue(600_000);
+    const first = new AbortController();
+    const a = monitor.awake(first.signal);
+    expect(timer.hasRef()).toBe(true);
+    const b = monitor.awake(new AbortController().signal);
+    first.abort();
+    await expect(a).rejects.toThrow();
+    expect(timer.hasRef()).toBe(true);
+    for (let elapsed = 0; elapsed < AWAKE_SETTLE_MS; elapsed += SUSPEND_HEARTBEAT_MS) {
+      wall.mockReturnValue(600_000 + elapsed + SUSPEND_HEARTBEAT_MS);
+      monitor.suspendsSince(0);
+    }
+    await b;
+    expect(timer.hasRef()).toBe(false);
+    wall.mockReturnValue(1_200_000);
+    const last = new AbortController();
+    const c = monitor.awake(last.signal);
+    expect(timer.hasRef()).toBe(true);
+    last.abort();
+    await expect(c).rejects.toThrow();
+    expect(timer.hasRef()).toBe(false);
+  } finally {
+    monitor.close();
+    intervals.mockRestore();
+    wall.mockRestore();
+  }
 });

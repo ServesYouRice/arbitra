@@ -38,11 +38,13 @@ export interface SuspendWatch {
 /** A host that never sleeps: the default where nothing watches. */
 export const NO_SUSPENDS: SuspendWatch = Object.freeze({ now: () => Date.now(), suspendsSince: () => [], awake: () => Promise.resolve() });
 
+type Heartbeat = (() => void) & { readonly keepAlive?: (active: boolean) => void };
+
 export interface SuspendClock {
   readonly wall: () => number;
   readonly monotonic: () => number;
-  /** Calls `tick` every `milliseconds` until the returned function is called; it never keeps the process alive. */
-  readonly every: (milliseconds: number, tick: () => void) => () => void;
+  /** Calls `tick` every `milliseconds` until the returned function is called; idle by default, referenced only while calls wait. */
+  readonly every: (milliseconds: number, tick: () => void) => Heartbeat;
 }
 
 /** How often the monitor looks at the clocks. */
@@ -61,7 +63,12 @@ const KEPT_SUSPENDS = 256;
 const systemClock: SuspendClock = {
   wall: () => Date.now(),
   monotonic: () => performance.now(),
-  every: (milliseconds, tick) => { const handle = setInterval(tick, milliseconds); handle.unref(); return () => clearInterval(handle); },
+  every: (milliseconds, tick) => {
+    const handle = setInterval(tick, milliseconds).unref();
+    return Object.assign(() => clearInterval(handle), {
+      keepAlive(active: boolean) { if (active) handle.ref(); else handle.unref(); },
+    });
+  },
 };
 
 /** The process's watch on its clocks: a heartbeat, and a look at every question, so a wake is seen before a due timer is read as a timeout. */
@@ -72,12 +79,12 @@ export class SuspendMonitor implements SuspendWatch {
   readonly #suspends: HostSuspend[] = [];
   readonly #listeners = new Set<(suspend: HostSuspend) => void>();
   readonly #waiters = new Set<() => void>();
-  readonly #stop: () => void;
+  readonly #heartbeat: Heartbeat;
 
   constructor(clock: SuspendClock = systemClock) {
     this.#clock = clock;
     this.#wall = clock.wall(); this.#monotonic = clock.monotonic();
-    this.#stop = clock.every(SUSPEND_HEARTBEAT_MS, () => this.#look());
+    this.#heartbeat = clock.every(SUSPEND_HEARTBEAT_MS, () => this.#look());
   }
 
   now(): number { return this.#clock.wall(); }
@@ -88,10 +95,14 @@ export class SuspendMonitor implements SuspendWatch {
     this.#look();
     if (this.#settled()) return Promise.resolve();
     return new Promise((resolve, reject) => {
-      const abort = (): void => { this.#waiters.delete(wake); reject(signal.reason instanceof Error ? signal.reason : new Error("SUSPEND_WAIT_CANCELLED")); };
-      const wake = (): void => { this.#waiters.delete(wake); signal.removeEventListener("abort", abort); resolve(); };
+      const leave = (): void => {
+        if (this.#waiters.delete(wake) && this.#waiters.size === 0) this.#heartbeat.keepAlive?.(false);
+      };
+      const abort = (): void => { leave(); reject(signal.reason instanceof Error ? signal.reason : new Error("SUSPEND_WAIT_CANCELLED")); };
+      const wake = (): void => { leave(); signal.removeEventListener("abort", abort); resolve(); };
       if (signal.aborted) { abort(); return; }
       this.#waiters.add(wake);
+      if (this.#waiters.size === 1) this.#heartbeat.keepAlive?.(true);
       signal.addEventListener("abort", abort, { once: true });
     });
   }
@@ -102,7 +113,7 @@ export class SuspendMonitor implements SuspendWatch {
     return () => { this.#listeners.delete(listener); };
   }
 
-  close(): void { this.#stop(); }
+  close(): void { this.#heartbeat(); }
 
   #look(): void {
     const wall = this.#clock.wall(); const monotonic = this.#clock.monotonic();
