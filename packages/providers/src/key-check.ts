@@ -73,11 +73,11 @@ export async function checkApiKey(endpoint: KeyCheckEndpoint, modelIds: readonly
     // Only the failure's kind is kept: a client's message may quote the request.
     catch (error) { const cause = (error as { cause?: { code?: unknown } }).cause?.code; return `the provider could not be reached${typeof cause === "string" ? ` (${cause})` : ""}`; }
   };
-  const other = (response: HttpResponse) => { const detail = providerErrorDetail(response.body); return scrub(`HTTP ${response.status}${detail === null ? "" : `: ${detail}`}`) ?? ""; };
+  const other = (response: HttpResponse) => { const detail = providerErrorDetail(response.body, key); return scrub(`HTTP ${response.status}${detail === null ? "" : `: ${detail}`}`) ?? ""; };
   if (route.ask.kind === "list") {
     const response = await get(route.ask.path);
     if (typeof response === "string") return unknown("unchecked", response);
-    if (route.refused(response)) return unknown("refused", scrub(providerErrorDetail(response.body)));
+    if (route.refused(response)) return unknown("refused", scrub(providerErrorDetail(response.body, key)));
     const data = (response.body as { data?: unknown } | null)?.data;
     if (response.status !== 200 || !Array.isArray(data)) return unknown("unchecked", other(response));
     const listed = new Set(data.flatMap((entry) => typeof (entry as { id?: unknown } | null)?.id === "string" ? [(entry as { id: string }).id] : []));
@@ -87,7 +87,7 @@ export async function checkApiKey(endpoint: KeyCheckEndpoint, modelIds: readonly
   if (ids.length === 0) {
     const response = await get("models");
     if (typeof response === "string") return unknown("unchecked", response);
-    if (route.refused(response)) return unknown("refused", scrub(providerErrorDetail(response.body)));
+    if (route.refused(response)) return unknown("refused", scrub(providerErrorDetail(response.body, key)));
     return response.status === 200 ? unknown("accepted", null) : unknown("unchecked", other(response));
   }
   const models: { modelId: string; known: boolean | null }[] = [];
@@ -95,7 +95,7 @@ export async function checkApiKey(endpoint: KeyCheckEndpoint, modelIds: readonly
   for (const modelId of ids) {
     const response = await get(route.ask.path(modelId));
     if (typeof response === "string") { detail ??= response; models.push({ modelId, known: null }); continue; }
-    if (route.refused(response)) return unknown("refused", scrub(providerErrorDetail(response.body)));
+    if (route.refused(response)) return unknown("refused", scrub(providerErrorDetail(response.body, key)));
     if (response.status === 200) { answered = true; models.push({ modelId, known: true }); continue; }
     // Anthropic answers a model the key cannot use, or that does not exist, with 404 not_found_error.
     if (response.status === 404) { answered = true; models.push({ modelId, known: false }); continue; }

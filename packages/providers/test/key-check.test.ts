@@ -77,3 +77,16 @@ describe("checking an API key before a run starts", () => {
     expect(await checkApiKey({ transport: "custom-wire", endpoint: "https://example.test", apiKeyEnvVar: "OPENAI_KEY" }, ["m"], { credential, client: client(() => json(200, {})) })).toBeNull();
   });
 });
+
+it("removes opaque keys before the provider message cutoff at every overlap", async () => {
+  const key = "opaque.+[example]$value";
+  const check = async (status: number, message: string) => (await checkApiKey(anthropic, ["model"], {
+    credential: () => key, client: client(() => json(status, { error: { message } })),
+  }))?.detail;
+  for (let overlap = 1; overlap < key.length; overlap++) {
+    const prefix = "x".repeat(240 - overlap);
+    expect(await check(401, prefix + key)).toBe((prefix + "<redacted>").slice(0, 240));
+  }
+  expect(await check(503, key + " and " + key)).toBe("HTTP 503: <redacted> and <redacted>");
+  expect(await check(401, "unknown account")).toBe("unknown account");
+});

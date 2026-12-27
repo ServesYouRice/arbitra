@@ -186,14 +186,15 @@ function googleRetryDelay(body: unknown): number | null {
  * so an operator can tell a schema rejection from an outage. Only the error object's
  * type/code/status and the start of its message are kept; request echoes are not.
  */
-export function providerErrorDetail(body: unknown): string | null {
+export function providerErrorDetail(body: unknown, credential?: string): string | null {
   const root = Array.isArray(body) ? body[0] as unknown : body;
   if (root === null || typeof root !== "object") return null;
   const error = (root as Record<string, unknown>)["error"];
   if (error === null || typeof error !== "object") return null;
   const fields = error as Record<string, unknown>;
-  const parts = [fields["type"], fields["code"], fields["status"]].filter((part): part is string | number => typeof part === "string" || typeof part === "number").map(String);
-  const message = typeof fields["message"] === "string" ? fields["message"].replace(/\s+/gu, " ").slice(0, 240) : null;
+  const redact = (value: string) => credential ? value.replaceAll(credential, "<redacted>") : value;
+  const parts = [fields["type"], fields["code"], fields["status"]].filter((part): part is string | number => typeof part === "string" || typeof part === "number").map((part) => redact(String(part)));
+  const message = typeof fields["message"] === "string" ? redact(fields["message"]).replace(/\s+/gu, " ").slice(0, 240) : null;
   const text = [...new Set(parts)].join("/") + (message === null ? "" : ` ${message}`);
   const redacted = text.replace(/(sk-(?:ant-|proj-)?|AIza|AQ\.)[A-Za-z0-9_.-]{6,}/gu, "$1<redacted>").replace(/\b(key|token|secret)=[^\s&]+/giu, "$1=<redacted>").trim();
   return redacted === "" ? null : redacted;
