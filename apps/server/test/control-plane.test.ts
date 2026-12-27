@@ -206,3 +206,30 @@ it("denies framing on HTML, JSON and refusal responses", async () => {
     }
   } finally { await app.close(); await rm(web, { recursive: true, force: true }); }
 });
+
+it("keeps early stream failures as JSON and sends only fixed error codes after the first frame", async () => {
+  const service = core();
+  service.runs.events = async function* (id) {
+    if (id === "missing") throw Object.assign(new Error("RUN_NOT_FOUND"), { statusCode: 404 });
+    if (id === "empty") return;
+    if (id !== "secret") yield { step: 1 };
+    if (id === "late") throw new Error("private detail");
+    yield { token: "github_pat_abcdefghijklmnopqrstuvwxyz" };
+  };
+  const app = buildServer(service);
+  try {
+    const get = (id: string) => app.inject({ method: "GET", url: "/runs/" + id + "/events" });
+    for (const [id, status, message] of [["missing", 404, "RUN_NOT_FOUND"], ["secret", 500, "HTTP_SECRET_EGRESS_BLOCKED"]] as const) {
+      const response = await get(id);
+      expect(response.statusCode).toBe(status);
+      expect(response.headers["content-type"]).toContain("application/json");
+      expect(response.json()).toMatchObject({ message });
+    }
+    expect((await get("empty")).body).toBe("event: end\ndata: {}\n\n");
+    for (const [id, code] of [["late", "EVENT_STREAM_FAILED"], ["blocked", "HTTP_SECRET_EGRESS_BLOCKED"]] as const) {
+      const response = await get(id);
+      expect(response.statusCode).toBe(200);
+      expect(response.body).toBe('data: {"step":1}\n\nevent: stream_error\ndata: ' + JSON.stringify({ code }) + '\n\n');
+    }
+  } finally { await app.close(); }
+});

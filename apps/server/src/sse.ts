@@ -13,9 +13,8 @@ export const SSE_HEADERS: Readonly<Record<string, string>> = Object.freeze({ "Co
  * EventSource rejects the response and the caller sees a run that never starts.
  */
 export async function streamSse<T>(reply: SseReply, events: AsyncIterable<T>, signal?: AbortSignal): Promise<void> {
-  for (const [name, value] of Object.entries(SSE_HEADERS)) reply.header(name, value);
-  reply.hijack?.();
-  reply.raw.writeHead?.(200, { ...SSE_HEADERS });
+  const iterator = events[Symbol.asyncIterator]();
+  let started = false;
   let closed = signal?.aborted === true;
   let socketClosed = false;
   let stop: (() => void) | undefined;
@@ -27,7 +26,6 @@ export async function streamSse<T>(reply: SseReply, events: AsyncIterable<T>, si
   reply.raw.on("drain", drained);
   signal?.addEventListener("abort", close, { once: true });
 
-  const iterator = events[Symbol.asyncIterator]();
   let finished = false;
   try {
     while (!closed) {
@@ -38,6 +36,13 @@ export async function streamSse<T>(reply: SseReply, events: AsyncIterable<T>, si
         void iterator.next().then((result) => resolve({ kind: "next", result }), reject);
       }).finally(() => { stop = undefined; });
       if (closed || outcome.kind === "stop") break;
+      // A failed first pull still belongs to the normal HTTP error handler.
+      if (!started) {
+        for (const [name, value] of Object.entries(SSE_HEADERS)) reply.header(name, value);
+        reply.hijack?.();
+        reply.raw.writeHead?.(200, { ...SSE_HEADERS });
+        started = true;
+      }
       if (outcome.result.done === true) { finished = true; break; }
       if (!reply.raw.write(`data: ${JSON.stringify(outcome.result.value)}\n\n`)) {
         if (!closed) await new Promise<void>((resolve) => { drain = resolve; stop = resolve; }).finally(() => { drain = undefined; stop = undefined; });
@@ -45,12 +50,18 @@ export async function streamSse<T>(reply: SseReply, events: AsyncIterable<T>, si
       await yieldEventLoop();
     }
     if (!closed && finished) reply.raw.write("event: end\ndata: {}\n\n");
+  } catch (cause) {
+    if (!started) throw cause;
+    if (!closed) {
+      const code = cause instanceof Error && cause.message === "HTTP_SECRET_EGRESS_BLOCKED" ? cause.message : "EVENT_STREAM_FAILED";
+      reply.raw.write(`event: stream_error\ndata: ${JSON.stringify({ code })}\n\n`);
+    }
   } finally {
     signal?.removeEventListener("abort", close);
     reply.raw.off?.("close", socketClose);
     reply.raw.off?.("drain", drained);
     if (!finished) void Promise.resolve(iterator.return?.()).catch(() => undefined);
-    if (!socketClosed) reply.raw.end();
+    if (!socketClosed && (started || closed)) reply.raw.end();
   }
 }
 export function yieldEventLoop(): Promise<void> { return new Promise((resolve) => setImmediate(resolve)); }
