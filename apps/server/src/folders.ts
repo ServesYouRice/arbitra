@@ -133,9 +133,10 @@ export class LocalFolders implements FolderCore {
     for (;;) {
       const before = [...this.#unanswered].find((question) => this.#behind(question.path, path));
       if (before !== undefined) await within(until - Date.now(), before.over);
-      else if (this.#unanswered.size >= AT_ONCE) await within(this.limits.turnMs, Promise.race([...this.#unanswered].map(({ over }) => over)), NO_TURN);
+      else if (this.#unanswered.size >= AT_ONCE) await within(Math.min(this.limits.turnMs, until - Date.now()), Promise.race([...this.#unanswered].map(({ over }) => over)), NO_TURN);
       else break;
     }
+    if (Date.now() >= until) throw new Error(NO_ANSWER);
     const answer = ask();
     const over = (): void => { this.#unanswered.delete(question); };
     const question: Unanswered = { path, over: answer.then(over, over) };
@@ -149,7 +150,9 @@ export class LocalFolders implements FolderCore {
    */
   #behind(asked: string, path: string): boolean {
     const { path: { sep }, home, windows } = this.host;
-    const inside = (of: string): boolean => of === asked || of.startsWith(asked.endsWith(sep) ? asked : asked + sep);
+    const identity = (value: string): string => windows ? value.toLowerCase() : value;
+    const folder = identity(asked);
+    const inside = (of: string): boolean => identity(of) === folder || identity(of).startsWith(folder.endsWith(sep) ? folder : folder + sep);
     return inside(path) || windows && this.#drive(path) === this.#drive(asked) && (this.#drive(asked) !== this.#drive(home) || inside(home));
   }
   #drive(path: string): string { return this.host.path.parse(path).root.toLowerCase(); }

@@ -298,3 +298,37 @@ describe("the folders route", () => {
     } finally { await server.close(); }
   });
 });
+
+it("never starts a folder read after its deadline, even when a slot opens late", async () => {
+  vi.useFakeTimers();
+  try {
+    const pc = windows({ "D:\\": "asleep", "E:\\": "asleep", "F:\\": {} });
+    const folders = new LocalFolders(pc, { ...QUICK, answerMs: 10, turnMs: 100 });
+    const held = ["D:", "E:"].map((path) => folders.list({ path }).catch(() => undefined));
+    const waiting = folders.list({ path: "F:" }).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(11);
+    pc.wake();
+    await Promise.all(held);
+    expect(await waiting).toMatchObject({ statusCode: 503 });
+    expect(pc.reads).toHaveLength(2);
+    const expired = new LocalFolders(pc, { ...QUICK, answerMs: 0 });
+    await expect(expired.list({ path: "F:" })).rejects.toMatchObject({ statusCode: 504 });
+    expect(pc.reads).toHaveLength(2);
+  } finally { vi.useRealTimers(); }
+});
+
+it("deduplicates differently cased stalled paths only on Windows", async () => {
+  const pc = windows({ "C:\\Users\\me\\Link": "asleep", "C:\\other": {} });
+  const folders = new LocalFolders(pc, QUICK);
+  const held = folders.list({ path: "C:\\Users\\me\\Link" });
+  const alias = folders.list({ path: "c:\\users\\ME\\link" }).catch((error: unknown) => error);
+  await folders.list({ path: "C:\\other" });
+  expect(pc.reads).toEqual(["C:\\Users\\me\\Link", "C:\\other"]);
+  pc.wake();
+  await Promise.all([held, alias]);
+  const read = vi.fn(async () => []);
+  const posix = new LocalFolders({ ...pc, read, windows: false, path: nodePath.posix, home: "/home/me" }, QUICK);
+  const both = ["Link", "link"].map((name) => posix.list({ path: "/home/me/" + name }));
+  expect(read).toHaveBeenCalledTimes(2);
+  await Promise.all(both);
+});
