@@ -72,7 +72,7 @@ it("keeps the heartbeat referenced only while calls wait after sleep", async () 
   const intervals = vi.spyOn(globalThis, "setInterval");
   const monitor = new SuspendMonitor();
   try {
-    const timer = intervals.mock.results[0]!.value as NodeJS.Timeout;
+    const timer = intervals.mock.results[0]?.value as NodeJS.Timeout;
     expect(timer.hasRef()).toBe(false);
     wall.mockReturnValue(600_000);
     const first = new AbortController();
