@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuthoredGraph, GraphValidation, WorkflowApi } from "../src/api/workflows.js";
 import { WorkflowApiError } from "../src/api/workflows.js";
@@ -177,5 +177,63 @@ describe("saving a workflow while editing", () => {
     expect(screen.queryByText(/save refused/u)).toBeNull();
     expect(screen.getByText(/saved submitted @ v1/u)).toBeTruthy();
     expect(onSaved).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("opening a workflow version", () => {
+  async function start() {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    const requests = new Map<string, { accept(): void; fail(): void }>();
+    const api = {
+      list: async () => ({ graphs: ["one", "two"].map((graphId) => ({ graphId, versions: [{ version: "v1" }] })), templates: [template, { ...template, id: "other" }] }),
+      validate: async () => ({ valid: true, diagnostics: [] }),
+      version: (id: string) => new Promise((resolve, reject) => {
+        requests.set(id, { accept: () => resolve({ graph: { ...template, id }, version: "v1" }), fail: () => reject(new Error("cannot open " + id)) });
+      }),
+    } as unknown as WorkflowApi;
+    render(<GraphEditor api={api} configurationId={null} preferredSource="template:audit-deep" />);
+    const select = await screen.findByLabelText("start from");
+    function open(id: string) {
+      fireEvent.change(select, { target: { value: id === "other" ? "template:other" : "saved:" + id + ":v1" } });
+      fireEvent.click(screen.getByRole("button", { name: "open" }));
+    }
+    const answer = async (id: string, fail = false) => {
+      const request = requests.get(id);
+      if (!request) throw new Error("No request for " + id);
+      await act(async () => { if (fail) request.fail(); else request.accept(); });
+    };
+    return { select, open, answer, input: screen.getByLabelText("graph id") };
+  }
+
+  it("ignores late versions and errors after a newer choice", async () => {
+    const { open, answer, input } = await start();
+    open("one"); open("two");
+    await answer("two"); await answer("one");
+    expect(input).toHaveProperty("value", "two");
+    open("one"); open("other");
+    await answer("one", true);
+    expect(input).toHaveProperty("value", "other-copy");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows opening errors beside the current graph and restores the selector", async () => {
+    const { open, answer, select } = await start();
+    open("one"); await answer("one", true);
+    expect(screen.getByRole("alert").textContent).toContain("cannot open one");
+    expect(select).toHaveProperty("value", "template:audit-deep");
+  });
+
+  it("asks before replacing work edited while opening a version", async () => {
+    const { open, answer, input } = await start();
+    open("one");
+    fireEvent.change(input, { target: { value: "pending" } });
+    await answer("one");
+    expect(input).toHaveProperty("value", "pending");
+    fireEvent.click(screen.getByRole("button", { name: "keep editing" }));
+    expect(input).toHaveProperty("value", "pending");
+    open("two");
+    fireEvent.click(screen.getByRole("button", { name: "discard changes" }));
+    await answer("two");
+    expect(input).toHaveProperty("value", "two");
   });
 });

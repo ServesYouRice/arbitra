@@ -48,28 +48,47 @@ export function GraphEditor({ api, configurationId, preferredSource = null, onDi
   const loadedGraph = useRef(0);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [pendingSource, setPendingSource] = useState<string | null>(null);
+  const [pendingSource, setPendingSource] = useState<{ key: string; record?: GraphVersionRecord } | null>(null);
+  const loadTicket = useRef(0);
   const region = useRef<HTMLElement>(null);
   const [connectFrom, setConnectFrom] = useState("");
   const [connectTo, setConnectTo] = useState("");
   const dirty = state !== null && isDirty(state);
   const graph = state?.graph ?? null;
 
+  const current = useRef({ graph, dirty, loadedSource });
+  current.current = { graph, dirty, loadedSource };
+  const applySource = useCallback((key: string, next: AuthoredGraph, version: string | null) => {
+    loadedGraph.current++;
+    setSaveStatus(null); setRefreshError(null); setSelection(null);
+    dispatch({ type: "load", graph: next, version });
+    setSource(key); setLoadedSource(key);
+  }, []);
+
   const load = useCallback(async (key: string, available: GraphListing): Promise<void> => {
-    setSaveStatus(null); setSelection(null);
+    const request = ++loadTicket.current;
+    const before = current.current.graph;
+    setListingError(null);
     const [type, first, second] = key.split(":");
     if (type === "template") {
-      // A template keeps its preset's ID, which the server refuses for a saved graph (UNAUTHORIZED_CHANGE), so it opens
-      // as a copy under an ID of its own. Observed (UI inventory, October 25, 2026): Workflows opened on that refusal.
+      // The server reserves the preset ID, so open a copy under its own ID.
       const template = available.templates.find(({ id }) => id === first);
-      if (template !== undefined) { loadedGraph.current++; setSaveStatus(null); setRefreshError(null); dispatch({ type: "load", graph: { ...template, id: copyId(template.id, available) }, version: null }); setSource(key); setLoadedSource(key); }
+      if (template !== undefined) applySource(key, { ...template, id: copyId(template.id, available) }, null);
       return;
     }
     if (type === "saved" && first !== undefined && second !== undefined) {
-      try { const record = await api.version(first, second); loadedGraph.current++; setSaveStatus(null); setRefreshError(null); dispatch({ type: "load", graph: record.graph, version: record.version }); setSource(key); setLoadedSource(key); }
-      catch (cause) { setListingError(message(cause)); }
+      try {
+        const record = await api.version(first, second);
+        if (request !== loadTicket.current) return;
+        if (current.current.dirty && current.current.graph !== before) setPendingSource({ key, record });
+        else applySource(key, record.graph, record.version);
+      } catch (cause) {
+        if (request !== loadTicket.current) return;
+        setSource(current.current.loadedSource);
+        setListingError(message(cause));
+      }
     }
-  }, [api]);
+  }, [api, applySource]);
 
   useEffect(() => {
     let active = true;
@@ -79,7 +98,7 @@ export function GraphEditor({ api, configurationId, preferredSource = null, onDi
       const keys = sourceKeys(value);
       void load(preferredSource !== null && keys.includes(preferredSource) ? preferredSource : keys.find((key) => key === "template:audit-three-finders") ?? keys[0] ?? "", value);
     }, (cause: unknown) => { if (active) setListingError(message(cause)); });
-    return () => { active = false; };
+    return () => { active = false; loadTicket.current++; };
   }, [api, load, preferredSource]);
 
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
@@ -161,7 +180,7 @@ export function GraphEditor({ api, configurationId, preferredSource = null, onDi
     document.addEventListener("keydown", listener);
     return () => document.removeEventListener("keydown", listener);
   }, []);
-  const requestSource = (key: string): void => { if (key === loadedSource) return; if (dirty) setPendingSource(key); else if (listing !== null) void load(key, listing); };
+  const requestSource = (key: string): void => { if (key === loadedSource) return; if (dirty) setPendingSource({ key }); else if (listing !== null) void load(key, listing); };
 
   if (listing === null || state === null || graph === null) {
     return <section className="graph-region" aria-labelledby="graph-editor-title"><h2 className="panel-title" id="graph-editor-title">workflow graph · editing</h2>
@@ -178,12 +197,13 @@ export function GraphEditor({ api, configurationId, preferredSource = null, onDi
     <h2 className="panel-title" id="graph-editor-title">workflow graph · editing {graph.id}</h2>
     <p aria-live="polite" className="state editor-dirty" data-dirty={dirty} data-state={dirty ? "degraded" : "verified"}>{dirty ? "unsaved changes" : state.baselineVersion === null ? "no unsaved changes · not saved as a version" : `no unsaved changes · version ${state.baselineVersion}`}</p>
     <div aria-label="graph editing" className="editor-toolbar" role="toolbar">
-      <label>start from<select aria-label="start from" value={source} onChange={(event) => { setSource(event.target.value); }}>{listing.templates.map(({ id }) => <option key={`template:${id}`} value={`template:${id}`}>preset template · {id}</option>)}{listing.graphs.flatMap(({ graphId, versions }) => versions.map(({ version }) => <option key={`saved:${graphId}:${version}`} value={`saved:${graphId}:${version}`}>saved · {graphId} @ {version.slice(0, 12)}</option>))}</select></label>
+      <label>start from<select aria-label="start from" value={source} onChange={(event) => { loadTicket.current++; setListingError(null); setSource(event.target.value); }}>{listing.templates.map(({ id }) => <option key={`template:${id}`} value={`template:${id}`}>preset template · {id}</option>)}{listing.graphs.flatMap(({ graphId, versions }) => versions.map(({ version }) => <option key={`saved:${graphId}:${version}`} value={`saved:${graphId}:${version}`}>saved · {graphId} @ {version.slice(0, 12)}</option>))}</select></label>
       <button disabled={source === loadedSource} type="button" onClick={() => requestSource(source)}>open</button>
       <button aria-keyshortcuts="Control+Z Meta+Z" disabled={state.past.length === 0} type="button" onClick={undo}>undo</button>
       <button aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y" disabled={state.future.length === 0} type="button" onClick={redo}>redo</button>
       <button aria-keyshortcuts="Control+S Meta+S" disabled={!dirty || saving} type="button" onClick={() => { void save(); }}>save as new version</button>
     </div>
+    {listingError === null ? null : <p className="state" data-state="degraded" role="alert">Could not open workflow · {listingError}</p>}
     {loadedSource.startsWith("template:") ? <p className="note">Opened from the preset template {loadedSource.slice("template:".length)} as a copy: a saved graph cannot take a shipped preset&apos;s ID.</p> : null}
     {saveStatus === null ? null : <p className="state" data-state={saveStatus.kind === "saved" ? "verified" : "refuted"} role={saveStatus.kind === "saved" ? "status" : "alert"}>{saveStatus.text}</p>}
     {refreshError === null ? null : <p className="state" data-state="degraded" role="alert">Could not refresh saved workflows · {refreshError}</p>}
@@ -235,7 +255,13 @@ export function GraphEditor({ api, configurationId, preferredSource = null, onDi
         </section>
       </div>
     </div>
-    <UnsavedChangesDialog open={pendingSource !== null} description="The edited graph has not been saved as a version. Opening another graph discards those changes." onKeep={() => { setPendingSource(null); setSource(loadedSource); }} onDiscard={() => { const key = pendingSource; setPendingSource(null); if (key !== null) void load(key, listing); }} />
+    <UnsavedChangesDialog open={pendingSource !== null} description="The edited graph has not been saved as a version. Opening another graph discards those changes." onKeep={() => { setPendingSource(null); setSource(loadedSource); }} onDiscard={() => {
+      if (pendingSource === null) return;
+      const { key, record } = pendingSource;
+      setPendingSource(null);
+      if (record === undefined) void load(key, listing);
+      else applySource(key, record.graph, record.version);
+    }} />
   </section>;
 }
 
