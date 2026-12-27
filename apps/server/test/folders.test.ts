@@ -135,9 +135,10 @@ describe("the folders of this computer", () => {
   it("leaves at most two questions without an answer, whatever is clicked, and says why it opens no more until one answers", async () => {
     const pc = windows({ "C:\\": { Users: "folder" }, "C:\\Users\\me": { code: "folder", nas: "link", "nas work": "link" }, "C:\\Users\\me\\nas": "asleep", "C:\\Users\\me\\nas work": "asleep", "D:\\": { projects: "folder" } }, { asleep: "XYZ" });
     const folders = new LocalFolders(pc, QUICK);
-    // Two links in the home folder lead to a share that is off: they cost one, are listed all the same, and hold up nothing else.
+    // Two links in the home folder lead to a share that is off: they occupy one slot, count as omitted and hold up nothing else.
     const home = await folders.list({ near: "" });
-    expect(home.folders.map(({ name, project }) => [name, project])).toEqual([["code", false], ["nas", null], ["nas work", null]]);
+    expect(home.folders.map(({ name, project }) => [name, project])).toEqual([["code", false]]);
+    expect(home.omitted).toBe(2);
     expect(names(await folders.list({ path: "D:\\" }))).toEqual(["projects"]);
     await expect(folders.list({ path: "C:\\Users\\me\\nas" })).rejects.toMatchObject({ statusCode: 504 });
     expect(pc.disk.waiting).toBe(1);
@@ -225,13 +226,13 @@ describe("the folders of this computer", () => {
     for (const { path } of (await folders.list({ path: root })).folders) for (const asked of [path, `${path}/`]) expect(names(await folders.list({ path: asked })), JSON.stringify(asked)).toEqual(["inner"]);
   });
 
-  it("lists at most five hundred folders and says how many more there are; a link that did not answer is listed, not vouched for", async () => {
+  it("lists at most five hundred folders and says how many more there are; counts a link that did not answer as omitted", async () => {
     const many = Object.fromEntries(Array.from({ length: 620 }, (_value, index) => [`folder ${index + 1}`, "folder" as const]));
     const listing = await new LocalFolders(windows({ "C:\\many": many })).list({ path: "C:\\many" });
     expect([listing.folders.length, listing.omitted, listing.folders.at(0)?.name, listing.folders.at(-1)?.name]).toEqual([500, 120, "folder 1", "folder 500"]);
     const pc = windows({ "C:\\linked": { code: "folder", share: "link" } });
     const slow = await new LocalFolders({ ...pc, opens: never }, QUICK).list({ path: "C:\\linked" });
-    expect([slow.folders.map(({ name, project }) => [name, project]), slow.omitted]).toEqual([[["code", false], ["share", null]], 0]);
+    expect([slow.folders.map(({ name, project }) => [name, project]), slow.omitted]).toEqual([[["code", false]], 1]);
   });
 });
 
@@ -331,4 +332,15 @@ it("deduplicates differently cased stalled paths only on Windows", async () => {
   const both = ["Link", "link"].map((name) => posix.list({ path: "/home/me/" + name }));
   expect(read).toHaveBeenCalledTimes(2);
   await Promise.all(both);
+});
+
+it("checks a typed link before a stalled sibling and counts only unknown links", async () => {
+  const pc = windows({ "C:\\work": { stalled: "link", chosen: "link", ordinary: "folder" },
+    "C:\\work\\stalled": "asleep", "C:\\work\\chosen\\.git": {} });
+  try {
+    const result = await new LocalFolders(pc, QUICK).list({ near: "C:\\work\\chosen" });
+    expect(names(result)).toEqual(["chosen", "ordinary"]);
+    expect(result.folders[0]?.project).toBe(true);
+    expect(result.omitted).toBe(1);
+  } finally { pc.wake(); }
 });

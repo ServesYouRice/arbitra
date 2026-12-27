@@ -96,15 +96,20 @@ export class LocalFolders implements FolderCore {
     const shown = held.filter((folder) => !readsAsKey(folder.path));
     // OneDrive's folders on Windows, and a project linked from elsewhere, are links. One that does not open is left out:
     // a Windows home folder holds a dozen, such as "Application Data", kept for old programs only.
-    const opens = await this.#each(shown.filter(({ kind }) => kind === "link"), this.limits.linksMs, (link) => this.host.opens(link));
-    const there = shown.filter((folder) => opens.get(folder.path) !== false).sort((left, right) => BY_NAME.compare(left.name, right.name));
+    const links = shown.filter(({ kind }) => kind === "link");
+    const preferred = near === null ? undefined : links.find(({ path }) => path === near)
+      ?? links.find(({ path }) => path.toLowerCase() === near.toLowerCase());
+    const ordered = preferred === undefined ? links : [preferred, ...links.filter((link) => link !== preferred)];
+    const opens = await this.#each(ordered, this.limits.linksMs, (link) => this.host.opens(link));
+    const unchecked = links.length - opens.size;
+    const there = shown.filter((folder) => folder.kind === "folder" || opens.get(folder.path) === true).sort((left, right) => BY_NAME.compare(left.name, right.name));
     const listed = there.slice(0, this.limits.most);
-    const projects = await this.#each(listed.filter((folder) => folder.kind === "folder" || opens.has(folder.path)), this.limits.marksMs, (folder) => this.host.exists(this.host.path.join(folder, ".git")));
+    const projects = await this.#each(listed, this.limits.marksMs, (folder) => this.host.exists(this.host.path.join(folder, ".git")));
     // Windows and macOS find a folder whatever the case it is typed in.
     const on = near === null ? undefined : listed.find((folder) => folder.path === near) ?? listed.find((folder) => folder.path.toLowerCase() === near.toLowerCase());
     const parent = this.host.path.dirname(path);
     return { path, parent: parent === path ? null : parent, folders: listed.map((folder) => ({ name: folder.name, path: folder.path, project: projects.get(folder.path) ?? null })),
-      omitted: held.length - shown.length + there.length - listed.length, ...on === undefined ? {} : { near: on.path } };
+      omitted: held.length - shown.length + unchecked + there.length - listed.length, ...on === undefined ? {} : { near: on.path } };
   }
 
   /**
