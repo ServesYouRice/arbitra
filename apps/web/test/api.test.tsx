@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ARTIFACT_CACHE_LIMIT, ArtifactApi } from "../src/api/artifacts.js";
+import { ARTIFACT_CACHE_LIMIT, ArtifactApi, useArtifactListing } from "../src/api/artifacts.js";
 import { AFTER_HELPER_WAIT_MS, listenAgainIn, RunApi, useLoaded, useRehydratedRun, type RunResource } from "../src/api/runs.js";
 import { ArtifactView } from "../src/controls/ArtifactView.js";
 import { useRunArtifact } from "../src/views/issue-board/run-artifacts.js";
@@ -301,4 +301,32 @@ describe("persisted artifacts", () => {
     render(<ArtifactView api={new ArtifactApi()} runId="run-1" artifactId="x" />);
     expect((await screen.findByRole("alert")).textContent).toBe("artifact unavailable · ARTIFACT_ABSENT:x (ARTIFACT_API_404)");
   });
+});
+
+it("retains records only for the same run on a failed refresh", async () => {
+  const api = new ArtifactApi();
+  vi.spyOn(api, "list").mockResolvedValueOnce([{ artifactId: "a", kind: "plan", mediaType: "text/plain", bytes: 1, redacted: true }])
+    .mockRejectedValue(new Error("unavailable"));
+  const { result, rerender } = renderHook(({ id, key }) => useArtifactListing(api, id, key), { initialProps: { id: "one", key: 0 } });
+  await waitFor(() => expect(result.current.loaded).toBe(true));
+  rerender({ id: "one", key: 1 });
+  await waitFor(() => expect(result.current).toMatchObject({ error: "unavailable", loaded: true, artifacts: [{ artifactId: "a" }] }));
+  rerender({ id: "two", key: 1 });
+  expect(result.current.artifacts).toEqual([]);
+  await waitFor(() => expect(result.current).toMatchObject({ error: "unavailable", loaded: false, artifacts: [] }));
+});
+
+it("keeps the last plan visible when refreshing its list fails", async () => {
+  const api = new ArtifactApi();
+  const plan = { artifactId: "a", kind: "plan", mediaType: "application/json", bytes: 2, redacted: true as const };
+  vi.spyOn(api, "list").mockResolvedValueOnce([plan]).mockRejectedValue(new Error("offline"));
+  vi.spyOn(api, "load").mockResolvedValue({ ...plan, content: "{}", truncated: false, continuationArtifactId: null });
+  const { result, rerender } = renderHook(({ id, key }) => useRunArtifact(api, id, "plan", key), { initialProps: { id: "one", key: 0 } });
+  await waitFor(() => expect(result.current.state).toBe("loaded"));
+  rerender({ id: "one", key: 1 });
+  await waitFor(() => expect(result.current.state).toBe("error"));
+  expect(result.current.value).toEqual({});
+  rerender({ id: "two", key: 1 });
+  await waitFor(() => expect(result.current.state).toBe("error"));
+  expect(result.current.value).toBeNull();
 });

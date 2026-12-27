@@ -16,12 +16,19 @@ export function useRunArtifact<T>(api: ArtifactApi, runId: string | null, kind: 
     if (runId === null) { setArtifact({ key, value: null, state: "absent", error: null }); return; }
     let active = true;
     setArtifact((current) => current.key === key ? current : { key, value: null, state: "loading", error: null });
+    let listed = false;
     void api.list(runId, refreshKey).then(async (descriptors) => {
+      listed = true;
       const descriptor = descriptors.find((item) => item.kind === kind);
       if (descriptor === undefined) return { key, value: null, state: "absent" as const, error: null };
       const resource = await api.load(runId, descriptor.artifactId);
       return { key, value: JSON.parse(resource.content) as T, state: "loaded" as const, error: null };
-    }).then((next) => { if (active) setArtifact(next); }, (cause: unknown) => { if (active) setArtifact({ key, value: null, state: "error", error: cause instanceof Error ? cause.message : String(cause) }); });
+    }).then((next) => { if (active) setArtifact(next); }, (cause: unknown) => {
+      if (!active) return;
+      // A failed listing says nothing about the last record. A failed read of a new record does.
+      const error = cause instanceof Error ? cause.message : String(cause);
+      setArtifact((previous) => ({ key, value: !listed && previous.key === key ? previous.value : null, state: "error", error }));
+    });
     return () => { active = false; };
   }, [api, runId, kind, key, refreshKey]);
   return artifact.key === key ? artifact : { value: null, state: runId === null ? "absent" : "loading", error: null };

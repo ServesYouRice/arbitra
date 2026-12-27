@@ -799,3 +799,26 @@ describe("the run page", () => {
     expect(screen.getByRole("link", { name: "Back to all runs" }).getAttribute("href")).toBe("/");
   });
 });
+
+it.each(["issues", "plan"])("retries unavailable records on the finished %s tab", async (view) => {
+  stubBrowser();
+  let offline = true;
+  const routes = artifactRoutes("run-1");
+  const list = "GET /runs/run-1/artifacts";
+  stubControlPlane({ "GET /runs/run-1": resource(), "GET /runs/run-1/overview": overview(), ...routes,
+    "GET /handoff/runs/run-1": { saved: [] },
+    "GET /handoff/runs/run-1/outline": {
+      questions: [], checks: [], checksFolder: "4-unsure", alsoFound: 0, unverified: 0,
+      tasks: [{ id: "TASK-001", title: "Enforce the role guard", tier: "frontier", folder: "1-strong-model", after: [], sameFilesAs: [], issues: [] }],
+    },
+    [list]: () => offline ? json({ message: "records unavailable" }, 503) : routes[list],
+  });
+  visit("?run=run-1&view=" + view);
+  render(<App />);
+  await screen.findByText(/records unavailable/u);
+  expect(main().textContent).not.toMatch(/recorded no issues|wrote no plan/u);
+  offline = false;
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await screen.findByText(view === "issues" ? "Role check missing on update" : "Enforce the role guard");
+  expect(screen.queryByText(/records unavailable/u)).toBeNull();
+});

@@ -46,14 +46,27 @@ export function useArtifacts(api: ArtifactApi, runId: string | null, refreshKey:
   return useArtifactListing(api, runId, refreshKey).artifacts;
 }
 
-/** The run's artifacts, and whether the list has been read at all: an empty list read is not a list still loading. */
-export function useArtifactListing(api: ArtifactApi, runId: string | null, refreshKey: unknown = null): { readonly artifacts: readonly ArtifactDescriptor[]; readonly loaded: boolean } {
-  const [result, setResult] = useState<{ runId: string | null; artifacts: readonly ArtifactDescriptor[] }>({ runId: null, artifacts: [] });
+interface ArtifactListing {
+  readonly artifacts: readonly ArtifactDescriptor[];
+  readonly loaded: boolean;
+  readonly error: string | null;
+}
+const unread: ArtifactListing = { artifacts: [], loaded: false, error: null };
+
+/** A failed refresh keeps the last successful listing for this run only. */
+export function useArtifactListing(api: ArtifactApi, runId: string | null, refreshKey: unknown = null, retry = 0): ArtifactListing {
+  const [result, setResult] = useState<{ runId: string; listing: ArtifactListing } | null>(null);
   useEffect(() => {
-    if (runId === null) return;
+    if (runId === null) { setResult(null); return; }
     let active = true;
-    void api.list(runId, refreshKey).then((artifacts) => { if (active) setResult({ runId, artifacts }); }, () => { if (active) setResult({ runId, artifacts: [] }); });
+    void api.list(runId, refreshKey).then((artifacts) => {
+      if (active) setResult({ runId, listing: { artifacts, loaded: true, error: null } });
+    }, (cause: unknown) => {
+      if (!active) return;
+      const error = cause instanceof Error ? cause.message : String(cause);
+      setResult((previous) => ({ runId, listing: { ...(previous?.runId === runId ? previous.listing : unread), error } }));
+    });
     return () => { active = false; };
-  }, [api, runId, refreshKey]);
-  return result.runId === runId ? { artifacts: result.artifacts, loaded: true } : { artifacts: [], loaded: false };
+  }, [api, runId, refreshKey, retry]);
+  return result?.runId === runId ? result.listing : unread;
 }

@@ -29,7 +29,7 @@ import { NodeDetails } from "./NodeDetails.js";
 import { useNoticeOnStop } from "./notify.js";
 import { PlanTab, RecordedPlan } from "./PlanTab.js";
 import { ResultsTab } from "./ResultsTab.js";
-import { RunHeader } from "./RunHeader.js";
+import { Problem, RunHeader } from "./RunHeader.js";
 import { parseSelection, selectionItem, type Selection } from "./selection.js";
 import { SummaryTab } from "./SummaryTab.js";
 import { placesFor, RECORD_TABS, TAB_LABELS, tabsFor } from "./tabs.js";
@@ -48,7 +48,7 @@ export function RunPage({ runId, tab, item }: { readonly runId: string; readonly
   const { resource, events, reason, error } = useRehydratedRun(apis.runs, runId, version);
   const state = resource?.state ?? null;
   const overview = useLoaded(`overview:${runId}`, () => apis.runs.overview(runId), `${state ?? ""}:${version}`);
-  const listing = useArtifactListing(apis.artifacts, runId, events.length);
+  const listing = useArtifactListing(apis.artifacts, runId, events.length, version);
   const artifacts = listing.artifacts;
   const working = isActive(state ?? overview.value?.state ?? null);
   const progress = useProgress(apis.runs, runId, `${events.length}:${state ?? ""}:${version}`, working && overview.value?.live === true);
@@ -107,7 +107,12 @@ export function RunPage({ runId, tab, item }: { readonly runId: string; readonly
   const refreshKey = events.length;
   const has = (kind: string): boolean => artifacts.some((artifact) => artifact.kind === kind);
   const selectedNode = selection?.kind === "node" ? selection.id : null;
+  const required = current === "issues" ? RUN_ARTIFACT_KINDS.canonicalIssues : current === "plan" ? RUN_ARTIFACT_KINDS.plan : null;
   const content = !settled ? <p role="status">loading the run</p>
+    : required !== null && !has(required) && listing.error !== null ? <section>
+      <Problem detail={listing.error}>The run’s records could not be read.</Problem>
+      <button type="button" className="button" onClick={refresh}>Retry</button>
+    </section>
     : current === "summary" ? <SummaryTab runId={runId} mode={mode} run={resource} overview={overview.value} artifacts={artifacts} progress={progress} events={events} reason={reason} refreshKey={`${refreshKey}:${version}`} selectedNode={selectedNode} onSelectNode={selectNode} onSelectIssue={(id) => select({ kind: "issue", id })} onChanged={refresh} />
     : current === "issues" ? listing.loaded && !has(RUN_ARTIFACT_KINDS.canonicalIssues) ? <NotYet runId={runId} state={state ?? overview.value?.state ?? null} what="issues" />
       : <IssuesTab runId={runId} overview={overview.value} artifacts={artifacts} refreshKey={refreshKey} selectedId={selection?.kind === "issue" ? selection.id : null} onSelect={(id) => select({ kind: "issue", id })} onOrder={issueOrder} />
