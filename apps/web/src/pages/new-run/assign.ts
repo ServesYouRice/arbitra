@@ -212,6 +212,12 @@ function withSeatProfile(draft: Draft, seat: Seat, placed: Draft, endpoint: stri
       if (named !== alias) continue;
       const kept = placeFor(next, role as Role, profile(next, alias), String(bindingOf(next, alias) ?? ""), alias);
       next = setIn(kept.draft, [...ROLES, role], kept.alias);
+      for (const movedStage of roleStages(role as Role)) {
+        const levels = getIn(draft, [...EFFORTS, movedStage]);
+        if (typeof levels === "string" || levels === undefined) continue;
+        const chosen = record(levels)[alias];
+        if (chosen !== undefined) next = setIn(next, [...EFFORTS, movedStage, kept.alias], chosen);
+      }
     }
     next = setIn(setIn(next, ["models", alias], placed), [...BINDINGS, alias], endpoint);
   } else {
@@ -224,10 +230,28 @@ function withSeatProfile(draft: Draft, seat: Seat, placed: Draft, endpoint: stri
   return withoutUnboundEndpoints(withoutUnusedProfiles(next));
 }
 
+// These stages can have independent overrides. Two checks inherit verification when unset.
+function roleStages(role: Role): readonly Stage[] {
+  const stage = ROLE_STAGE[role];
+  if (stage === "planner") return [stage, "revision"];
+  return stage === "critiqueCheck" || stage === "secondOpinion" ? [stage, "verification"] : [stage];
+}
+
+function canMoveEffort(draft: Draft, role: Role, from: string, to: string): boolean {
+  const roles = Object.entries(record(getIn(draft, ROLES)));
+  return roleStages(role).every(stage => {
+    const levels = record(getIn(draft, [...EFFORTS, stage]));
+    if (levels[from] === levels[to]) return true;
+    // Do not inherit an unrelated override or replace one another role still uses.
+    return levels[from] !== undefined && !roles.some(([other, alias]) => alias === to && roleStages(other as Role).includes(stage));
+  });
+}
+
 /** A profile for a role: one that already runs the same model through the same endpoint (other than `avoid`), else a new one. */
 function placeFor(draft: Draft, role: Role, placed: Draft, endpoint: string, avoid?: string): { readonly draft: Draft; readonly alias: string } {
   const reserved = fallbackOnlyAliases(draft);
-  const existing = Object.keys(models(draft)).find((alias) => !reserved.has(alias) && alias !== avoid && transportOf(draft, alias) === placed["transport"] && modelIdOf(draft, alias) === placed["modelId"] && bindingOf(draft, alias) === endpoint);
+  const existing = Object.keys(models(draft)).find((alias) => !reserved.has(alias) && alias !== avoid && transportOf(draft, alias) === placed["transport"] && modelIdOf(draft, alias) === placed["modelId"] && bindingOf(draft, alias) === endpoint
+    && (avoid === undefined || canMoveEffort(draft, role, avoid, alias)));
   if (existing !== undefined) return { draft, alias: existing };
   let alias = ROLE_ALIAS[role];
   for (let index = 2; models(draft)[alias] !== undefined; index += 1) alias = `${ROLE_ALIAS[role]}-${index}`;

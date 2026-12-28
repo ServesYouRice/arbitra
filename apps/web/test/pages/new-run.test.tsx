@@ -1157,3 +1157,15 @@ it("keeps a paid fallback out of the planner menu when changing depth", async ()
   fireEvent.click(screen.getByRole("radio", { name: "Deep" }));
   expect(screen.getByRole("combobox", { name: "model: write the plan" })).toHaveProperty("value", "t:claude-code-cli|claude-opus-5-5");
 });
+
+it("keeps the planner effort when finder 1 changes model", async () => {
+  stubBrowser();
+  stubControlPlane(BASE_ROUTES);
+  visit(FORM);
+  render(<App />);
+  const effort = { name: "effort: write the plan" };
+  fireEvent.change(await screen.findByRole("combobox", effort), { target: { value: "max" } });
+  fireEvent.change(screen.getByRole("combobox", { name: "model: finder 1" }), { target: { value: "t:claude-code-cli|claude-sonnet-5-5" } });
+  expect(screen.getByRole("combobox", { name: "model: finder 1" })).toHaveProperty("value", "t:claude-code-cli|claude-sonnet-5-5");
+  expect(screen.getByRole("combobox", effort)).toHaveProperty("value", "max");
+});

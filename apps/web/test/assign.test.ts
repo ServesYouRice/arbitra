@@ -1,7 +1,8 @@
+import { runConfigSchema } from "@arbitra/schemas/config.js";
 import { describe, expect, it } from "vitest";
-import { customProblem, effortChoices, optionName, seatOptions, withCustomModel, withSeatEffort, withSeatModel, withSeatOption, withThirdFinder } from "../src/pages/new-run/assign.js";
+import { effortLevel, customProblem, effortChoices, optionName, seatOptions, withCustomModel, withSeatEffort, withSeatModel, withSeatOption, withThirdFinder } from "../src/pages/new-run/assign.js";
 import { isDepthLineup, withDepth } from "../src/pages/new-run/depth.js";
-import { getIn, type Draft } from "../src/pages/new-run/draft.js";
+import { getIn, setIn, type Draft } from "../src/pages/new-run/draft.js";
 import { lineupRows, modelAt } from "../src/pages/new-run/lineup.js";
 import { routeOf, withRoute } from "../src/pages/new-run/routes.js";
 import { TEMPLATES } from "../src/pages/new-run/templates.js";
@@ -87,5 +88,37 @@ describe("a step's model and effort, changed in place", () => {
     expect(kimiGroup?.models.map((model) => optionName(kimiGroup.transport, model))).toEqual(["kimi-3.1 (not measured)"]);
     expect(roles(withSeatOption(kimi, { kind: "role", role: "critic" }, "e:moonshot|kimi-3.1", {}))["critic"]).toBe("auditor-c");
     expect(seatOptions(kimi, { kind: "finder", alias: "auditor-a" }, {}).map(({ key }) => key)).toEqual(["t:claude-code-cli"]);
+  });
+});
+
+describe("efforts when a finder moves other roles", () => {
+  const change = (draft: Draft) => withSeatOption(draft, { kind: "finder", alias: "auditor-a" }, "t:claude-code-cli|claude-sonnet-5-5", {});
+  const execution = ["workflow", "modelExecution"];
+  const efforts = [...execution, "stageEffort"];
+  it.each(["balanced", "deep"] as const)("preserves individual and shared levels on %s", depth => {
+    const original = withDepth(template("subscription-audit"), depth);
+    const edited = withSeatEffort(original, { kind: "role", role: "planner" }, "max", {});
+    const revised = setIn(edited, [...efforts, "revision"], { "auditor-a": "medium" });
+    const checked = setIn(revised, [...efforts, "verification"], { "auditor-a": "max" });
+    const separate = setIn(checked, [...efforts, "critiqueCheck"], { "auditor-a": "low" });
+    for (const draft of [original, separate, setIn(checked, [...efforts, "critiqueCheck"], undefined)]) {
+      const after = change(draft);
+      for (const [role, stage] of [["planner", "planner"], ["planner", "revision"], ["verifier", "verification"], ["critiqueChecker", "critiqueCheck"]] as const) {
+        const moved = roles(after)[role] ?? "";
+        expect(moved).not.toBe("auditor-a");
+        expect(effortLevel(after, stage, moved)).toBe(effortLevel(draft, stage, "auditor-a"));
+        if (typeof getIn(draft, [...efforts, stage]) === "string") expect(getIn(after, [...efforts, stage])).toEqual(getIn(draft, [...efforts, stage]));
+      }
+      expect(runConfigSchema.safeParse(after).success).toBe(true);
+    }
+  });
+
+  it("does not overwrite a different verifier's effort on a matching profile", () => {
+    let draft = withDepth(template("subscription-audit"), "balanced");
+    draft = setIn(draft, ["models", "medium-checker"], getIn(draft, ["models", "auditor-a"]));
+    draft = setIn(draft, [...efforts, "verification"], { "auditor-a": "max", "medium-checker": "medium" });
+    const after = change(draft);
+    expect(effortLevel(after, "verification", roles(after)["verifier"] ?? "")).toBe("max");
+    expect(effortLevel(after, "verification", "medium-checker")).toBe("medium");
   });
 });
