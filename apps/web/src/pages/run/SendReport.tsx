@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactElement } from "react";
+import { useEffect, useId, useRef, useState, type ReactElement } from "react";
 import { CopyButton } from "../../controls/CopyButton.js";
 
 /** Where problems are reported. Opened empty: an address is logged and kept in history, so no part of a report is put in one. */
@@ -22,11 +22,23 @@ export function SendReport({ runId, className = "link-button more-link" }: { rea
   const [text, setText] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   useEffect(() => { try { window.localStorage.removeItem(RETIRED_KEY); } catch { /* nothing was kept where storage cannot be read */ } }, []);
+  const pending = useRef<Promise<string> | null>(null);
+  useEffect(() => () => { pending.current = null; }, [runId]);
   const toggle = (): void => {
     setOpen(!open);
-    if (open || text !== null) return;
+    if (open || text !== null || pending.current !== null) return;
     setFailure(null);
-    void problemReport(runId).then(setText, (error: unknown) => setFailure(error instanceof Error ? error.message : String(error)));
+    const request = problemReport(runId);
+    pending.current = request;
+    void request.then((draft) => {
+      if (pending.current !== request) return;
+      pending.current = null;
+      setText(draft);
+    }, (error: unknown) => {
+      if (pending.current !== request) return;
+      pending.current = null;
+      setFailure(error instanceof Error ? error.message : String(error));
+    });
   };
   return <>
     <button aria-controls={open ? id : undefined} aria-expanded={open} className={className} type="button" onClick={toggle}>Report a problem</button>

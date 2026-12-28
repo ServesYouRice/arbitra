@@ -93,3 +93,38 @@ describe("reporting a problem", () => {
     expect(within(failed).getByRole("button", { name: "Copy a report to send" })).toBeTruthy();
   });
 });
+
+it.each([200, 503])("shares an outstanding problem report across openings (HTTP %i)", async (status) => {
+  stubBrowser();
+  let resolve: (response: Response) => void = () => { throw new Error("Missing request"); };
+  const pending = new Promise<Response>((done) => { resolve = done; });
+  let calls = 0;
+  stubControlPlane({ ...finished, "GET /handoff/runs/run-1": { saved: [] },
+    "GET /diagnostics/runs/run-1/summary": () => ++calls === 1 ? pending : new Response(REPORT) });
+  visit("?run=run-1");
+  render(<App />);
+  const button = await screen.findByRole("button", { name: "Report a problem" });
+  expect(calls).toBe(0);
+  fireEvent.click(button);
+  fireEvent.click(button);
+  fireEvent.click(button);
+  expect(calls).toBe(1);
+  const copy = () => screen.queryByRole("button", { name: "Copy the text" });
+  expect(copy()).toBeNull();
+  resolve(new Response(REPORT, { status }));
+  if (status === 503) {
+    await screen.findByText(/The text could not be read/u);
+    expect(copy()).toBeNull();
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(calls).toBe(2);
+  }
+  const input = await screen.findByRole("textbox", { name: "report text" });
+  expect(copy()).toBeTruthy();
+  expect(screen.queryByText(/The text could not be read/u)).toBeNull();
+  fireEvent.change(input, { target: { value: "edited" } });
+  fireEvent.click(button);
+  fireEvent.click(button);
+  expect(screen.getByRole("textbox", { name: "report text" })).toHaveProperty("value", "edited");
+  expect(calls).toBe(status === 503 ? 2 : 1);
+});

@@ -192,3 +192,29 @@ test("the runs list waits for a slow recovery before polling again", async ({ pa
   await expect(table).toContainText("done");
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
+
+test("the problem report keeps a single request and an edited draft", async ({ page, request }) => {
+  const id = await createRun(request, "audit");
+  let release = (): void => {};
+  const wait = new Promise<void>((resolve) => { release = resolve; });
+  let calls = 0;
+  await page.route("**/diagnostics/runs/" + id + "/summary", async (route) => {
+    calls++;
+    await wait;
+    await route.fulfill({ contentType: "text/plain", body: "Original text" });
+  });
+  await open(page, id, "summary");
+  const button = page.getByRole("button", { name: "Report a problem" });
+  await button.click();
+  await expect.poll(() => calls).toBe(1);
+  await button.click();
+  await button.click();
+  await expect(page.getByRole("button", { name: "Copy the text" })).toHaveCount(0);
+  release();
+  const draft = page.getByRole("textbox", { name: "report text" });
+  await draft.fill("Keep my changes");
+  await button.click();
+  await button.click();
+  await expect(draft).toHaveValue("Keep my changes");
+  expect(calls).toBe(1);
+});
