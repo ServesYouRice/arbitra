@@ -9,7 +9,7 @@ import { SUMMARY_WRITES_MS } from "../../src/api/runs.js";
 import type { RunEvent } from "../../src/api/sse.js";
 import { App } from "../../src/app/App.js";
 import { ARTIFACT_CONTENT } from "../views/fixtures.js";
-import { address, json, stubBrowser, stubControlPlane, visit } from "../support.js";
+import { address, json, pressable, stubBrowser, stubControlPlane, visit } from "../support.js";
 import { artifactRoutes, metrics, overview, resource } from "./fixtures.js";
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); visit(""); });
@@ -79,7 +79,7 @@ describe("the issues to worry about first", () => {
   it("names the current helper during a retry and keeps writing through the accepted request and event replay", async () => {
     const failed = { t: "short_summary", runId: "run-1", status: "failed", at: "2026-12-12T10:00:00Z" };
     const panel = openPanel(summary({ status: "failed", code: "HELPER_CALL_FAILED", detail: "connection reset" }), [failed]);
-    fireEvent.click(await screen.findByRole("button", { name: "Write them again" }));
+    fireEvent.click(await pressable(document.body, "Write them again"));
     await waitFor(() => expect(panel.onChanged).toHaveBeenCalledOnce());
     expect(screen.getByRole("status").textContent).toMatch(/^Opus 5\.5 through Claude Code is writing/u);
     panel.replay([]);
@@ -98,7 +98,7 @@ describe("the issues to worry about first", () => {
     const now = vi.spyOn(Date, "now").mockReturnValue(started);
     const panel = openPanel(null, asked ? [] : [{ t: "short_summary", runId: "run-1", status: "writing", at: new Date(started).toISOString() }]);
     if (asked) {
-      fireEvent.click(await screen.findByRole("button", { name: "Write two sentences for each" }));
+      fireEvent.click(await pressable(document.body, "Write two sentences for each"));
       await waitFor(() => expect(panel.onChanged).toHaveBeenCalledOnce());
       panel.replay([]);
     }
