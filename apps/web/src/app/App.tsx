@@ -1,9 +1,10 @@
 import "./app.css";
 import { lazy, Suspense, type ReactElement } from "react";
+import { PageBoundary } from "../controls/PageBoundary.js";
 import { UnsavedChangesDialog } from "../controls/UnsavedChangesDialog.js";
 import { RunsPage } from "../pages/RunsPage.js";
 import { ApiProvider, type Apis } from "./apis.js";
-import { Link, NavigationProvider, useNavigation, type Route } from "./router.js";
+import { Link, NavigationProvider, routeHref, useNavigation, type Route } from "./router.js";
 import { placeTitle, useDocumentTitle } from "./title.js";
 
 // Each page is its own chunk: the run page carries React Flow and elkjs, the workflow editor
@@ -40,13 +41,15 @@ function Frame(): ReactElement {
       </nav>
     </header>
     <main className={route.page === "run" ? "page page--wide" : "page"}>
-      <Suspense fallback={<p className="state" data-state="unexamined" role="status">loading page</p>}>
-        {route.page === "runs" ? <RunsPage />
-          : route.page === "run" ? <RunPage key={route.runId} runId={route.runId} tab={route.tab} item={route.item} />
-          : route.page === "new-run" ? <NewRunPage from={route.from} graph={route.graph} />
-          : route.page === "settings" ? <SettingsPage />
-          : <WorkflowsPage source={route.source} />}
-      </Suspense>
+      <PageBoundary address={routeHref(route)}>
+        <Suspense fallback={<p className="state" data-state="unexamined" role="status">loading page</p>}>
+          {route.page === "runs" ? <RunsPage />
+            : route.page === "run" ? <RunPage key={route.runId} runId={route.runId} tab={route.tab} item={route.item} />
+            : route.page === "new-run" ? <NewRunPage from={route.from} graph={route.graph} />
+            : route.page === "settings" ? <SettingsPage />
+            : <WorkflowsPage source={route.source} />}
+        </Suspense>
+      </PageBoundary>
     </main>
   </div>;
 }
