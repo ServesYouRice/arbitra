@@ -77,3 +77,26 @@ test("the summary waits for confirmation after the displayed recipient changes",
   await write.click();
   await expect(panel.locator("[data-sentences]")).toHaveCount(3);
 });
+
+for (const tab of ["plan", "results"]) {
+  test("a failed results read and recovery on " + tab, async ({ page, request }) => {
+    const id = await createRun(request, "audit");
+    const path = "**/handoff/runs/" + id + "/results";
+    const fail = async (): Promise<void> => {
+      await page.route(path, (route) => route.fulfill({ status: 503, json: { message: "temporarily unavailable" } }));
+    };
+    await fail();
+    await open(page, id, tab);
+    const alert = page.getByRole("alert").filter({ hasText: "The results could not be read" });
+    await expect(alert).toContainText("Progress is unknown");
+    const again = page.getByRole("button", { name: "Read results again" });
+    await page.unroute(path);
+    await again.click();
+    await expect(again).toBeEnabled();
+    await expect(alert).toHaveCount(0);
+    await fail();
+    await again.click();
+    await expect(alert).toContainText("last successful read");
+    await expect(tab === "results" ? page.getByText("Not carried out yet") : page.locator(".plan-task").first()).toBeVisible();
+  });
+}
