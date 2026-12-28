@@ -5,7 +5,8 @@ import { Background, Controls, ReactFlow, type Edge, type Node, type ReactFlowIn
 import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import type { RunProgress } from "../api/runs.js";
 import type { RunEvent } from "../api/sse.js";
-import { layoutWorkflow, type WorkflowJson } from "./layout.js";
+import type { WorkflowJson } from "./layout.js";
+import { useGraphLayout } from "./use-graph-layout.js";
 import { expandWorkflow, isRecordedStage, recordedStages } from "./recorded-stages.js";
 
 const NO_ARTIFACTS: readonly { readonly kind: string }[] = Object.freeze([]);
@@ -39,9 +40,8 @@ export function GraphView({ workflowJson: sourceWorkflow, runEvents, artifacts =
   const stages = useMemo(() => recordedStages(sourceWorkflow, artifacts), [sourceWorkflow, artifacts]);
   const workflowJson = useMemo(() => expandWorkflow(sourceWorkflow, stages, expanded), [sourceWorkflow, stages, expanded]);
   const toggle = (id: string): void => setExpanded((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; });
-  const [positions, setPositions] = useState<ReadonlyMap<string, { x: number; y: number }>>(new Map());
+  const { positions, warning } = useGraphLayout(workflowJson);
   const [flow, setFlow] = useState<ReactFlowInstance<Node<CanvasNodeData>, Edge> | null>(null);
-  useEffect(() => { let active = true; void layoutWorkflow(workflowJson).then((layout) => { if (active) setPositions(new Map(layout.map(({ id, x, y }) => [id, { x, y }]))); }); return () => { active = false; }; }, [workflowJson]);
   // `fitView` on the ReactFlow element only fits the graph present on the first render, and
   // that one is every node stacked at the origin: elkjs loads on demand and its layout
   // resolves a tick later. Re-fit when the real positions arrive, a frame later so React
@@ -69,8 +69,9 @@ export function GraphView({ workflowJson: sourceWorkflow, runEvents, artifacts =
   return <section className="graph-region" aria-labelledby="graph-title">
     <h2 className="panel-title" id="graph-title">workflow graph{identity === undefined ? "" : ` · saved graph ${identity.id}`}</h2>
     {identity === undefined ? null : <p aria-label="executed graph identity" className="state" data-state={identity.version === identity.executedVersion ? "verified" : "refuted"}>executes {identity.id} @ {identity.version} · {identity.version === identity.executedVersion ? "executed graph matches the saved version" : `executed graph differs: ${identity.executedVersion}`}</p>}
+    {warning}
     <div className="graph-canvas" data-positioned={positioned} ref={canvas}>
-      {positioned ? null : <p className="graph-canvas__loading" role="status">laying out the graph</p>}
+      {positioned || warning !== null ? null : <p className="graph-canvas__loading" role="status">laying out the graph</p>}
       <ReactFlow nodes={canvasNodes} edges={edges} fitView minZoom={0.1} nodesDraggable={false} nodesConnectable={false} onInit={setFlow} onNodeClick={(_, item) => select(item.id)}><Background /><Controls showInteractive={false} /></ReactFlow>
     </div>
     <p className="graph-legend" aria-label="node kinds">{(Object.keys(NODE_GLYPHS) as NodeKind[]).map((kind) => <span key={kind}><span aria-hidden="true" style={{ color: `var(${NODE_GLYPHS[kind].token})` }}>{NODE_GLYPHS[kind].glyph}</span> {NODE_KIND_LABELS[kind]}</span>)}</p>

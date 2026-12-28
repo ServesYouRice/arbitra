@@ -3,12 +3,12 @@ import "./graph.css";
 import "./graph-editor.css";
 import { NODE_GLYPHS } from "@arbitra/schemas/glyphs";
 import { Background, Controls, ReactFlow, type Connection, type Edge, type Node, type ReactFlowInstance } from "@xyflow/react";
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState, type ReactElement } from "react";
 import { flushSync } from "react-dom";
 import { WorkflowApiError, type AuthoredGraph, type AuthoredNode, type ContextMode, type ContextTrust, type GraphListing, type GraphValidation, type GraphVersionRecord, type NodeKind, type WorkflowApi } from "../api/workflows.js";
 import { UnsavedChangesDialog } from "../controls/UnsavedChangesDialog.js";
 import { editorReducer, initialEditorState, isDirty, NODE_KINDS, parentVersionOf, type EditorAction, type EditorState, type GraphEdit, type NodePatch } from "./editor-model.js";
-import { layoutWorkflow } from "./layout.js";
+import { useGraphLayout } from "./use-graph-layout.js";
 
 /**
  * Edit mode of the workflow graph column.
@@ -301,14 +301,12 @@ function NodeInspector({ node, entry, draftId, setDraftId, error, commit, onChan
 
 interface CanvasNodeData extends Record<string, unknown> { readonly label: string }
 function EditorCanvas({ graph, selection, onSelect, onConnect }: { readonly graph: AuthoredGraph; readonly selection: Selection; readonly onSelect: (selection: Selection) => void; readonly onConnect: (from: string, to: string) => void }): ReactElement {
-  const [positions, setPositions] = useState<ReadonlyMap<string, { x: number; y: number }>>(new Map());
+  const { positions, warning } = useGraphLayout(graph, true);
   const [flow, setFlow] = useState<ReactFlowInstance<Node<CanvasNodeData>, Edge> | null>(null);
-  const shape = useMemo(() => ({ id: graph.id, nodes: graph.nodes.map(({ id, kind, label }) => ({ id, kind, label })), edges: graph.edges.map(({ id, from, to }) => ({ id, from, to })) }), [graph]);
-  useEffect(() => { let active = true; void layoutWorkflow(shape).then((layout) => { if (active) setPositions(new Map(layout.map(({ id, x, y }) => [id, { x, y }]))); }); return () => { active = false; }; }, [shape]);
   useEffect(() => { if (flow === null || positions.size === 0) return; const frame = requestAnimationFrame(() => { void flow.fitView({ padding: 0.12 }); }); return () => cancelAnimationFrame(frame); }, [flow, positions]);
   const nodes: Node<CanvasNodeData>[] = graph.nodes.map((node) => ({ id: node.id, position: positions.get(node.id) ?? { x: 0, y: 0 }, data: { label: `${NODE_GLYPHS[node.kind].glyph} ${node.label}` }, selected: selection?.kind === "node" && selection.id === node.id, draggable: false, ariaLabel: `${node.kind} node ${node.id}` }));
   const edges: Edge[] = graph.edges.map(({ id, from, to }) => ({ id, source: from, target: to, selected: selection?.kind === "edge" && selection.id === id }));
-  return <div className="graph-canvas" data-testid="editor-canvas"><ReactFlow nodes={nodes} edges={edges} deleteKeyCode={null} minZoom={0.1} nodesConnectable nodesDraggable={false} onConnect={(connection: Connection) => onConnect(connection.source, connection.target)} onEdgeClick={(_, edge) => onSelect({ kind: "edge", id: edge.id })} onInit={setFlow} onNodeClick={(_, node) => onSelect({ kind: "node", id: node.id })}><Background /><Controls showInteractive={false} /></ReactFlow></div>;
+  return <>{warning}<div className="graph-canvas" data-testid="editor-canvas"><ReactFlow nodes={nodes} edges={edges} deleteKeyCode={null} minZoom={0.1} nodesConnectable nodesDraggable={false} onConnect={(connection: Connection) => onConnect(connection.source, connection.target)} onEdgeClick={(_, edge) => onSelect({ kind: "edge", id: edge.id })} onInit={setFlow} onNodeClick={(_, node) => onSelect({ kind: "node", id: node.id })}><Background /><Controls showInteractive={false} /></ReactFlow></div></>;
 }
 
 /** `<preset>-copy`, or `-copy-2` and on when a preset or a saved graph already has that ID. */

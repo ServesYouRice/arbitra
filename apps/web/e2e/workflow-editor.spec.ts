@@ -338,3 +338,29 @@ test("keyboard save commits the focused node ID and its edges", async ({ page, r
   const saved = await (await request.get(`/workflows/${graphId}/versions/${ref.graph.version}`)).json() as { graph: { edges: unknown[] } };
   expect(saved.graph.edges).toEqual(expect.arrayContaining([expect.objectContaining({ from: "verification", to: "signoff" }), expect.objectContaining({ from: "signoff", to: "planner" })]));
 });
+
+test("layout failure leaves edits available and explains recovery", async ({ page }) => {
+  const pattern = "**/assets/elk.bundled-*.js";
+  await page.route(pattern, (route) => route.abort("failed"));
+  const editor = await openEditor(page);
+  await expect(editor.getByRole("alert")).toContainText("save your changes before reloading");
+  await editor.getByLabel("graph id").fill("edited-offline");
+  await expect(editor.getByRole("button", { name: "save as new version" })).toBeEnabled();
+  await page.unroute(pattern);
+  await editor.getByRole("button", { name: "Retry layout" }).click();
+  await expect(editor.getByLabel("graph id")).toHaveValue("edited-offline");
+});
+
+test("label editing preserves the current canvas zoom", async ({ page }) => {
+  const editor = await openEditor(page);
+  const canvas = editor.getByTestId("editor-canvas");
+  await nodeButton(editor, "model", "auditor-a").click();
+  const viewport = canvas.locator(".react-flow__viewport");
+  await expect(canvas.locator(".react-flow__node").first()).not.toHaveCSS("transform", "matrix(1, 0, 0, 1, 0, 0)");
+  await canvas.locator(".react-flow__controls-zoomin").click();
+  const zoom = await viewport.evaluate((el) => getComputedStyle(el).transform);
+  await editor.getByLabel("label", { exact: true }).fill("Changed finder");
+  await expect(canvas.getByText(/Changed finder/u)).toBeVisible();
+  await expect(validation(editor)).toContainText("valid · version");
+  expect(await viewport.evaluate((el) => getComputedStyle(el).transform)).toBe(zoom);
+});
