@@ -90,7 +90,7 @@ function ScopeFields({ draft, edit, setDraft }: { readonly draft: Draft; readonl
       </label>
       {(scope["diffMode"] ?? "range") !== "range" ? null : <div className="field-row">
         <label className="field">base revision<input aria-label="base revision" value={String(scope["base"] ?? "")} onChange={(event) => edit(["scope", "base"], event.target.value === "" ? undefined : event.target.value)} /></label>
-        <label className="field">head revision<input aria-label="head revision" value={String(scope["head"] ?? "HEAD")} onChange={(event) => edit(["scope", "head"], event.target.value === "" ? undefined : event.target.value)} /></label>
+        <label className="field">head revision<input aria-label="head revision" value={String(scope["head"] ?? "")} onChange={(event) => edit(["scope", "head"], event.target.value === "" ? undefined : event.target.value)} /></label>
       </div>}
     </>}
     <LinesField label="leave out (paths, one per line; the ticks above write these)" name="left out paths" rows={3} values={scope["exclude"]} onChange={(values) => edit(["scope", "exclude"], values)} />

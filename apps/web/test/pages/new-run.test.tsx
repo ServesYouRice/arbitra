@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { FeatureFields } from "../../src/pages/new-run/ModeFields.js";
 import { App } from "../../src/app/App.js";
 import { getIn, lines, placeholders, roleSlots, setIn, withAlsoRead, withGraph, withPreset, withScopeKind } from "../../src/pages/new-run/draft.js";
 import { SCRIPTED_AUDIT, TEMPLATES } from "../../src/pages/new-run/templates.js";
@@ -1014,6 +1015,59 @@ describe("the new-run page", () => {
     const after = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(after);
     expect(after.defaultPrevented).toBe(false);
+  });
+
+  it("clears and retypes requirement revisions without losing an explicit zero", async () => {
+    stubBrowser();
+    stubControlPlane(BASE_ROUTES);
+    visit("?page=new-run&from=template:subscription-feature-interactive");
+    render(<App />);
+    const revisions = await screen.findByLabelText<HTMLInputElement>("requirement revisions");
+    const json = screen.getByLabelText<HTMLTextAreaElement>("lineup JSON");
+    const feature = () => getIn(JSON.parse(json.value), ["workflow", "feature"]);
+    expect(revisions.value).toBe("1");
+    fireEvent.change(revisions, { target: { value: "" } });
+    expect(revisions.value).toBe("");
+    expect(revisions.placeholder).toBe("1");
+    expect(feature()).not.toHaveProperty("maximumRequirementsRevisions");
+    for (const value of [2, 0]) {
+      fireEvent.change(revisions, { target: { value: String(value) } });
+      expect(revisions.value).toBe(String(value));
+      expect(feature()).toHaveProperty("maximumRequirementsRevisions", value);
+    }
+  });
+
+  it.each(["abc", {}, null])("shows a stored revision error without rewriting %j", (value) => {
+    const draft = setIn({}, ["workflow", "feature", "maximumRequirementsRevisions"], value);
+    const edit = vi.fn();
+    const errors = vi.spyOn(console, "error");
+    try {
+      render(<FeatureFields draft={draft} edit={edit} />);
+      const field = screen.getByLabelText<HTMLInputElement>("requirement revisions");
+      expect(field.value).toBe("");
+      expect(field.getAttribute("aria-invalid")).toBe("true");
+      expect(screen.getByText("Stored requirement revisions must be a number.")).toBeTruthy();
+      expect(edit).not.toHaveBeenCalled();
+      expect(errors.mock.calls.flat().join(" ")).not.toContain("NaN");
+    } finally { errors.mockRestore(); }
+  });
+
+  it("clears and retypes a diff head revision in the lineup", async () => {
+    stubBrowser();
+    stubControlPlane(BASE_ROUTES);
+    visit(FORM);
+    render(<App />);
+    fireEvent.change(await screen.findByRole("combobox", { name: "scope" }), { target: { value: "diff" } });
+    const head = screen.getByLabelText<HTMLInputElement>("head revision");
+    const json = screen.getByLabelText<HTMLTextAreaElement>("lineup JSON");
+    expect(head.value).toBe("HEAD");
+    fireEvent.change(head, { target: { value: "" } });
+    expect(head.value).toBe("");
+    expect(head.placeholder).toBe("");
+    expect(JSON.parse(json.value).scope).not.toHaveProperty("head");
+    fireEvent.change(head, { target: { value: "main" } });
+    expect(head.value).toBe("main");
+    expect(JSON.parse(json.value).scope.head).toBe("main");
   });
 
   it("keeps what is typed into a path list, and records only the parsed paths", async () => {
