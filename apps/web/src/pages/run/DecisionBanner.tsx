@@ -1,5 +1,5 @@
 import { NODE_GLYPHS } from "@arbitra/schemas/glyphs";
-import { useEffect, useState, type ReactElement } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import type { HumanCheckpointResource, PlanQuestion, PlanQuestionAnswer, PlanQuestionsCheckpointResource, RequirementsCheckpointResource, RunOverview, RunResource } from "../../api/runs.js";
 import { useApis } from "../../app/apis.js";
 import { Link } from "../../app/router.js";
@@ -168,8 +168,14 @@ function PlanQuestionsForm({ runId, checkpoint, busy, onSubmit }: { readonly run
   // The questions accepted together count as answered: their suggestions are the answers.
   const answered = answers.filter((answer) => answer !== null).length + (together ? acceptable.length : 0);
   const unchecked = uncheckedWords(checkpoint.check);
+  const sending = useRef(false);
+  const locked = busy || sent;
   const send = async (): Promise<void> => {
-    if (await onSubmit(answers.filter((answer): answer is PlanQuestionAnswer => answer !== null), together && acceptable.length > 0)) setSent(true);
+    if (locked || sending.current) return;
+    sending.current = true;
+    try {
+      if (await onSubmit(answers.filter((answer): answer is PlanQuestionAnswer => answer !== null), together && acceptable.length > 0)) setSent(true);
+    } finally { sending.current = false; }
   };
   return <form aria-label="plan questions" className="decision__item" onSubmit={(event) => { event.preventDefault(); if (complete) void send(); }}>
     <div className="plan-answers__head">
@@ -180,31 +186,31 @@ function PlanQuestionsForm({ runId, checkpoint, busy, onSubmit }: { readonly run
       <p className="prose">The plan leaves {count === 1 ? "a question" : `${count} questions`} open that {count === 1 ? "stops" : "stop"} it passing its gate. Answer each one; when you resume, the planner revises the plan with your answers. They are sent once, for this version of the plan.</p>
       {unchecked === null ? null : <p className="note">{unchecked}</p>}
       {acceptable.length === 0 ? null : <div className="plan-answers__together">
-        <label className="plan-answer"><input checked={together} type="checkbox" onChange={(event) => { setTogether(event.target.checked); }} />
+        <label className="plan-answer"><input disabled={locked} checked={together} type="checkbox" onChange={(event) => { setTogether(event.target.checked); }} />
           <span>Accept all suggested: the {acceptable.length === 1 ? "question" : `${acceptable.length} questions`} both models answered alike</span></label>
         <p className="note">Both proposed the same answer and neither rates a wrong one's impact high. {together ? "Taken as suggested:" : "They are:"} {acceptable.map(({ id, suggestion }) => `${id} (${suggestion?.answer ?? ""})`).join("; ")}.{acceptable.length === count ? "" : " Answer the others one by one."}</p>
       </div>}
-      {oneByOne.map((entry) => <PlanQuestionField draft={draftOf(entry.id)} entry={entry} key={entry.id} onChange={(next) => { set(entry.id, next); }} />)}
+      {oneByOne.map((entry) => <PlanQuestionField disabled={locked} draft={draftOf(entry.id)} entry={entry} key={entry.id} onChange={(next) => { set(entry.id, next); }} />)}
     </div>
     <div className="actions">
-      <button aria-describedby="plan-questions-count" className="button button--primary" disabled={busy || !complete} type="submit">send answers</button>
+      <button aria-describedby="plan-questions-count" className="button button--primary" disabled={locked || !complete} type="submit">send answers</button>
       <span className="note" id="plan-questions-count">{answered.toLocaleString("en")} of {count.toLocaleString("en")} answered</span>
     </div>
   </form>;
 }
 
 /** One question answered on its own: the suggestion, the other model's answer when it differs, the others weighed, or one written out. */
-function PlanQuestionField({ entry, draft, onChange }: { readonly entry: PlanQuestion; readonly draft: Draft; readonly onChange: (next: Partial<Draft>) => void }): ReactElement {
+function PlanQuestionField({ entry, draft, disabled, onChange }: { readonly disabled: boolean; readonly entry: PlanQuestion; readonly draft: Draft; readonly onChange: (next: Partial<Draft>) => void }): ReactElement {
   const { id, question, blastRadius, choices, suggestion, check } = entry;
   if (choices === undefined) return <label className="field">
     <span>{id} · {blastRadius} impact</span>
     <span className="prose">{question}</span>
-    <textarea rows={3} value={draft.text} onChange={(event) => { onChange({ text: event.target.value }); }} />
+    <textarea disabled={disabled} rows={3} value={draft.text} onChange={(event) => { onChange({ text: event.target.value }); }} />
   </label>;
   // The suggestion first, the other model's own answer next when it differs, then the rest the planner weighed.
   const order = [0, ...(check === undefined || check.agrees ? [] : [check.choice]), ...choices.map((_, index) => index).filter((index) => index !== 0 && index !== check?.choice)];
   const name = `plan-answer-${id}`;
-  return <fieldset className="field plan-answer__question">
+  return <fieldset disabled={disabled} className="field plan-answer__question">
     <legend>{id} · {blastRadius} impact{check?.agrees === true ? " · both models agree" : ""}</legend>
     <span className="prose">{question}</span>
     {order.map((index) => <label className="plan-answer" key={index}><input checked={draft.choice === index} name={name} type="radio" onChange={() => { onChange({ choice: index }); }} />

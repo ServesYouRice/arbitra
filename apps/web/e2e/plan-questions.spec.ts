@@ -144,3 +144,36 @@ async function expectQuestionsFit(page: Page): Promise<void> {
   expect(await form(page).evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
   expect(await accessibilityAudit(page)).toEqual([]);
 }
+
+test("answers stay locked while sending and survive a refusal", async ({ page, request }) => {
+  const id = await createRun(request, "plan-questions");
+  const path = "**/runs/" + id + "/checkpoints/plan-questions";
+  let release = (): void => {};
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  let calls = 0;
+  await page.route(path, async (route) => {
+    calls++;
+    await pending;
+    await route.fulfill({ status: 409, json: { message: "STALE_PLAN_QUESTIONS" } });
+  });
+  await open(page, id, "plan");
+  await together(page).check();
+  const choice = question(page, "Q-log").getByRole("radio", { name: /^Log at debug level\./u });
+  await choice.check();
+  await written(page).fill("Keep current callers.");
+  await send(page).click();
+  await expect(together(page)).toBeDisabled();
+  await expect(choice).toBeDisabled();
+  await expect(written(page)).toBeDisabled();
+  await expect(written(page)).toBeVisible();
+  await expect(written(page)).toHaveValue("Keep current callers.");
+  await form(page).evaluate((element) => (element as HTMLFormElement).requestSubmit());
+  release();
+  await expect(send(page)).toBeEnabled();
+  expect(calls).toBe(1);
+  await expect(choice).toBeChecked();
+  await expect(written(page)).toHaveValue("Keep current callers.");
+  await page.unroute(path);
+  await send(page).click();
+  await expect(banner(page).getByText("plan questions · answered")).toBeVisible();
+});

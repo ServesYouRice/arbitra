@@ -20,12 +20,17 @@ const QUESTIONS: PlanQuestionsCheckpointResource = { kind: "plan-questions", che
   ] };
 
 /** A run blocked on the questions until they are sent; `sent()` is what the server took. */
-function blockedRun(): { readonly calls: string[]; readonly sent: () => unknown } {
+function blockedRun(outcome?: Promise<boolean>): { readonly calls: string[]; readonly sent: () => unknown } {
   let sent: unknown;
+  async function resolve(body: unknown) {
+    if (outcome !== undefined && !await outcome) return new Response("{}", { status: 409 });
+    sent = body;
+    return { accepted: true };
+  }
   const calls = stubControlPlane({
     "GET /runs/run-1": () => resource({ state: "BLOCKED", resumable: true, checkpoints: [sent === undefined ? QUESTIONS : { ...QUESTIONS, status: "answered" }] }),
     "GET /runs/run-1/overview": () => overview({ state: "BLOCKED", executor: "models", gate: null, pendingDecisions: sent === undefined ? 1 : 0 }),
-    "POST /runs/run-1/checkpoints/plan-questions": ({ body }: { body: unknown }) => { sent = body; return { accepted: true }; },
+    "POST /runs/run-1/checkpoints/plan-questions": ({ body }: { body: unknown }) => { return resolve(body); },
     "GET /runs": [],
     ...artifactRoutes("run-1"),
   });
@@ -176,4 +181,32 @@ describe("the plan questions' answers", () => {
     fireEvent.click(radio(questions, /Q-2 · low impact/u, "Switch to JSON."));
     expect(counter(questions)).toBe("1 of 3 answered");
   });
+});
+
+it.each([true, false])("locks answers and ignores repeat submits until the server responds (accepted %s)", async (accepted) => {
+  stubBrowser();
+  let finish: (ok: boolean) => void = () => { throw new Error("Missing response"); };
+  const { calls } = blockedRun(new Promise((resolve) => { finish = resolve; }));
+  visit("?run=run-1");
+  render(<App />);
+  const questions = await form();
+  const choice = radio(questions, /Q-2 · low impact/u, "Switch to JSON.");
+  const answer = within(questions).getByLabelText(/Q-3 · low impact/u) as HTMLTextAreaElement;
+  fireEvent.click(choice);
+  fireEvent.change(answer, { target: { value: "strict-ranges" } });
+  fireEvent.click(within(questions).getByRole("checkbox"));
+  fireEvent.submit(questions);
+  fireEvent.submit(questions);
+  expect(questions.querySelectorAll("input:enabled,textarea:enabled")).toHaveLength(0);
+  expect(calls.filter((call) => call.startsWith("POST "))).toHaveLength(1);
+  await act(async () => { finish(accepted); });
+  if (accepted) {
+    await waitFor(() => expect(screen.queryByRole("form", { name: "plan questions" })).toBeNull());
+    expect(sessionStorage.getItem(KEY)).toBeNull();
+  } else {
+    await screen.findByText(/That did not go through/u);
+    expect(questions.querySelectorAll("input:disabled,textarea:disabled")).toHaveLength(0);
+    expect(choice.checked).toBe(true);
+    expect(answer.value).toBe("strict-ranges");
+  }
 });
