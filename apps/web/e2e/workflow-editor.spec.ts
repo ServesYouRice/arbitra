@@ -309,3 +309,32 @@ test.describe("workflow canvas editing", () => {
     await shot(page, testInfo, "editor-06-saved-graph-completed");
   });
 });
+
+test("keyboard save commits the focused node ID and its edges", async ({ page, request }, testInfo) => {
+  const editor = await openEditor(page);
+  const graphId = "keyboard-id-" + testInfo.project.name;
+  await editor.getByLabel("graph id").fill(graphId);
+  await editor.getByRole("button", { name: "add human node" }).click();
+  await editor.getByLabel("checkpoint prompt").fill("Approve this plan?");
+  await editor.getByRole("button", { name: "remove edge verification to planner" }).click();
+  for (const [from, to] of [["verification", "human"], ["human", "planner"]] as const) {
+    await editor.getByLabel("connect from").fill(from);
+    await editor.getByLabel("connect to").fill(to);
+    await editor.getByRole("button", { name: "connect", exact: true }).click();
+  }
+  await nodeButton(editor, "human", "human").click();
+  const field = editor.getByLabel("node id");
+  let saves = 0;
+  page.on("request", (req) => { if (req.method() === "POST" && req.url().endsWith("/workflows")) saves++; });
+  await field.fill("planner");
+  await field.press("ControlOrMeta+s");
+  await expect(editor.getByText("node id planner is already used")).toBeVisible();
+  expect(saves).toBe(0);
+  await field.fill("signoff");
+  await field.press("ControlOrMeta+s");
+  await expect(editor.locator(".editor-dirty")).toContainText("no unsaved changes · version");
+  expect(saves).toBe(1);
+  const ref = JSON.parse(await editor.getByLabel("run configuration reference").innerText()) as { graph: { version: string } };
+  const saved = await (await request.get(`/workflows/${graphId}/versions/${ref.graph.version}`)).json() as { graph: { edges: unknown[] } };
+  expect(saved.graph.edges).toEqual(expect.arrayContaining([expect.objectContaining({ from: "verification", to: "signoff" }), expect.objectContaining({ from: "signoff", to: "planner" })]));
+});

@@ -237,3 +237,33 @@ describe("opening a workflow version", () => {
     expect(input).toHaveProperty("value", "two");
   });
 });
+
+it.each(["renamed", "", "auditor-a"])("handles the focused node ID draft %j on keyboard save", async (draft) => {
+  class Observer { observe() {} unobserve() {} disconnect() {} }
+  vi.stubGlobal("ResizeObserver", Observer);
+  const save = vi.fn(async (graph: AuthoredGraph) => ({ created: true, record: { graph, graphId: graph.id, version: "b".repeat(64) } }));
+  const api = { list: async () => ({ graphs: [], templates: [template, { ...template, id: "another" }] }), save,
+    validate: async () => ({ valid: true, version: "b".repeat(64), privileged: [], diagnostics: [] }) } as unknown as WorkflowApi;
+  const dirty = vi.fn();
+  render(<GraphEditor api={api} configurationId={null} onDirtyChange={dirty} />);
+  const editor = await screen.findByRole("region", { name: "workflow graph · editing audit-deep-copy" });
+  fireEvent.click(within(editor).getByRole("button", { name: /^deterministic node preflight/u }));
+  const input = within(editor).getByLabelText("node id");
+  input.focus();
+  fireEvent.change(input, { target: { value: draft } });
+  expect(dirty).toHaveBeenLastCalledWith(true);
+  expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+  fireEvent.keyDown(input, { key: "s", metaKey: true });
+  if (draft === "renamed") {
+    expect(save).toHaveBeenCalledOnce();
+    expect(save.mock.calls[0]?.[0]).toMatchObject({ entryNodeId: draft, edges: [{ from: draft, to: "auditor-a" }] });
+    await waitFor(() => expect(dirty).toHaveBeenLastCalledWith(false));
+  } else {
+    expect(save).not.toHaveBeenCalled();
+    expect(within(editor).getByText(/node id .*already used|node id cannot be empty/u)).toBeTruthy();
+    expect(input).toHaveProperty("value", draft);
+    fireEvent.change(within(editor).getByLabelText("start from"), { target: { value: "template:another" } });
+    fireEvent.click(within(editor).getByRole("button", { name: "open" }));
+    expect(await screen.findByRole("alertdialog")).toBeTruthy();
+  }
+});

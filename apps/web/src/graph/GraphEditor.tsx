@@ -4,6 +4,7 @@ import "./graph-editor.css";
 import { NODE_GLYPHS } from "@arbitra/schemas/glyphs";
 import { Background, Controls, ReactFlow, type Connection, type Edge, type Node, type ReactFlowInstance } from "@xyflow/react";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactElement } from "react";
+import { flushSync } from "react-dom";
 import { WorkflowApiError, type AuthoredGraph, type AuthoredNode, type ContextMode, type ContextTrust, type GraphListing, type GraphValidation, type GraphVersionRecord, type NodeKind, type WorkflowApi } from "../api/workflows.js";
 import { UnsavedChangesDialog } from "../controls/UnsavedChangesDialog.js";
 import { editorReducer, initialEditorState, isDirty, NODE_KINDS, parentVersionOf, type EditorAction, type EditorState, type GraphEdit, type NodePatch } from "./editor-model.js";
@@ -42,7 +43,9 @@ export function GraphEditor({ api, configurationId, preferredSource = null, onDi
   const [state, dispatch] = useReducer(reducer, null);
   const [source, setSource] = useState("");
   const [loadedSource, setLoadedSource] = useState("");
-  const [selection, setSelection] = useState<Selection>(null);
+  const [selection, select] = useState<Selection>(null);
+  const [draft, setDraft] = useState<string | null>(null);
+  const setSelection = useCallback((next: Selection) => { select(next); setDraft(null); }, []);
   const [validation, setValidation] = useState<ValidationState>({ result: null, pending: false, error: null });
   const [saveStatus, setSaveStatus] = useState<{ readonly kind: "saved" | "refused"; readonly text: string; readonly record?: GraphVersionRecord } | null>(null);
   const loadedGraph = useRef(0);
@@ -53,21 +56,24 @@ export function GraphEditor({ api, configurationId, preferredSource = null, onDi
   const region = useRef<HTMLElement>(null);
   const [connectFrom, setConnectFrom] = useState("");
   const [connectTo, setConnectTo] = useState("");
-  const dirty = state !== null && isDirty(state);
   const graph = state?.graph ?? null;
 
-  const current = useRef({ graph, dirty, loadedSource });
-  current.current = { graph, dirty, loadedSource };
+  const selectedNode = selection?.kind === "node" ? graph?.nodes.find(({ id }) => id === selection.id) : undefined;
+  const pendingId = selectedNode !== undefined && draft !== null && draft !== selectedNode.id ? draft : null;
+  const idError = pendingId === "" ? "node id cannot be empty" : graph?.nodes.some(({ id }) => id === pendingId) ? `node id ${pendingId} is already used` : null;
+  const dirty = state !== null && (isDirty(state) || pendingId !== null);
+  const current = useRef({ state, graph, dirty, loadedSource, pendingId });
+  current.current = { state, graph, dirty, loadedSource, pendingId };
   const applySource = useCallback((key: string, next: AuthoredGraph, version: string | null) => {
     loadedGraph.current++;
     setSaveStatus(null); setRefreshError(null); setSelection(null);
     dispatch({ type: "load", graph: next, version });
     setSource(key); setLoadedSource(key);
-  }, []);
+  }, [setSelection]);
 
   const load = useCallback(async (key: string, available: GraphListing): Promise<void> => {
     const request = ++loadTicket.current;
-    const before = current.current.graph;
+    const before = current.current;
     setListingError(null);
     const [type, first, second] = key.split(":");
     if (type === "template") {
@@ -80,7 +86,7 @@ export function GraphEditor({ api, configurationId, preferredSource = null, onDi
       try {
         const record = await api.version(first, second);
         if (request !== loadTicket.current) return;
-        if (current.current.dirty && current.current.graph !== before) setPendingSource({ key, record });
+        if (current.current.dirty && (current.current.graph !== before.graph || current.current.pendingId !== before.pendingId)) setPendingSource({ key, record });
         else applySource(key, record.graph, record.version);
       } catch (cause) {
         if (request !== loadTicket.current) return;
@@ -128,22 +134,31 @@ export function GraphEditor({ api, configurationId, preferredSource = null, onDi
   const edit = useCallback((change: GraphEdit, coalesce?: string): void => { setSaveStatus(null); dispatch({ type: "edit", edit: change, ...(coalesce === undefined ? {} : { coalesce }) }); }, []);
   const undo = (): void => { setSaveStatus(null); dispatch({ type: "undo" }); };
   const redo = (): void => { setSaveStatus(null); dispatch({ type: "redo" }); };
+  const commitId = (): void => {
+    if (selectedNode === undefined || pendingId === null || idError !== null) return;
+    edit({ type: "updateNode", id: selectedNode.id, patch: { id: pendingId } });
+    setSelection({ kind: "node", id: pendingId });
+  };
   const save = async (): Promise<void> => {
-    if (state === null || saving || !dirty) return;
+    if (state === null || saving || !dirty || idError !== null) return;
+    // The save acknowledgement compares graph identity, so submit the reducer's committed object.
+    if (pendingId !== null) flushSync(commitId);
+    const submitted = current.current.state;
+    if (submitted === null || !isDirty(submitted)) return;
     const generation = loadedGraph.current;
     setSaving(true);
     setRefreshError(null);
     try {
       let saved;
       try {
-        saved = await api.save(state.graph, parentVersionOf(state), configurationId);
+        saved = await api.save(submitted.graph, parentVersionOf(submitted), configurationId);
       } catch (cause) {
         if (loadedGraph.current === generation) setSaveStatus({ kind: "refused", text: `save refused · ${cause instanceof WorkflowApiError ? cause.code : message(cause)}` });
         return;
       }
       if (loadedGraph.current !== generation) return;
       const { record } = saved;
-      dispatch({ type: "saved", submitted: state.graph, graph: record.graph, version: record.version });
+      dispatch({ type: "saved", submitted: submitted.graph, graph: record.graph, version: record.version });
       const key = `saved:${record.graphId}:${record.version}`;
       setSource(key); setLoadedSource(key);
       setSaveStatus({ kind: "saved", text: `saved ${record.graphId} @ ${record.version}${saved.created ? "" : " · identical version already saved"}`, record });
@@ -186,7 +201,6 @@ export function GraphEditor({ api, configurationId, preferredSource = null, onDi
     return <section className="graph-region" aria-labelledby="graph-editor-title"><h2 className="panel-title" id="graph-editor-title">workflow graph · editing</h2>
       {listingError === null ? <p className="state" data-state="unexamined">loading saved graphs</p> : <p className="state" data-state="degraded" role="alert">workflow API unavailable · {listingError}</p>}</section>;
   }
-  const selectedNode = selection?.kind === "node" ? graph.nodes.find(({ id }) => id === selection.id) : undefined;
   const selectedEdge = selection?.kind === "edge" ? graph.edges.find(({ id }) => id === selection.id) : undefined;
   const diagnostics = validation.result?.diagnostics ?? [];
   const canConnect = graph.nodes.some(({ id }) => id === connectFrom) && graph.nodes.some(({ id }) => id === connectTo);
@@ -242,7 +256,7 @@ export function GraphEditor({ api, configurationId, preferredSource = null, onDi
       </div>
       <div className="editor-side">
         <section aria-labelledby="editor-inspector-title" className="editor-inspector"><h3 className="panel-title" id="editor-inspector-title">{selectedNode !== undefined ? `node inspector · ${selectedNode.id}` : selectedEdge !== undefined ? `edge inspector · ${selectedEdge.from} → ${selectedEdge.to}` : "inspector"}</h3>
-          {selectedNode !== undefined ? <NodeInspector key={selectedNode.id} node={selectedNode} entry={graph.entryNodeId === selectedNode.id} taken={graph.nodes.map(({ id }) => id)} onChange={(patch, field) => edit({ type: "updateNode", id: selectedNode.id, patch }, `${selectedNode.id}:${field}`)} onRename={(id) => { edit({ type: "updateNode", id: selectedNode.id, patch: { id } }); setSelection({ kind: "node", id }); }} onEntry={() => edit({ type: "setEntry", id: selectedNode.id })} />
+          {selectedNode !== undefined ? <NodeInspector key={selectedNode.id} node={selectedNode} entry={graph.entryNodeId === selectedNode.id} draftId={draft ?? selectedNode.id} setDraftId={setDraft} error={idError} commit={commitId} onChange={(patch, field) => edit({ type: "updateNode", id: selectedNode.id, patch }, `${selectedNode.id}:${field}`)} onEntry={() => edit({ type: "setEntry", id: selectedNode.id })} />
             : selectedEdge !== undefined ? <div className="editor-fields">
               <label>context mode<select aria-label="context mode" value={selectedEdge.context.policy.mode} onChange={(event) => edit({ type: "updateEdgeContext", id: selectedEdge.id, mode: event.target.value as ContextMode })}>{CONTEXT_MODES.map((mode) => <option key={mode}>{mode}</option>)}</select></label>
               <label>context trust<select aria-label="context trust" value={selectedEdge.context.policy.trust} onChange={(event) => edit({ type: "updateEdgeContext", id: selectedEdge.id, trust: event.target.value as ContextTrust })}>{CONTEXT_TRUST.map((trust) => <option key={trust}>{trust}</option>)}</select></label>
@@ -265,16 +279,16 @@ export function GraphEditor({ api, configurationId, preferredSource = null, onDi
   </section>;
 }
 
-function NodeInspector({ node, entry, taken, onChange, onRename, onEntry }: { readonly node: AuthoredNode; readonly entry: boolean; readonly taken: readonly string[]; readonly onChange: (patch: NodePatch, field: string) => void; readonly onRename: (id: string) => void; readonly onEntry: () => void }): ReactElement {
-  const [draftId, setDraftId] = useState(node.id);
-  const conflict = draftId !== node.id && taken.includes(draftId);
-  const commit = (): void => { if (draftId !== node.id && draftId !== "" && !conflict) onRename(draftId); };
+function NodeInspector({ node, entry, draftId, setDraftId, error, commit, onChange, onEntry }: {
+  readonly node: AuthoredNode; readonly entry: boolean; readonly draftId: string; readonly setDraftId: (id: string) => void;
+  readonly error: string | null; readonly commit: () => void; readonly onChange: (patch: NodePatch, field: string) => void; readonly onEntry: () => void;
+}): ReactElement {
   const config = node.config ?? {};
   const text = (key: string): string => typeof config[key] === "string" ? config[key] as string : "";
   return <div className="editor-fields">
     <p>kind · <span aria-hidden="true" style={{ color: `var(${NODE_GLYPHS[node.kind].token})` }}>{NODE_GLYPHS[node.kind].glyph}</span> {node.kind}{entry ? " · entry node" : ""}</p>
-    <label>node id<input aria-describedby={conflict ? "node-id-conflict" : undefined} aria-label="node id" value={draftId} onBlur={commit} onChange={(event) => setDraftId(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); commit(); } }} /></label>
-    {conflict ? <p className="state" data-state="refuted" id="node-id-conflict">node id {draftId} is already used</p> : null}
+    <label>node id<input aria-invalid={error !== null} aria-describedby={error !== null ? "node-id-conflict" : undefined} aria-label="node id" value={draftId} onBlur={commit} onChange={(event) => setDraftId(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); commit(); } }} /></label>
+    {error !== null ? <p className="state" role="alert" data-state="refuted" id="node-id-conflict">{error}</p> : null}
     <label>label<input aria-label="label" value={node.label} onChange={(event) => onChange({ label: event.target.value }, "label")} /></label>
     <label>objective<input aria-label="objective" value={node.goal.objective} onChange={(event) => onChange({ objective: event.target.value }, "objective")} /></label>
     {node.kind === "loop" ? <label>loop maximum<input aria-label="loop maximum" min="1" type="number" value={node.maximum ?? 1} onChange={(event) => onChange({ maximum: Number(event.target.value) }, "maximum")} /></label> : null}
