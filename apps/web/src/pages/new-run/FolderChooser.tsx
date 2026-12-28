@@ -23,6 +23,7 @@ export function FolderChooser({ typed, onChoose, onClose }: { readonly typed: st
   const [failure, setFailure] = useState<string | null>(null);
   const [opening, setOpening] = useState(true);
   const [slow, setSlow] = useState(false);
+  const pathField = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const chooseButton = useRef<HTMLButtonElement>(null);
@@ -40,7 +41,7 @@ export function FolderChooser({ typed, onChoose, onClose }: { readonly typed: st
     try {
       const next = await runs.folders(request);
       if (mine !== ticket.current) return;
-      if (choose) { onChoose(asField(next.path)); return; }
+      if (choose && pathField.current?.value === before) { onChoose(asField(next.path)); return; }
       entered.current = enter;
       setListing(next); setCurrent(Math.max(0, next.folders.findIndex((folder) => folder.path === next.near)));
       // What the person has typed since then stays.
@@ -102,7 +103,7 @@ export function FolderChooser({ typed, onChoose, onClose }: { readonly typed: st
         <p className="note" id="chooser-how">Open the project's folder, or paste its path. Then choose it.</p>
       </div>
       <form className="chooser__path" onSubmit={(event) => { event.preventDefault(); if (written !== "") void open({ path: written }); }}>
-        <input aria-label="folder path" spellCheck={false} value={path} onChange={(event) => setPath(event.target.value)} />
+        <input ref={pathField} aria-label="folder path" spellCheck={false} value={path} onChange={(event) => setPath(event.target.value)} />
         <button className="button" disabled={written === ""} type="submit">Open</button>
       </form>
       {failure === null ? null : <p className="state" data-state="degraded" role="alert">{folderFailure(failure)}</p>}

@@ -232,3 +232,27 @@ describe("the folder chooser", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
+
+it.each([true, false])("chooses a checked folder only while its path is current (edited: %s)", async edited => {
+  let release: (value: unknown) => void = () => undefined;
+  const held = new Promise(resolve => { release = resolve; });
+  const { dialog, asked } = await browse("", request => request.path === "/typed" ? held : answer(request));
+  await within(dialog).findByRole("button", { name: "Projects" });
+  fireEvent.change(path(dialog), { target: { value: "/typed" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Choose “typed”" }));
+  await waitFor(() => expect(asked.at(-1)).toEqual({ path: "/typed" }));
+  const projects = HOME + "\\Projects";
+  const editedPath = projects + "\\notes";
+  if (edited) fireEvent.change(path(dialog), { target: { value: editedPath } });
+  release(listing(projects));
+  if (edited) {
+    await waitFor(() => expect(folders(dialog)).toEqual(["notes", "web app"]));
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(field().value).toBe("");
+    expect(path(dialog).value).toBe(editedPath);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Choose “notes”" }));
+  }
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(field().value).toBe(edited ? editedPath : projects);
+  expect(asked.filter(request => request.path === "/typed")).toHaveLength(1);
+});
