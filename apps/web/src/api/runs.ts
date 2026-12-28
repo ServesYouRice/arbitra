@@ -1,3 +1,4 @@
+import type { HelperModel } from "./settings.js";
 import { useEffect, useRef, useState } from "react";
 import type { FolderListing, FolderPlaces, FolderPlacesRequest, FolderRequest } from "@arbitra/schemas/repository-folders.js";
 import type { RunProgress } from "@arbitra/schemas/run-progress.js";
@@ -156,7 +157,7 @@ export class RunApi {
   planOutline(runId: string): Promise<PlanOutline> { return this.request(`/handoff/runs/${encodeURIComponent(runId)}/outline`); }
   /** What the executing agent recorded in the saved plan's results.json; null until it has. */
   /** Asks the run helper's model for the short summary's sentences (`POST /helper/runs/:id/short-summary`); they arrive as the run's `short-summary` artifact. */
-  writeShortSummary(runId: string): Promise<{ readonly status: "writing" }> { return this.request(`/helper/runs/${encodeURIComponent(runId)}/short-summary`, { method: "POST" }); }
+  writeShortSummary(runId: string, recipient: HelperModel): Promise<{ readonly status: "writing" }> { return this.request(`/helper/runs/${encodeURIComponent(runId)}/short-summary`, { method: "POST", body: JSON.stringify({ recipient }) }); }
   planResults(runId: string): Promise<{ readonly results: PlanResultRecord | null }> { return this.request(`/handoff/runs/${encodeURIComponent(runId)}/results`); }
   selectedRepository(): Promise<{ readonly repository: string }> { return this.request("/repositories/selected"); }
   /** The folders inside one folder of this computer, for the folder chooser; without a path, those where it opens. */

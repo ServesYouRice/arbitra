@@ -8,7 +8,7 @@ import { runConfigSchema } from "@arbitra/schemas/config.js";
 import { providerExecutionSchema } from "@arbitra/schemas/provider-execution.js";
 import { HelperCalls, helperProvider, helperRoute } from "../src/helper-calls.js";
 import { RunStore, runsDirectoryOf } from "../src/run-store.js";
-import { HELPER_TRANSPORTS } from "../src/run-helper.js";
+import { DEFAULT_HELPER_MODEL, HELPER_TRANSPORTS } from "../src/run-helper.js";
 import { ShortSummaries } from "../src/short-summaries.js";
 import { parseShortSummary, rankIssues, sentence, SHORT_SUMMARY_KIND, shortSummaryInput, type ShortSummaryRecord, type SummaryIssue } from "../src/short-summary.js";
 
@@ -209,6 +209,23 @@ describe("writing a finished run's short summary", () => {
     expect(sent).toHaveLength(1);
   });
 
+  it("refuses a stale manual recipient before writing and pins a match through dispatch", async () => {
+    const store = await finishedRun();
+    const summaries = writer();
+    const changed = { transport: "codex-cli", modelId: "gpt-6.2-sol" };
+    const model = vi.spyOn(HelperCalls.prototype, "model").mockResolvedValue(changed);
+    try {
+      await expect(summaries.ask(runId, DEFAULT_HELPER_MODEL)).rejects.toMatchObject({ statusCode: 409 });
+      expect(sent).toHaveLength(0);
+      expect(await summaryEvents(store)).toEqual([]);
+      model.mockClear().mockResolvedValueOnce(DEFAULT_HELPER_MODEL);
+      await summaries.ask(runId, DEFAULT_HELPER_MODEL);
+      await summaries.idle(runId);
+      expect(sent[0]?.modelId).toBe(DEFAULT_HELPER_MODEL.modelId);
+      expect(model).toHaveBeenCalledTimes(1);
+    } finally { model.mockRestore(); }
+  });
+
   it("pins the authorised helper model if settings change before dispatch", async () => {
     await finishedRun();
     const model = vi.spyOn(HelperCalls.prototype, "model")
@@ -230,7 +247,7 @@ describe("writing a finished run's short summary", () => {
     await summaries.idle(runId);
     expect(sent).toHaveLength(0);
     expect(await summaryEvents(store)).toEqual([]);
-    expect(await summaries.ask(runId)).toEqual({ status: "writing" });
+    expect(await summaries.ask(runId, DEFAULT_HELPER_MODEL)).toEqual({ status: "writing" });
     await summaries.idle(runId);
     expect(sent).toHaveLength(1);
     expect(await recorded(store)).toMatchObject({ trigger: "asked", outcome: { status: "written" } });
@@ -266,7 +283,7 @@ describe("writing a finished run's short summary", () => {
     await summaries.idle(runId);
     expect(sent).toHaveLength(0);
     expect(await summaryEvents(store)).toEqual([]);
-    expect(await summaries.ask(runId)).toEqual({ status: "writing" });
+    expect(await summaries.ask(runId, DEFAULT_HELPER_MODEL)).toEqual({ status: "writing" });
     await summaries.idle(runId);
     expect(sent).toHaveLength(1);
     expect(await recorded(store)).toMatchObject({ trigger: "asked", outcome: { status: "written" } });
@@ -300,7 +317,7 @@ describe("writing a finished run's short summary", () => {
     await summaries.idle(runId);
     expect(sent).toHaveLength(automatic ? 1 : 0);
     if (!automatic) {
-      await summaries.ask(runId);
+      await summaries.ask(runId, { transport: helperTransport, modelId: "test-model" });
       await summaries.idle(runId);
       expect(sent).toHaveLength(1);
     }
@@ -311,7 +328,7 @@ describe("writing a finished run's short summary", () => {
     const summaries = writer();
     await summaries.completed(runId);
     expect(sent).toHaveLength(0);
-    await summaries.ask(runId);
+    await summaries.ask(runId, DEFAULT_HELPER_MODEL);
     await summaries.idle(runId);
     expect(sent).toHaveLength(1);
   });
@@ -350,12 +367,12 @@ describe("writing a finished run's short summary", () => {
 
   it("writes it when asked, and refuses a run that is not done or is being written now", async () => {
     const store = await finishedRun("scripted");
-    await expect(writer({ state: "FAILED" }).ask(runId)).rejects.toMatchObject({ statusCode: 409 });
+    await expect(writer({ state: "FAILED" }).ask(runId, DEFAULT_HELPER_MODEL)).rejects.toMatchObject({ statusCode: 409 });
     const summaries = writer();
-    expect(await summaries.ask(runId)).toEqual({ status: "writing" });
+    expect(await summaries.ask(runId, DEFAULT_HELPER_MODEL)).toEqual({ status: "writing" });
     // The writing is recorded before the answer, so the page that asked sees it.
     expect(await summaryEvents(store)).toContain("writing");
-    await expect(summaries.ask(runId)).rejects.toMatchObject({ statusCode: 409 });
+    await expect(summaries.ask(runId, DEFAULT_HELPER_MODEL)).rejects.toMatchObject({ statusCode: 409 });
     await summaries.idle(runId);
     expect(await recorded(store)).toMatchObject({ trigger: "asked", outcome: { status: "written" } });
   });
@@ -364,14 +381,14 @@ describe("writing a finished run's short summary", () => {
     const store = await finishedRun();
     answer = () => ({ structured: { issues: [{ issueId: "C-9", whatCanGoWrong: "Something else entirely breaks here.", whoCanTrigger: "Anyone at all can trigger it." }] } });
     const summaries = writer();
-    await summaries.ask(runId);
+    await summaries.ask(runId, DEFAULT_HELPER_MODEL);
     expect(await summaries.idle(runId)).toMatchObject({ outcome: { status: "failed", code: "SHORT_SUMMARY_ISSUE_UNKNOWN", detail: expect.stringContaining("C-9") }, model: { modelId: "claude-opus-5-5" } });
     expect(await recorded(store)).not.toHaveProperty("outcome.sentences");
     answer = () => { throw new Error("connection reset"); };
-    await summaries.ask(runId);
+    await summaries.ask(runId, DEFAULT_HELPER_MODEL);
     expect(await summaries.idle(runId)).toMatchObject({ outcome: { status: "failed", code: expect.stringMatching(/^HELPER_CALL_FAILED/u) } });
     answer = () => ({ text: "not json", structured: null });
-    await summaries.ask(runId);
+    await summaries.ask(runId, DEFAULT_HELPER_MODEL);
     expect(await summaries.idle(runId)).toMatchObject({ outcome: { status: "failed", code: "HELPER_CALL_NOT_JSON" } });
     expect(await summaryEvents(store)).toEqual(["writing", "failed", "writing", "failed", "writing", "failed"]);
   });
@@ -386,7 +403,7 @@ describe("writing a finished run's short summary", () => {
       return { ...await reply(request, signal), usage: { inputTokens: 100, outputTokens, cacheReadTokens: null, cacheWriteTokens: null } };
     };
     const summaries = writer();
-    await summaries.ask(runId);
+    await summaries.ask(runId, DEFAULT_HELPER_MODEL);
     await summaries.idle(runId);
     expect(await recorded(store)).toMatchObject({ outcome: { status: "written" }, usage: { outputTokens: 8_000 } });
   });
@@ -400,11 +417,11 @@ describe("writing a finished run's short summary", () => {
     });
     const summaries = writer();
     try {
-      await summaries.ask(runId);
+      await summaries.ask(runId, DEFAULT_HELPER_MODEL);
       await summaries.idle(runId);
       expect(await summaryEvents(store)).toEqual(["writing", "failed"]);
     } finally { spy.mockRestore(); }
-    await summaries.ask(runId);
+    await summaries.ask(runId, DEFAULT_HELPER_MODEL);
     await summaries.idle(runId);
     expect(await summaryEvents(store)).toEqual(["writing", "failed", "writing", "written"]);
   });
@@ -416,13 +433,13 @@ describe("writing a finished run's short summary", () => {
       signal.addEventListener("abort", () => { aborted = true; reject(new TransportError("CANCELLED", "stopped", false)); }, { once: true });
     });
     const summaries = writer();
-    await summaries.ask(runId);
+    await summaries.ask(runId, DEFAULT_HELPER_MODEL);
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     await summaries.close();
     expect(aborted).toBe(true);
     expect(await summaryEvents(store)).toEqual(["writing", "failed"]);
     expect(await recorded(store)).toMatchObject({ outcome: { status: "failed", code: "HELPER_CALL_FAILED:CANCELLED" } });
-    await expect(summaries.ask(runId)).rejects.toMatchObject({ statusCode: 409 });
+    await expect(summaries.ask(runId, DEFAULT_HELPER_MODEL)).rejects.toMatchObject({ statusCode: 409 });
     await summaries.completed(runId);
     expect(sent).toHaveLength(1);
   });
@@ -439,7 +456,7 @@ describe("writing a finished run's short summary", () => {
     await finishedRun();
     answer = () => { throw new TransportError(code, message, false); };
     const summaries = writer();
-    await summaries.ask(runId);
+    await summaries.ask(runId, DEFAULT_HELPER_MODEL);
     expect(await summaries.idle(runId)).toMatchObject({ outcome: { status: "failed", code: expected } });
   });
 

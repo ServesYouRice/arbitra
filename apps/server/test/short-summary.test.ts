@@ -1,3 +1,4 @@
+import { DEFAULT_HELPER_MODEL } from "@arbitra/runtime/run-helper.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,7 +41,13 @@ describe("the short summary's route", () => {
     // A scripted run sent the project to no vendor, so nothing was written by itself.
     expect(await summaryOf(run.runId)).toBeNull();
     const before = runtime.calls.filter((call) => call === "short-summary").length;
-    const asked = await app.inject({ method: "POST", url: `/helper/runs/${run.runId}/short-summary` });
+    const url = `/helper/runs/${run.runId}/short-summary`;
+    expect((await app.inject({ method: "POST", url })).statusCode).toBe(400);
+    expect((await app.inject({ method: "POST", url, payload: { recipient: { modelId: 7 } } })).statusCode).toBe(400);
+    const stale = await app.inject({ method: "POST", url, payload: { recipient: { ...DEFAULT_HELPER_MODEL, modelId: "changed" } } });
+    expect(stale.statusCode).toBe(409);
+    expect(runtime.calls.filter((call) => call === "short-summary")).toHaveLength(before);
+    const asked = await app.inject({ method: "POST", payload: { recipient: DEFAULT_HELPER_MODEL }, url: `/helper/runs/${run.runId}/short-summary` });
     expect(asked.statusCode).toBe(202);
     expect(asked.json()).toEqual({ status: "writing" });
     await runtime.summaries.idle(run.runId);
@@ -60,10 +67,10 @@ describe("the short summary's route", () => {
 
   it("refuses a run that is not a finished Audit, and one it does not know", async () => {
     const feature = await runtime.start("feature-blocked");
-    const refused = await app.inject({ method: "POST", url: `/helper/runs/${feature.runId}/short-summary` });
+    const refused = await app.inject({ method: "POST", payload: { recipient: DEFAULT_HELPER_MODEL }, url: `/helper/runs/${feature.runId}/short-summary` });
     expect(refused.statusCode).toBe(409);
     expect(refused.json<{ message: string }>().message).toMatch(/^SHORT_SUMMARY_RUN_NOT_DONE/u);
-    const unknown = await app.inject({ method: "POST", url: "/helper/runs/run-nothing-here/short-summary" });
+    const unknown = await app.inject({ method: "POST", payload: { recipient: DEFAULT_HELPER_MODEL }, url: "/helper/runs/run-nothing-here/short-summary" });
     expect(unknown.statusCode).toBe(404);
   });
 });

@@ -9,7 +9,7 @@ import { SUMMARY_WRITES_MS } from "../../src/api/runs.js";
 import type { RunEvent } from "../../src/api/sse.js";
 import { App } from "../../src/app/App.js";
 import { ARTIFACT_CONTENT } from "../views/fixtures.js";
-import { address, stubBrowser, stubControlPlane, visit } from "../support.js";
+import { address, json, stubBrowser, stubControlPlane, visit } from "../support.js";
 import { artifactRoutes, metrics, overview, resource } from "./fixtures.js";
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); visit(""); });
@@ -125,4 +125,29 @@ describe("the issues to worry about first", () => {
     expect(within(worry).getByText(/^SHORT_SUMMARY_ISSUE_UNKNOWN · /u).closest("details")).not.toBeNull();
     expect(within(worry).getByRole("button", { name: "Write them again" })).toBeTruthy();
   });
+});
+
+it("refreshes a stale summary recipient without resending the request", async () => {
+  const bodies: unknown[] = [];
+  const changed = { transport: "codex-cli", modelId: "gpt-6.2-sol" };
+  open(null, {
+    "GET /settings": () => bodies.length ? { helper: { ...SETTINGS.helper, model: changed } } : SETTINGS,
+    "POST /helper/runs/run-1/short-summary": ({ body }: { body: unknown }) => {
+      bodies.push(body);
+      return json({ message: "SHORT_SUMMARY_RECIPIENT_CHANGED" }, 409);
+    },
+  });
+  const button = await screen.findByRole("button", { name: "Write two sentences for each" });
+  await waitFor(() => expect(button).toHaveProperty("disabled", false));
+  fireEvent.click(button);
+  await waitFor(() => expect(bodies).toEqual([{ recipient: SETTINGS.helper.model }]));
+  await screen.findByText(/through Codex/u);
+  expect(bodies).toHaveLength(1);
+});
+
+it("disables summary requests when settings cannot identify the recipient", async () => {
+  open(null, { "GET /settings": () => json({ message: "unavailable" }, 503) });
+  const button = await screen.findByRole("button", { name: "Write two sentences for each" });
+  await screen.findByText(/could not load the helper model/iu);
+  expect(button).toHaveProperty("disabled", true);
 });

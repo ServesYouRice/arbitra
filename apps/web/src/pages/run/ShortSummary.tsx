@@ -70,7 +70,8 @@ function placeFacts(place: RankedIssue, finders: number | null, scripted: boolea
  */
 function Sentences({ runId, record: written, places, events, onChanged }: { readonly runId: string; readonly record: ShortSummaryRecord | null; readonly places: number; readonly events: readonly RunEvent[]; readonly onChanged: () => void }): ReactElement {
   const apis = useApis();
-  const settings = useLoaded("settings", () => apis.settings.load());
+  const [revision, setRevision] = useState(0);
+  const settings = useLoaded(`summary-helper:${revision}`, () => apis.settings.load());
   const [asking, setAsking] = useState<"idle" | "asking" | { readonly error: string }>("idle");
   const [askedAt, setAskedAt] = useState<number | null>(null);
   const beforeAsk = useRef(0);
@@ -84,16 +85,25 @@ function Sentences({ runId, record: written, places, events, onChanged }: { read
     if ((summaryEvents.length > beforeAsk.current && last?.status !== "writing") || (askedAt !== null && now - askedAt >= SUMMARY_WRITES_MS)) setAsking("idle");
   }, [asking, askedAt, now, last?.status, summaryEvents.length]);
   const writing = asking === "asking" || last?.status === "writing" && Number.isFinite(at) && now - at < SUMMARY_WRITES_MS;
-  const helper = settings.value?.helper.model ?? null;
+  const helper = settings.loading || settings.error !== null ? null : settings.value?.helper.model ?? null;
   const by = (model: { readonly transport: string; readonly modelId: string } | null | undefined): string => model == null ? "the run helper's model" : `${modelName(model.modelId)} through ${routeWord(model.transport)}`;
   const ask = (): void => {
+    if (helper === null || writing) return;
     beforeAsk.current = summaryEvents.length;
     setAskedAt(Date.now());
     setAsking("asking");
-    void apis.runs.writeShortSummary(runId).then(() => { onChanged(); }, (cause: unknown) => setAsking({ error: cause instanceof Error ? cause.message : String(cause) }));
+    void apis.runs.writeShortSummary(runId, helper).then(() => { onChanged(); }, (cause: unknown) => {
+      const error = cause instanceof Error ? cause.message : String(cause);
+      if (error.startsWith("SHORT_SUMMARY_RECIPIENT_CHANGED")) {
+        setRevision((value) => value + 1);
+        setAsking({ error: "The helper model changed. Check the recipient and ask again." });
+      } else setAsking({ error });
+    });
   };
-  const button = (label: string) => <button className="link-button more-link" type="button" disabled={writing} onClick={ask}>{label}</button>;
-  const sends = <>It sends the records of {places === 1 ? "this issue" : `these ${places} issues`}, not the project's code, to {by(helper)}, the run helper's model in Settings.</>;
+  const button = (label: string) => <button className="link-button more-link" type="button" disabled={writing || helper === null} onClick={ask}>{label}</button>;
+  const sends = helper !== null
+    ? <>It sends the records of {places === 1 ? "this issue" : `these ${places} issues`}, not the project's code, to {by(helper)}, the run helper's model in Settings.</>
+    : settings.loading ? "Loading the helper model…" : <>Could not load the helper model. <button className="link-button" type="button" onClick={() => setRevision((value) => value + 1)}>Retry</button></>;
   const refused = typeof asking === "object" ? <p className="state" data-state="degraded">The sentences could not be asked for ({asking.error}).</p> : null;
   if (writing) return <p className="note" role="status">{by(helper ?? written?.model)} is writing two sentences for each, from their records; the titles stand until then.</p>;
   if (written?.outcome.status === "written") return <p className="note worry-note">Each issue's two sentences are {by(written.model)}'s reading of its record, written {formatTime(written.at)} and checked by arbitra to name only these issues; the evidence is in the issue.</p>;

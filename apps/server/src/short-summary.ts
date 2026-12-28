@@ -1,3 +1,4 @@
+import { HELPER_TRANSPORTS, type HelperModel } from "@arbitra/runtime/run-helper.js";
 import type { FastifyInstance } from "fastify";
 import type { ShortSummaries } from "@arbitra/runtime/short-summaries.js";
 
@@ -10,5 +11,12 @@ import type { ShortSummaries } from "@arbitra/runtime/short-summaries.js";
  * written now.
  */
 export function registerShortSummaryRoutes(app: FastifyInstance, summaries: ShortSummaries): void {
-  app.post<{ Params: { runId: string } }>("/helper/runs/:runId/short-summary", async (request, reply) => await reply.code(202).send(await summaries.ask(request.params.runId)));
+  app.post<{ Params: { runId: string }; Body: { recipient?: Partial<HelperModel> } }>("/helper/runs/:runId/short-summary", async (request, reply) => {
+    const { transport, modelId } = request.body?.recipient ?? {};
+    if (typeof transport !== "string" || !HELPER_TRANSPORTS.has(transport) || typeof modelId !== "string" || !/^[^\s\0]{1,200}$/u.test(modelId)) {
+      return reply.code(400).send({ message: "SHORT_SUMMARY_RECIPIENT_REQUIRED" });
+    }
+    const result = await summaries.ask(request.params.runId, { transport, modelId });
+    return reply.code(202).send(result);
+  });
 }

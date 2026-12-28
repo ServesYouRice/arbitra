@@ -56,3 +56,24 @@ test("the run page recovers from a lost event connection without reloading", asy
   await expect(page.getByText(/Reconnecting automatically/u)).toHaveCount(0);
   await expect(page.getByRole("region", { name: /^Issues · /u })).toBeVisible();
 });
+
+test("the summary waits for confirmation after the displayed recipient changes", async ({ page, request }) => {
+  const id = await createRun(request, "audit");
+  const path = "**/settings";
+  await page.route(path, (route) => route.fulfill({ json: { helper: {
+    autoResume: true, model: { transport: "codex-cli", modelId: "gpt-6.2-sol" },
+  } } }));
+  await open(page, id, "summary");
+  const panel = page.getByRole("region", { name: "Worry about first" });
+  await expect(panel).toContainText("through Codex");
+  await page.unroute(path);
+  const write = panel.getByRole("button", { name: "Write two sentences for each" });
+  const reply = page.waitForResponse((response) => response.url().endsWith("/short-summary") && response.request().method() === "POST");
+  await write.click();
+  expect((await reply).status()).toBe(409);
+  await expect(panel).toContainText("The helper model changed");
+  await expect(panel).toContainText("through Claude Code");
+  await expect(panel.locator("[data-sentences]")).toHaveCount(0);
+  await write.click();
+  await expect(panel.locator("[data-sentences]")).toHaveCount(3);
+});

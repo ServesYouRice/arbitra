@@ -90,7 +90,7 @@ export class ShortSummaries {
    * A person asked for the summary. Returns once the writing has started and its event is recorded, so the page that
    * asked sees it; refuses a run that is not a finished Audit, or one whose summary is being written now.
    */
-  async ask(runId: string): Promise<{ readonly status: "writing" }> {
+  async ask(runId: string, recipient: HelperModel): Promise<{ readonly status: "writing" }> {
     if (this.#writing.has(runId)) throw new ShortSummaryRefused(409, "SHORT_SUMMARY_BEING_WRITTEN: the sentences for this run are being written now");
     let state: string;
     try { ({ state } = await this.#orchestrator.status(runId)); }
@@ -98,7 +98,11 @@ export class ShortSummaries {
     if (state !== "COMPLETED") throw new ShortSummaryRefused(409, `SHORT_SUMMARY_RUN_NOT_DONE: the run is ${state}; the sentences are written for a finished Audit`);
     const source = await this.#source(runId);
     if (source === null) throw new ShortSummaryRefused(409, "SHORT_SUMMARY_NO_ISSUES: the run recorded no issues to describe");
-    await this.#begin(runId, "asked", source);
+    const model = await this.#calls.model();
+    if (model.transport !== recipient.transport || model.modelId !== recipient.modelId) {
+      throw new ShortSummaryRefused(409, "SHORT_SUMMARY_RECIPIENT_CHANGED: check the current helper model before asking again");
+    }
+    await this.#begin(runId, "asked", source, model);
     return { status: "writing" };
   }
 
@@ -134,7 +138,7 @@ export class ShortSummaries {
     return false;
   }
 
-  async #begin(runId: string, trigger: ShortSummaryRecord["trigger"], source: SummarySource, model?: HelperModel): Promise<void> {
+  async #begin(runId: string, trigger: ShortSummaryRecord["trigger"], source: SummarySource, model: HelperModel): Promise<void> {
     if (this.#controller.signal.aborted) throw new ShortSummaryRefused(409, "SHORT_SUMMARY_CLOSED: the server is stopping");
     if (this.#writing.has(runId)) return;
     const store = this.#store(runId);
@@ -156,20 +160,20 @@ export class ShortSummaries {
   }
 
   /** The ranked issues' sentences, or why there are none. Never throws. */
-  async #write(base: Pick<ShortSummaryRecord, "schemaVersion" | "issueSetId" | "places" | "trigger">, source: SummarySource, selectedModel?: HelperModel): Promise<ShortSummaryRecord> {
+  async #write(base: Pick<ShortSummaryRecord, "schemaVersion" | "issueSetId" | "places" | "trigger">, source: SummarySource, selectedModel: HelperModel): Promise<ShortSummaryRecord> {
     if (base.places.length === 0) return Object.freeze({ ...base, at: this.#iso(), outcome: { status: "nothing_to_describe" as const } });
     const ids = base.places.map(({ candidateId }) => candidateId);
     try {
       const answer = await this.#calls.ask<readonly IssueSentences[]>({
-        ...(selectedModel === undefined ? {} : { model: selectedModel }), signal: this.#controller.signal, purpose: `short-summary/${source.issueSetId}`, protocol: SHORT_SUMMARY_PROTOCOL, responseSchema: SHORT_SUMMARY_SCHEMA, maximumOutputTokens: MAXIMUM_OUTPUT_TOKENS,
+        model: selectedModel, signal: this.#controller.signal, purpose: `short-summary/${source.issueSetId}`, protocol: SHORT_SUMMARY_PROTOCOL, responseSchema: SHORT_SUMMARY_SCHEMA, maximumOutputTokens: MAXIMUM_OUTPUT_TOKENS,
         input: shortSummaryInput(base.places, source.issues, source.places), parse: (value) => parseShortSummary(value, ids),
       });
       return Object.freeze({ ...base, at: this.#iso(), outcome: { status: "written" as const, sentences: answer.value }, model: answer.model, protocol: answer.protocol, usage: answer.usage });
     } catch (error) {
       const failed = error instanceof HelperCallError ? error : null;
-      const model = failed?.model ?? await this.#calls.model().catch(() => null);
+      const model = failed?.model ?? selectedModel;
       return Object.freeze({ ...base, at: this.#iso(), outcome: { status: "failed" as const, code: failed?.code ?? "SHORT_SUMMARY_FAILED", detail: (error instanceof Error ? error.message : String(error)).slice(0, 600) },
-        ...(model === null ? {} : { model }), ...(failed === null ? {} : { usage: failed.usage }) });
+        model, ...(failed === null ? {} : { usage: failed.usage }) });
     }
   }
 
