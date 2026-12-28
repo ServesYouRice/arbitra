@@ -122,9 +122,12 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
     return () => { visit.current = null; };
   }, [address]);
   const ticket = useRef(0);
+  // A discarded check can need a retry even when editing leave-outs did not change the key.
+  const [retryTicket, setRetryTicket] = useState<number | null>(null);
   const listed = useRef<{ readonly repository: string; readonly files: readonly ReadFile[] } | null>(null);
   // While Start checks the lineup, a check waiting for typing to pause does not run: it would make Start's stale.
   const starting = useRef(false);
+  const deferredCheck = useRef<number | null>(null);
   // New run opens on Just go: the project, what arbitra chose and why, and Start. Changing a choice opens the full form
   // with the choices in it, at the section asked for.
   const [quick, setQuick] = useState(from === null && graph === null);
@@ -208,11 +211,16 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
     if (path === "" || loadedRef.current === null) return null;
     const value = draftRef.current;
     const current = ++ticket.current;
+    const stale = (): boolean => {
+      if (current !== ticket.current || loadedRef.current === null) return true;
+      if (draftRef.current === value && repositoryRef.current.trim() === path) return false;
+      setRetryTicket(current);
+      return true;
+    };
     setChecking(true); setCheckError(null);
     try {
       const result = await apis.runs.preflight(value, path);
-      // A newer check, or a change made while this one read the project, is checked again.
-      if (current !== ticket.current || loadedRef.current === null || draftRef.current !== value || repositoryRef.current.trim() !== path) return null;
+      if (stale()) return null;
       const next = applyCheck(result, value);
       // What the check sets is the lineup's own: it leaves an unedited page unedited.
       const start = loadedRef.current;
@@ -225,17 +233,23 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
       setCheck(checked);
       return checked;
     } catch (cause) {
-      if (current === ticket.current) { setCheck(null); setCheckError(message(cause)); }
+      if (!stale()) { setCheck(null); setCheckError(message(cause)); }
       return null;
     } finally { if (current === ticket.current) setChecking(false); }
   };
   const wholeList = check !== null && check.repository === project && check.result.estimate?.read?.complete === true;
   const key = project === "" || loaded === null ? null : checkKey(draft, project, wholeList);
   useEffect(() => {
-    if (key === null || check?.key === key) return;
-    const timer = setTimeout(() => { if (!starting.current) void runCheck(); }, CHECK_DELAY_MS);
+    const scheduled = ticket.current;
+    if (key === null || (check?.key === key && retryTicket !== scheduled)) return;
+    // Starting any newer check consumes this retry. A stale Start schedules its own retry on settlement.
+    const timer = setTimeout(() => {
+      if (scheduled !== ticket.current) return;
+      if (starting.current) deferredCheck.current = scheduled;
+      else void runCheck();
+    }, CHECK_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [key]);
+  }, [key, retryTicket]);
 
   // A leave-out the person took away is theirs from then on. A project has folders of its own: the `spec` folder of one is
   // not the `spec` of the next, and the next project's tests are left out or ticked in afresh.
@@ -316,7 +330,11 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
     setBusy("starting");
     // What the page shows now: Start checks the project again, and other files than these are shown before they are sent.
     const shown = check === null ? null : shownSelection(check, draft, project);
-    const checked = await runCheck().finally(() => { starting.current = false; setBusy(null); });
+    const checked = await runCheck().finally(() => {
+      starting.current = false; setBusy(null);
+      if (deferredCheck.current === ticket.current) setRetryTicket(ticket.current);
+      deferredCheck.current = null;
+    });
     if (checked === null || !startable(checked.result, checked.draft)) return;
     const edited = (): boolean => draftRef.current !== checked.draft || repositoryRef.current.trim() !== checked.repository;
     const selection = shownSelection(checked, checked.draft, checked.repository);

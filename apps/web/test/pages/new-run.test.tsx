@@ -1605,3 +1605,51 @@ it("keeps reviews enabled while editing review rounds and restores invalid input
   expect(screen.queryByLabelText("review rounds")).toBeNull();
   expect(screen.queryByLabelText("who reviews")).toBeNull();
 });
+
+it.each(["leave-outs", "Start", "failed Start", "switch lineup"])("rechecks the current draft once after discarding a pending check: %s", async (scenario) => {
+  stubBrowser();
+  let release = (): void => undefined;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const checked: Readonly<Record<string, unknown>>[] = [];
+  const calls = stubControlPlane({ ...BASE_ROUTES, "POST /preflight": async ({ body }: { body: { config: Readonly<Record<string, unknown>> } }) => {
+    checked.push(body.config);
+    if (checked.length === 2) {
+      await held;
+      if (scenario === "failed Start") throw new Error("obsolete check");
+      return { ...READY, ready: false };
+    }
+    return READY;
+  } });
+  visit(FORM);
+  render(<App />);
+  await screen.findByRole("radio", { name: "Deep" });
+  vi.useFakeTimers();
+  const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  try {
+    project("/work/fixture");
+    await advance(600);
+    screen.getByText("Ready to start.");
+    const leave = scenario === "leave-outs";
+    fireEvent.click(screen.getByRole("button", { name: leave ? "Check again" : "Start audit" }));
+    expect(checked).toHaveLength(2);
+    if (leave) fireEvent.click(screen.getByRole("checkbox", { name: "read mobile" }));
+    else if (scenario === "switch lineup") {
+      fireEvent.change(screen.getByLabelText("lineup"), { target: { value: "template:scripted-audit" } });
+      await advance(0);
+      screen.getByText("Scripted detectors");
+    } else fireEvent.click(screen.getByRole("radio", { name: "Balanced" }));
+    await advance(1200);
+    expect(checked).toHaveLength(2);
+    await act(async () => { release(); await held; });
+    await advance(600);
+    expect(checked).toHaveLength(3);
+    if (leave) expect(getIn(checked[2] ?? {}, ["scope", "exclude"])).toContain("mobile");
+    else if (scenario === "switch lineup") expect(checked[2]?.["models"]).toEqual({});
+    else expect(checked[2]?.["auditDepth"]).toBe("balanced");
+    screen.getByText(/^Ready to start\./u);
+    expect(screen.queryByText("checking…")).toBeNull();
+    await advance(3000);
+    expect(checked).toHaveLength(3);
+    expect(calls).not.toContain("POST /runs");
+  } finally { vi.useRealTimers(); }
+});
