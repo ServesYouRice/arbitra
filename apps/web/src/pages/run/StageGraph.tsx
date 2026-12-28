@@ -53,9 +53,7 @@ export function statusWords(stage: StageView, next: boolean): string {
 }
 
 /**
- * Each stage's view: the progress read when it has arrived, and otherwise the run's own event stream, which knows
- * running and done but no times. `now` counts a running stage's time on between two reads. A wait for a usage limit
- * (`waits`, by stage) shows only on a stage still running.
+ * Project events over the last progress read. Only an open interval advances with the clock.
  */
 export function stageViews({ workflow, mode, progress, events, now, models, notes, waits = new Map() }: {
   readonly workflow: WorkflowJson;
@@ -67,12 +65,12 @@ export function stageViews({ workflow, mode, progress, events, now, models, note
   readonly notes: ReadonlyMap<string, string>;
   readonly waits?: ReadonlyMap<string, string>;
 }): readonly StageView[] {
-  const live = projectLiveState(workflow, events);
+  const live = projectLiveState(workflow, events, progress);
   return workflow.nodes.map((node) => {
-    const recorded = progress?.stages.find(({ nodeId }) => nodeId === node.id);
-    const streamed = live.get(node.id)?.runtimeStatus;
-    const status: StageStatus = recorded?.status ?? (streamed === "running" ? "running" : streamed === "completed" ? "done" : streamed === "replayed" ? "reused" : streamed === "failed" ? "failed" : "waiting");
-    return { id: node.id, kind: node.kind, name: stepName(node, mode), status, elapsedMs: recorded === undefined ? null : stageElapsed(recorded, now), model: models.get(node.id) ?? null, note: notes.get(node.id) ?? null,
+    const projected = live.get(node.id);
+    const streamed = projected?.runtimeStatus;
+    const status: StageStatus = streamed === "running" || streamed === "stopped" ? streamed : streamed === "completed" ? "done" : streamed === "replayed" ? "reused" : streamed === "failed" ? "failed" : "waiting";
+    return { id: node.id, kind: node.kind, name: stepName(node, mode), status, elapsedMs: stageElapsed({ elapsedMs: projected?.elapsedMs ?? null, runningSince: projected?.runningSince ?? null }, now), model: models.get(node.id) ?? null, note: notes.get(node.id) ?? null,
       wait: status === "running" ? waits.get(node.id) ?? null : null };
   });
 }

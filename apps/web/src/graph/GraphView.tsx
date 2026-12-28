@@ -3,6 +3,7 @@ import "./graph.css";
 import { NODE_GLYPHS, STATE_LABELS, type NodeKind, type RunState } from "@arbitra/schemas/glyphs";
 import { Background, Controls, ReactFlow, type Edge, type Node, type ReactFlowInstance } from "@xyflow/react";
 import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import type { RunProgress } from "../api/runs.js";
 import type { RunEvent } from "../api/sse.js";
 import { layoutWorkflow, type WorkflowJson } from "./layout.js";
 import { expandWorkflow, isRecordedStage, recordedStages } from "./recorded-stages.js";
@@ -24,7 +25,7 @@ export interface GraphViewProps {
   readonly onSelect?: (node: WorkflowNode) => void;
   readonly identity?: ExecutedGraphIdentity;
 }
-type RuntimeStatus = "not_started" | "running" | "completed" | "failed" | "replayed" | "recorded";
+type RuntimeStatus = "not_started" | "stopped" | "running" | "completed" | "failed" | "replayed" | "recorded";
 export interface NodeLiveState { readonly label: string; readonly kind: NodeKind; readonly semanticState: RunState | null; readonly runtimeStatus: RuntimeStatus; readonly detail: string | null; readonly retries: number }
 interface CanvasNodeData extends Record<string, unknown> { readonly label: string }
 
@@ -93,6 +94,7 @@ export function GraphView({ workflowJson: sourceWorkflow, runEvents, artifacts =
 export function statusText(data: NodeLiveState): string {
   const retry = data.retries > 1 ? ` · attempt ${data.retries}` : "";
   switch (data.runtimeStatus) {
+    case "stopped": return "stopped";
     case "not_started": return "not started";
     case "running": return `running${retry}`;
     case "failed": return `failed${data.detail === null ? "" : ` · ${data.detail}`}${retry}`;
@@ -102,8 +104,20 @@ export function statusText(data: NodeLiveState): string {
   }
 }
 
-export function projectLiveState(workflow: WorkflowJson, events: readonly RunEvent[]): ReadonlyMap<string, NodeLiveState> {
-  const result = new Map<string, NodeLiveState>();
+const STOPPED_STATES = new Set(["COMPLETED", "FAILED", "BLOCKED", "CANCELLED", "SUSPENDED_BUDGET", "SUSPENDED_RATE_LIMIT"]);
+interface TimedState extends NodeLiveState {
+  readonly elapsedMs?: number | null;
+  readonly runningSince?: string | null;
+}
+
+function finishInterval(current: TimedState, at: string | undefined): TimedState {
+  const duration = Date.parse(at ?? "") - Date.parse(current.runningSince ?? "");
+  const elapsedMs = current.elapsedMs ?? null;
+  return { ...current, runningSince: null, elapsedMs: elapsedMs === null || !Number.isFinite(duration) ? elapsedMs : elapsedMs + Math.max(0, duration) };
+}
+
+export function projectLiveState(workflow: WorkflowJson, events: readonly RunEvent[], progress: RunProgress | null = null): ReadonlyMap<string, TimedState> {
+  const result = new Map<string, TimedState>();
   for (const node of workflow.nodes) {
     const artifactKinds = node.config?.["artifactKinds"];
     result.set(node.id, isRecordedStage(node)
@@ -111,14 +125,39 @@ export function projectLiveState(workflow: WorkflowJson, events: readonly RunEve
       ? { label: node.label, kind: node.kind, semanticState: null, runtimeStatus: "recorded", detail: `recorded · ${Array.isArray(artifactKinds) ? artifactKinds.length : 0} artifact kinds`, retries: 0 }
       : { label: node.label, kind: node.kind, semanticState: null, runtimeStatus: "not_started", detail: null, retries: 0 });
   }
+  const recorded = new Map(progress?.stages.map((stage) => [stage.nodeId, stage]));
+  const readAt = Date.parse(progress?.readAt ?? "");
+  for (const [id, stage] of recorded) {
+    const current = result.get(id);
+    if (current === undefined) continue;
+    const runtimeStatus = stage.status === "done" ? "completed" : stage.status === "reused" ? "replayed" : stage.status === "waiting" ? "not_started" : stage.status;
+    result.set(id, { ...current, runtimeStatus, elapsedMs: stage.elapsedMs, runningSince: stage.runningSince });
+  }
   for (const event of events) {
+    const at = Date.parse(event.at ?? "");
+    if (event.t === "run_transition" && STOPPED_STATES.has(event.state ?? "")) {
+      for (const [id, current] of result) {
+        if (current.runtimeStatus !== "running" || at < Date.parse(current.runningSince ?? "")) continue;
+        result.set(id, { ...finishInterval(current, event.at), runtimeStatus: event.state === "FAILED" ? "failed" : "stopped" });
+      }
+      continue;
+    }
     if (event.nodeId === undefined) continue;
     const current = result.get(event.nodeId);
     if (current === undefined) continue;
+    const previous = recorded.get(event.nodeId);
+    // Retained progress may lag events. An open interval can end even if the snapshot was read later.
+    if (previous !== undefined) {
+      if (current.runtimeStatus === "running" && event.t !== "node_dispatched") {
+        if (at < Date.parse(current.runningSince ?? "")) continue;
+      } else if (at < readAt || (event.t === "node_dispatched" && (!Number.isFinite(at) || at === readAt))) continue;
+    }
     const semanticState = isRunState(event.semanticState) ? event.semanticState : null;
-    if (event.t === "node_dispatched") result.set(event.nodeId, { ...current, semanticState, runtimeStatus: "running", detail: null, retries: event.attempt ?? current.retries });
-    if (event.t === "node_completed") result.set(event.nodeId, { ...current, semanticState, runtimeStatus: event.replayed === true ? "replayed" : "completed", detail: null, retries: event.attempt ?? current.retries });
-    if (event.t === "node_failed") result.set(event.nodeId, { ...current, semanticState, runtimeStatus: "failed", detail: event.reason ?? null, retries: event.attempt ?? current.retries });
+    const update = { semanticState, detail: null, retries: event.attempt ?? current.retries };
+    if (event.t === "node_dispatched") result.set(event.nodeId, { ...current, ...update, runtimeStatus: "running",
+      runningSince: event.at ?? null, elapsedMs: current.elapsedMs ?? (Number.isFinite(at) ? 0 : null) });
+    if (event.t === "node_completed") result.set(event.nodeId, { ...finishInterval(current, event.at), ...update, runtimeStatus: event.replayed === true ? "replayed" : "completed" });
+    if (event.t === "node_failed") result.set(event.nodeId, { ...finishInterval(current, event.at), ...update, runtimeStatus: "failed", detail: event.reason ?? null });
   }
   return result;
 }

@@ -115,3 +115,33 @@ test("rejected fixes stay visible without adding to completed work", async ({ pa
   await expect(page.getByText(/C-99/u)).toBeVisible();
   await expect(page.getByRole("region", { name: /^Fixed ·/u })).toHaveCount(0);
 });
+
+test("completion beats retained progress when the last refresh fails", async ({ page, request }) => {
+  const runId = await createRun(request, "audit");
+  const path = "/runs/" + runId + "/progress";
+  const progress = await (await request.get(path)).json() as { stages: { nodeId: string }[] };
+  const first = progress.stages[0];
+  if (first === undefined) throw new Error("Missing fixture stage");
+  const at = new Date().toISOString();
+  let completed = false;
+  let failedReads = 0;
+  await page.route("**" + path, (route) => {
+    if (!completed) return route.fulfill({ json: { ...progress, readAt: at, stages: [{ ...first, status: "running", runningSince: at }, ...progress.stages.slice(1)] } });
+    failedReads++;
+    return route.fulfill({ status: 503, json: { message: "progress unavailable" } });
+  });
+  let release = (): void => {};
+  const ready = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/runs/" + runId + "/events", async (route) => {
+    await ready;
+    const event = { runId, t: "node_completed", nodeId: first.nodeId, at: new Date().toISOString() };
+    await route.fulfill({ contentType: "text/event-stream", body: "data: " + JSON.stringify(event) + "\n\n" });
+  });
+  await open(page, runId, "how-it-ran");
+  const stage = page.getByRole("group", { name: "stages" }).locator(".stage").first();
+  await expect(stage).toHaveAttribute("data-status", "running");
+  completed = true;
+  release();
+  await expect.poll(() => failedReads).toBeGreaterThan(0);
+  await expect(stage).toHaveAttribute("data-status", "done");
+});
