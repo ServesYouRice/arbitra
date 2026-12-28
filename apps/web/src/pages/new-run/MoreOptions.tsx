@@ -4,7 +4,7 @@ import { tokens } from "../../app/token-limit.js";
 import { stepName } from "../../app/words.js";
 import { record } from "../run/models.js";
 import { DEPTHS, isSubscriptionAudit, withDepth, type Depth } from "./depth.js";
-import { alsoReadOf, everyKind, getIn, graphOf, LIMITS, lines, presetOf, withGraph, withPreset, withScopeKind, type Draft, type Edit } from "./draft.js";
+import { alsoReadOf, invalidLineupField, everyKind, getIn, graphOf, LIMITS, lines, presetOf, withGraph, withPreset, withScopeKind, type Draft, type Edit } from "./draft.js";
 
 const CONSENSUS: readonly (readonly [string, string])[] = [
   ["full", "every finder reviews every issue"],
@@ -156,9 +156,10 @@ function JsonView({ draft, setDraft }: { readonly draft: Draft; readonly setDraf
     if (stale) { setError("the page changed after these JSON edits began; discard them and edit again"); return; }
     try {
       const value: unknown = JSON.parse(text);
-      if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("the lineup must be a JSON object");
+      const field = invalidLineupField(value);
+      if (field !== null) throw new Error(`unexpected format for ${field}`);
       setBase(null); setError(null); setDraft(value as Draft);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    } catch (cause) { setError(cause instanceof SyntaxError ? "invalid JSON" : cause instanceof Error ? cause.message : String(cause)); }
   };
   return <details className="disclosure json-view">
     <summary>the lineup as JSON · {base === null ? "exactly what is saved" : "edited, not yet applied"}</summary>

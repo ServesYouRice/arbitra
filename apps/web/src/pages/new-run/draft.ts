@@ -137,3 +137,41 @@ export function placeholders(value: unknown, path = ""): readonly string[] {
   if (typeof value === "object" && value !== null) return Object.entries(value).flatMap(([key, child]) => placeholders(child, path === "" ? key : `${path}.${key}`));
   return [];
 }
+
+/** Check only the shapes the form reads. Missing settings and unfinished values belong to preflight.
+ * Paths use fixed field names and indices, never aliases or values from a private lineup. */
+export function invalidLineupField(value: unknown): string | null {
+  const object = (item: unknown): item is Draft => typeof item === "object" && item !== null && !Array.isArray(item);
+  if (!object(value)) return "lineup";
+  for (const path of ["models", "scope", "verification", "budgets", "harness", "workflow", "workflow.graph", "workflow.checkpoints",
+    "workflow.feature", "workflow.feature.roles", "workflow.testing", "workflow.testing.roles", "workflow.testing.execution",
+    "workflow.testing.execution.models", "workflow.modelExecution", "workflow.modelExecution.planScope"]) {
+    const field = getIn(value, path.split("."));
+    if (field !== undefined && !object(field)) return path;
+  }
+  for (const profile of Object.values(record(value["models"]))) {
+    if (!object(profile)) return "models.*";
+    if (profile["limits"] !== undefined && !object(profile["limits"])) return "models.*.limits";
+  }
+  const string = (item: unknown): boolean => typeof item === "string";
+  for (const path of ["scope.modules", "scope.alsoRead", "scope.exclude", "workflow.feature.roles.reviewers", "workflow.modelExecution.endpoints"]) {
+    const list = getIn(value, path.split("."));
+    if (list === undefined) continue;
+    if (!Array.isArray(list)) return path;
+    const valid = path.endsWith(".endpoints") ? object : string;
+    const index = list.findIndex(item => !valid(item));
+    if (index !== -1) return `${path}[${index}]`;
+  }
+  const execution = record(getIn(value, ["workflow", "modelExecution"]));
+  const maps: Record<string, (entry: unknown) => boolean> = {
+    modelEndpoints: string, roles: string, fallbacks: string, rateLimits: object,
+    stageEffort: entry => string(entry) || (object(entry) && Object.values(entry).every(string)),
+    maximumCostUsd: entry => typeof entry === "number",
+  };
+  for (const [key, valid] of Object.entries(maps)) {
+    const map = execution[key];
+    if (map === undefined) continue;
+    if (!object(map) || !Object.values(map).every(valid)) return `workflow.modelExecution.${key}`;
+  }
+  return null;
+}

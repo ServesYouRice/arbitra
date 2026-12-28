@@ -12,7 +12,7 @@ import { counted } from "../../app/words.js";
 import { stableJson } from "../../graph/editor-model.js";
 import { modelProfiles, record } from "../run/models.js";
 import { withStrongestOffered, type OfferedModels } from "./model-catalog.js";
-import { alsoReadOf, getIn, instructionsSent, modeOf, placeholders, plainFolder, setIn, suggestedName, withAlsoRead, withGraph, withInstructionsSent, withPlainFolder, type Draft, type Mode } from "./draft.js";
+import { alsoReadOf, invalidLineupField, getIn, instructionsSent, modeOf, placeholders, plainFolder, setIn, suggestedName, withAlsoRead, withGraph, withInstructionsSent, withPlainFolder, type Draft, type Mode } from "./draft.js";
 import { DEFAULT_START, SCRIPTED_AUDIT, TEMPLATES } from "./templates.js";
 import { isDepthLineup } from "./depth.js";
 import { knownFiles, leftOut, reading, withPath, withTests, selectionChanges, selectionOf } from "./reading.js";
@@ -361,10 +361,12 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
   const importFile = async (file: File): Promise<void> => {
     try {
       const value: unknown = JSON.parse(await file.text());
-      if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("the file is not a JSON object");
+      const field = invalidLineupField(value);
+      if (field !== null) throw new Error(`unexpected format for ${field}`);
+      setFailure([]);
       imported.current = true; limitChosen.current = true; checkAdded.current = new Set();
       replaceDraft(value as Draft); setNotice(`imported ${file.name}`);
-    } catch (cause) { setFailure([`import failed · ${message(cause)}`]); }
+    } catch (cause) { setFailure([`import failed · ${cause instanceof SyntaxError ? "invalid JSON" : message(cause)}`]); }
   };
   const onSuggestion = (path: string, leave: boolean): void => {
     if (leave) readAnyway.current.delete(path); else readAnyway.current.add(path);

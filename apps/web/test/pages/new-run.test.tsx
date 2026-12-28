@@ -1505,3 +1505,70 @@ it.each(["save", "run", "project", "leave during save", "leave during run"])("ke
   fireEvent.click(screen.getByRole("link", { name: "Runs" }));
   screen.getByRole("alertdialog", { name: leaving ? "unsaved graph changes" : "unsaved lineup" });
 });
+
+it.each([
+  ["workflow.modelExecution.endpoints", { url: "private-value" }],
+  ["workflow.modelExecution.endpoints", [null]],
+  ["models", []],
+  ["models", { "private-value": null }],
+  ["models", { "private-value": { limits: [] } }],
+] as const)("refuses a malformed lineup file at %s without losing the edited form (%#)", async (path, value) => {
+  stubBrowser();
+  stubControlPlane(BASE_ROUTES);
+  visit(FORM);
+  render(<App />);
+  fireEvent.click(await screen.findByRole("radio", { name: "Balanced" }));
+  const file = setIn({}, path.split("."), value);
+  await act(async () => { fireEvent.change(screen.getByLabelText("import a lineup file"), { target: { files: [{ name: "lineup.json", text: async () => JSON.stringify(file) }] } }); });
+  const error = screen.queryByRole("alert")?.textContent;
+  expect(error).toContain(path);
+  expect(error).not.toContain("private-value");
+  screen.getByRole("radio", { name: "Balanced", checked: true });
+  fireEvent.click(screen.getByRole("link", { name: "Runs" }));
+  fireEvent.click(within(screen.getByRole("alertdialog", { name: "unsaved lineup" })).getByRole("button", { name: "keep editing" }));
+  fireEvent.click(screen.getByRole("radio", { name: "Deep" }));
+  screen.getByRole("radio", { name: "Deep", checked: true });
+});
+
+it("checks nested containers in a lineup file but accepts unfinished choices", async () => {
+  stubBrowser();
+  stubControlPlane(BASE_ROUTES);
+  visit(FORM);
+  render(<App />);
+  const input = await screen.findByLabelText("import a lineup file");
+  const load = async (value: unknown) => act(async () => {
+    fireEvent.change(input, { target: { files: [{ name: "choices.json", text: async () => JSON.stringify(value) }] } });
+  });
+  const execution = "workflow.modelExecution";
+  for (const path of ["workflow", execution, "scope", "harness", "verification", "budgets", "workflow.graph", "workflow.checkpoints",
+    "workflow.feature", "workflow.feature.roles", "workflow.testing", "workflow.testing.roles", "workflow.testing.execution", "workflow.testing.execution.models",
+    ...["modelEndpoints", "fallbacks", "roles", "rateLimits", "stageEffort", "maximumCostUsd", "planScope"].map(key => execution + "." + key)]) {
+    await load(setIn({}, path.split("."), []));
+    expect(screen.queryByRole("alert")?.textContent).toContain(path);
+  }
+  for (const path of ["scope.exclude", "scope.alsoRead", "scope.modules", "workflow.feature.roles.reviewers"]) {
+    await load(setIn({}, path.split("."), [null]));
+    expect(screen.getByRole("alert").textContent).toContain(path);
+  }
+  for (const key of ["fallbacks", "modelEndpoints", "roles", "rateLimits", "stageEffort", "maximumCostUsd"]) {
+    await load({ workflow: { modelExecution: { [key]: { "private-value": null } } } });
+    expect(screen.getByRole("alert").textContent).toContain(execution + "." + key);
+    expect(screen.getByRole("alert").textContent).not.toContain("private-value");
+  }
+  await load({ workflow: { modelExecution: { endpoints: [{}], fallbacks: { finder: "" } } }, models: { finder: {} } });
+  screen.getByText("imported choices.json");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("refuses the same malformed endpoints in the JSON editor as in a lineup file", async () => {
+  stubBrowser();
+  stubControlPlane(BASE_ROUTES);
+  visit(FORM);
+  render(<App />);
+  const input = await screen.findByLabelText("lineup JSON");
+  const text = JSON.stringify({ workflow: { modelExecution: { endpoints: [null] } } });
+  fireEvent.change(input, { target: { value: text } });
+  fireEvent.click(screen.getByText("apply JSON"));
+  expect(screen.getByRole("alert").textContent).toContain("workflow.modelExecution.endpoints[0]");
+  screen.getByDisplayValue(text);
+});
