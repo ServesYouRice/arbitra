@@ -110,7 +110,9 @@ export function RunHeader({ runId, mode, resource, overview, overviewError = nul
       </div>
     </div>}
     {overview === null && overviewError !== null ? <Problem detail={overviewError}>The run's settings could not be read, so its project, models and times are missing here. Reload the page to try again.</Problem> : null}
-    {streamError === null ? null : <Problem detail={streamError}>Live updates stopped, so this page may be behind the run. Reload it to see where the run stands.</Problem>}
+    {streamError === null ? null : <Problem detail={streamError}>{streamError === "RUN_EVENT_STREAM_UNAVAILABLE"
+      ? "Live updates stopped. Reconnecting automatically…"
+      : "Live updates stopped, so this page may be behind the run. Reload it to see where the run stands."}</Problem>}
     {failure === null ? null : /RUN_REPOSITORY_CHANGED/u.test(failure) ? <RepositoryChanged runId={runId} mode={mode} detail={failure} reuse={reusesFinishedWork(mode, overview)} />
       : <Problem detail={failure}>That did not go through, and the run is as it was. Try again, or reload the page to see where it stands.</Problem>}
   </header>;

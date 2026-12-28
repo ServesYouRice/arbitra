@@ -238,6 +238,7 @@ export function useRehydratedRun(api: RunApi, runId: string | null, refreshKey: 
     const received: RunEvent[] = [];
     let state: string | undefined;
     let quiet = 0;
+    let failures = 0;
     const listen = (): void => {
       let ended = false;
       let position = 0;
@@ -246,15 +247,17 @@ export function useRehydratedRun(api: RunApi, runId: string | null, refreshKey: 
       try { stream = new EventSource(api.eventsUrl(runId)); }
       catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); return; }
       source = stream;
+      stream.onopen = () => { if (active && !ended) setError(null); };
       stream.onmessage = ({ data }) => {
-        if (!active) return;
+        if (!active || ended) return;
         try {
           const event: unknown = JSON.parse(data as string);
           if (!isRunEvent(event) || event.runId !== runId) throw new Error("INVALID_RUN_EVENT");
+          setError(null);
           position += 1;
           if (position <= received.length) return;
+          failures = 0;
           received.push(event);
-          setError(null);
           setEvents((current) => Object.freeze([...current, event]));
           if (event.t === "run_transition" && event.state !== undefined) {
             const next = event.state;
@@ -265,18 +268,29 @@ export function useRehydratedRun(api: RunApi, runId: string | null, refreshKey: 
             // state the event does not carry: its checkpoints and its executed graph.
             if (next !== "CREATED" && next !== "RUNNING") void api.status(runId).then((latest) => { if (active) setResource(latest); }, () => undefined);
           }
-        } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); stream.close(); }
+        } catch (cause) { ended = true; setError(cause instanceof Error ? cause.message : String(cause)); stream.close(); }
       };
       // The stream ends once the run is not working. The run helper may still move it on (see `listenAgainIn`), so the
       // page listens again then, instead of showing that only after a reload.
       stream.addEventListener?.("end", () => {
+        if (!active || ended) return;
         ended = true; stream.close();
-        if (!active) return;
+        failures = 0;
+        setError(null);
         quiet = received.length > before ? 0 : quiet + 1;
         const wait = listenAgainIn(state, received, quiet, Date.now());
         if (wait !== null) timer = setTimeout(() => { timer = null; if (active) listen(); }, wait);
       });
-      stream.onerror = () => { if (active && !ended) { setError("RUN_EVENT_STREAM_UNAVAILABLE"); stream.close(); } };
+      stream.onerror = () => {
+        if (!active || ended) return;
+        ended = true;
+        stream.close();
+        setError("RUN_EVENT_STREAM_UNAVAILABLE");
+        // Reopening alone is not progress. A server may repeatedly drop the same replay.
+        const wait = Math.min(QUIET_FIRST_MS * 2 ** failures, QUIET_MOST_MS);
+        failures++;
+        timer = setTimeout(() => { timer = null; if (active) listen(); }, wait);
+      };
     };
     void api.status(runId).then((initial) => {
       if (!active) return;

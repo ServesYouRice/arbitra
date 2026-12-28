@@ -12,7 +12,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const USAGE = "ProviderUsageLimitError: Provider openai reached its usage limit (QUOTA: CLI_USAGE_LIMIT_REACHED: the Codex CLI subscription's usage allowance is exhausted until 2026-11-11T14:01:00.000Z)";
 
 /** Each event stream the hook opens, in order; a test sends a stream its events and ends it. */
-function fakeStreams(): { readonly sources: { readonly url: string; readonly closed: boolean }[]; send(index: number, events: readonly object[]): void; end(index: number): void } {
+function fakeStreams(): { readonly sources: { readonly url: string; readonly closed: boolean }[]; send(index: number, events: readonly object[]): void; drop(index: number): void; end(index: number): void } {
   class Source {
     onmessage: ((message: { data: string }) => void) | null = null;
     onerror: (() => void) | null = null;
@@ -28,6 +28,7 @@ function fakeStreams(): { readonly sources: { readonly url: string; readonly clo
   return {
     sources,
     send: (index, events) => { act(() => { for (const event of events) at(index).onmessage?.({ data: JSON.stringify({ runId: "run-1", ...event }) }); }); },
+    drop: (index) => { act(() => at(index).onerror?.()); },
     end: (index) => { act(() => at(index).listeners.get("end")?.()); },
   };
 }
@@ -329,4 +330,47 @@ it("keeps the last plan visible when refreshing its list fails", async () => {
   rerender({ id: "two", key: 1 });
   await waitFor(() => expect(result.current.state).toBe("error"));
   expect(result.current.value).toBeNull();
+});
+
+it("reconnects a dropped stream with backoff and skips only replayed positions", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const { sources, send, drop } = fakeStreams();
+    const api = new RunApi();
+    vi.spyOn(api, "status").mockResolvedValue({ runId: "run-1", state: "RUNNING", checkpoints: [], resumable: false });
+    const { result, unmount } = renderHook(() => useRehydratedRun(api, "run-1"));
+    const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await advance(0);
+    const first = { t: "run_transition", state: "RUNNING" };
+    send(0, [first]);
+    drop(0); drop(0);
+    expect(result.current.error).toBe("RUN_EVENT_STREAM_UNAVAILABLE");
+    await advance(1999);
+    expect(sources).toHaveLength(1);
+    await advance(1);
+    expect(sources).toHaveLength(2);
+    send(1, [first]);
+    expect(result.current.error).toBeNull();
+    drop(1);
+    await advance(3999);
+    expect(sources).toHaveLength(2);
+    await advance(1);
+    send(2, [first, first]);
+    expect(result.current.events).toHaveLength(2);
+    drop(2);
+    await advance(2000);
+    expect(sources).toHaveLength(4);
+    send(3, [{ runId: "wrong", t: "run_transition", state: "RUNNING" }]);
+    drop(3);
+    await advance(60000);
+    expect(result.current.error).toBe("INVALID_RUN_EVENT");
+    expect(sources).toHaveLength(4);
+    unmount();
+    const second = renderHook(() => useRehydratedRun(api, "run-1"));
+    await advance(0);
+    drop(4);
+    second.unmount();
+    await advance(60000);
+    expect(sources).toHaveLength(5);
+  } finally { vi.useRealTimers(); }
 });
