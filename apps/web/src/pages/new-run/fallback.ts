@@ -147,7 +147,7 @@ export function withUsageLimitFallbacks(draft: Draft, offered: OfferedModels, al
 
 /** A dollar limit for a model through an API key, or for a fallback through one (by its alias); null removes it. */
 export function withCostCap(draft: Draft, alias: string, usd: number | null): Draft {
-  const next = setIn(draft, [...EXECUTION, "maximumCostUsd", alias], usd === null || !Number.isFinite(usd) || usd <= 0 ? undefined : usd);
+  const next = setIn(draft, [...EXECUTION, "maximumCostUsd", alias], usd ?? undefined);
   return Object.keys(capsOf(next)).length === 0 ? setIn(next, [...EXECUTION, "maximumCostUsd"], undefined) : next;
 }
 

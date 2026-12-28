@@ -19,6 +19,18 @@ export function WhenRunOut({ draft, setDraft, offered = {} }: { readonly draft: 
   const stuck = modelsWithNoWayOn(draft, offered);
   if (choices.length === 0 && stuck.length === 0) return null;
   const sameRoute = choices.some((choice) => choice.sameRoute !== null);
+  const limitField = (alias: string, value: number | null, label: string) => {
+    const invalid = value !== null && value <= 0;
+    return <label className="field">{label}
+      <input aria-label={`dollar limit for ${alias}`} aria-invalid={invalid} min={1} step={1} type="number" placeholder="no limit" value={value ?? ""}
+        onChange={({ currentTarget }) => {
+          // A number field also reads empty while the user is still typing a sign or exponent.
+          if (currentTarget.validity.badInput) return;
+          setDraft(withCostCap(draft, alias, currentTarget.value === "" ? null : currentTarget.valueAsNumber));
+        }} />
+      {invalid ? <span role="alert">Dollar limit must be greater than zero. Clear the field to remove the limit.</span> : null}
+    </label>;
+  };
   return <fieldset className="roles when-run-out"><legend className="panel-title">when a model runs out</legend>
     <div className="field-row">{choices.map((choice) => <div className="field" key={choice.alias}>
       <label className="field">{choice.model} ({choice.alias}) through {runsThrough(choice.transport)}: when it runs out
@@ -29,14 +41,9 @@ export function WhenRunOut({ draft, setDraft, offered = {} }: { readonly draft: 
           {choice.sameRoute === null ? null : <option value="model">go on with {choice.sameRoute.model}</option>}
         </select>
       </label>
-      {choice.cappable ? <label className="field">dollar limit, $
-        <input aria-label={`dollar limit for ${choice.alias}`} min={1} step={1} type="number" placeholder="no limit" value={choice.capUsd ?? ""}
-          onChange={(event) => setDraft(withCostCap(draft, choice.alias, event.target.value === "" ? null : Number(event.target.value)))} />
-      </label> : null}
-      {choice.paidFallback === null || choice.fallback === null ? null : choice.paidFallback.cappable ? <label className="field">paid through the API key: dollar limit, $
-        <input aria-label={`dollar limit for ${choice.fallback}`} min={1} step={1} type="number" placeholder="no limit" value={choice.paidFallback.capUsd ?? ""}
-          onChange={(event) => setDraft(withCostCap(draft, choice.fallback ?? "", event.target.value === "" ? null : Number(event.target.value)))} />
-      </label> : <span className="field__hint">Paid through the API key, with no dollar limit: arbitra has no price for this model.</span>}
+      {choice.cappable ? limitField(choice.alias, choice.capUsd, "dollar limit, $") : null}
+      {choice.paidFallback === null || choice.fallback === null ? null : choice.paidFallback.cappable
+        ? limitField(choice.fallback, choice.paidFallback.capUsd, "paid through the API key: dollar limit, $") : <span className="field__hint">Paid through the API key, with no dollar limit: arbitra has no price for this model.</span>}
     </div>)}</div>
     {stuck.map(({ alias, model, optional }) => <span className="field__hint" key={alias}>{model} ({alias}): arbitra knows no other way to reach it, so when it runs out the run {optional ? "goes on without it" : "pauses"}.</span>)}
     <span className="field__hint">A dollar limit is checked before each call, against the most that call could cost by arbitra's prices; a call that reports no usage counts at that most. It is an estimate, not your provider's bill. An API key runs out when its credit does or at its limit; a CLI when its usage limit resets more than 30 minutes later (a nearer reset is waited for). The work already done is kept, and the run page says when a model switched.{sameRoute ? " Antigravity's limits are per model: Gemini 4 Argon has a weekly limit of its own, the other Gemini models share theirs, so one can go on when the other is out." : ""}</span>

@@ -1126,3 +1126,19 @@ it.each(["manual", "saved", "template", "automatic save"])("uses the chosen toke
   await screen.findByRole("heading", { level: 1, name: "fixture · audit" });
   expect(started).toEqual([scenario === "manual" || scenario === "saved" ? chosen : 20_000_000]);
 }, 20_000);
+
+it.each(["auditor-a", "fallback-auditor-a"])("warns before removing a dollar limit for %s", async (alias) => {
+  stubBrowser();
+  stubControlPlane({ ...BASE_ROUTES, "GET /diagnostics/environment": ENVIRONMENT });
+  visit(FORM);
+  render(<App />);
+  await screen.findByRole("table", { name: "CLIs on this computer" });
+  if (alias === "auditor-a") fireEvent.click(screen.getByRole("radio", { name: "API keys" }));
+  else fireEvent.change(screen.getByRole("combobox", { name: "when auditor-a runs out" }), { target: { value: "route" } });
+  const input = screen.getByRole("spinbutton", { name: "dollar limit for " + alias });
+  for (const value of ["25", "0", "-5", ""]) {
+    fireEvent.change(input, { target: { value } });
+    expect(input).toHaveProperty("value", value);
+    expect(screen.queryByText(/Dollar limit must be greater than zero/u) !== null).toBe(value === "0" || value === "-5");
+  }
+});

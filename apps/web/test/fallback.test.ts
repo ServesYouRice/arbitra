@@ -1,3 +1,4 @@
+import { providerExecutionSchema } from "@arbitra/schemas/provider-execution.js";
 import { describe, expect, it } from "vitest";
 import { formatTime } from "../src/app/format.js";
 import { dollars, optionalStepWords, routeSwitchWords } from "../src/app/words.js";
@@ -158,4 +159,19 @@ describe("when a model runs out", () => {
     expect(optionalStepWords({ ...base, step: "finder", toModel: null, at: null })).toMatch(/^The finder on GPT-6\.1 Sol was left out: .* Its answered parts stand, and the other finders went on\.$/u);
     expect(optionalStepWords({ ...base, step: "variantSearch", toModel: null, at: null })).toMatch(/^The variant search on GPT-6\.1 Sol was left out: .* The issues it had left to search stand without it\.$/u);
   });
+});
+
+it.each([0, -5])("keeps a $%s cap invalid through fallback synchronization until explicitly cleared", (amount) => {
+  const draft = template("subscription-audit");
+  for (const [source, alias] of [[withRoute(draft, "api"), "auditor-a"], [withFallback(draft, "auditor-a", true), "fallback-auditor-a"]] as const) {
+    const limited = withCostCap(source, alias, 25);
+    expect(execution(limited)["maximumCostUsd"]).toEqual({ [alias]: 25 });
+    for (const start of [source, limited]) {
+      const invalid = withSyncedFallbacks(withCostCap(start, alias, amount));
+      expect(execution(invalid)["maximumCostUsd"]).toEqual({ [alias]: amount });
+      const parsed = providerExecutionSchema.safeParse(execution(invalid));
+      expect(parsed.error?.issues.some(({ path }) => path.join(".") === "maximumCostUsd." + alias)).toBe(true);
+      expect(execution(withCostCap(invalid, alias, null))["maximumCostUsd"]).toBeUndefined();
+    }
+  }
 });
