@@ -130,15 +130,41 @@ const searching = (draft: Draft) => getIn(draft, ["workflow", "variantSearch"]) 
 export function withVariantSearch(draft: Draft, on: boolean): Draft {
   let next = setIn(draft, ["workflow", "variantSearch"], on);
   if (!isDepthLineup(draft)) return next;
+  if (!on) {
+    const searcher = record(execution(draft)["roles"])["variantSearcher"];
+    next = setIn(next, ["workflow", "modelExecution", "roles", "variantSearcher"], undefined);
+    next = setIn(next, ["workflow", "modelExecution", "stageEffort", "variantSearch"], undefined);
+    return typeof searcher === "string" ? removeUnusedSearcher(next, searcher) : next;
+  }
   const gemini = vendorOf(transportOf(next, "auditor-c"))?.family === "gemini";
   const sonnet = MODEL_CATALOG[String(transportOf(next, "auditor-a"))]?.find(({ modelId }) => modelId === SONNET);
-  if (on && !gemini && sonnet !== undefined) {
+  if (!gemini && sonnet !== undefined) {
     let profile: Draft = record(record(next["models"])["auditor-a"]);
     for (const [path, value] of modelSettings(sonnet)) profile = setIn(profile, path, value);
     next = setIn(setIn(next, ["models", VARIANT_SEARCHER], profile), ["workflow", "modelExecution", "modelEndpoints", VARIANT_SEARCHER], record(execution(next)["modelEndpoints"])["auditor-a"]);
   } else next = setIn(setIn(next, ["models", VARIANT_SEARCHER], undefined), ["workflow", "modelExecution", "modelEndpoints", VARIANT_SEARCHER], undefined);
-  next = setIn(next, ["workflow", "modelExecution", "roles", "variantSearcher"], on ? gemini ? "auditor-c" : VARIANT_SEARCHER : undefined);
-  return setIn(next, ["workflow", "modelExecution", "stageEffort", "variantSearch"], on ? VARIANT_SEARCH_EFFORT : undefined);
+  next = setIn(next, ["workflow", "modelExecution", "roles", "variantSearcher"], gemini ? "auditor-c" : VARIANT_SEARCHER);
+  return setIn(next, ["workflow", "modelExecution", "stageEffort", "variantSearch"], VARIANT_SEARCH_EFFORT);
+}
+
+/** Follow only the removed role's fallback chain, stopping at any shared profile. */
+function removeUnusedSearcher(draft: Draft, searcher: string): Draft {
+  let next = draft;
+  const removed: string[] = [];
+  let alias: unknown = searcher;
+  while (typeof alias === "string" && !alias.startsWith("auditor-") && !removed.includes(alias)) {
+    if (Object.values(record(execution(next)["roles"])).includes(alias) || fallbackAliases(next).has(alias)) break;
+    removed.push(alias);
+    const fallback: unknown = record(execution(next)["fallbacks"])[alias];
+    for (const field of ["fallbacks", "maximumCostUsd"]) {
+      const entries = record(execution(next)[field]);
+      if (!Object.hasOwn(entries, alias)) continue;
+      const path = ["workflow", "modelExecution", field];
+      next = setIn(next, Object.keys(entries).length === 1 ? path : [...path, alias], undefined);
+    }
+    alias = fallback;
+  }
+  return removeProfiles(next, removed);
 }
 
 /** Finding's effort: one level when every finder shares it, else one per finder; Gemini, the third, always high. */
@@ -194,6 +220,10 @@ function withFinderEfforts(draft: Draft, count: FinderCount): Draft {
 export function withoutUnusedProfiles(draft: Draft): Draft {
   const named = new Set([...Object.values(record(getIn(draft, ["workflow", "modelExecution", "roles"]))), ...fallbackAliases(draft)]);
   const unused = Object.keys(record(draft["models"])).filter((alias) => !alias.startsWith("auditor-") && !named.has(alias));
+  return removeProfiles(draft, unused);
+}
+
+function removeProfiles(draft: Draft, unused: readonly string[]): Draft {
   if (unused.length === 0) return draft;
   let next = draft;
   for (const alias of unused) next = setIn(setIn(next, ["models", alias], undefined), ["workflow", "modelExecution", "modelEndpoints", alias], undefined);

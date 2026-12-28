@@ -1,3 +1,5 @@
+import { withCustomModel, withSeatModel } from "../src/pages/new-run/assign.js";
+import { withFallback } from "../src/pages/new-run/fallback.js";
 import { describe, expect, it } from "vitest";
 import { DEPTHS, findersOf, withDepth, withFinders, withVariantSearch, type Depth, type FinderCount } from "../src/pages/new-run/depth.js";
 import { getIn, setIn, type Draft } from "../src/pages/new-run/draft.js";
@@ -113,5 +115,32 @@ describe("depth presets", () => {
     const api = template("audit-mixed-providers");
     expect(withDepth(api, "cheap")).toEqual({ ...api, auditDepth: "cheap" });
     expect(withFinders(api, 2)).toBe(api);
+  });
+});
+
+describe("switching off a chosen variant searcher", () => {
+  const seat = { kind: "role", role: "variantSearcher" } as const;
+  const base = template("subscription-audit");
+  const on = withVariantSearch(base, true);
+  const path = ["workflow", "modelExecution"];
+  it("removes a numbered searcher and its custom endpoint", () => {
+    const custom = withCustomModel(on, seat, { preset: "local", baseUrl: "http://localhost:8000/v1", modelId: "test-model", keyVar: "LOCAL_KEY" }, {});
+    expect(roles(custom)["variantSearcher"]).toBe("variant-searcher-2");
+    const off = withVariantSearch(custom, false);
+    expect(off).toEqual(base);
+  });
+  it("keeps the default searcher if a role or fallback still needs it", () => {
+    for (const binding of [["roles", "planner"], ["fallbacks", "auditor-b"]]) {
+      const shared = setIn(on, [...path, ...binding], "variant-searcher");
+      const off = withVariantSearch(shared, false);
+      expect(getIn(off, ["models", "variant-searcher"])).toEqual(getIn(on, ["models", "variant-searcher"]));
+      expect(getIn(off, [...path, "modelEndpoints", "variant-searcher"])).toBe("claude-code");
+    }
+  });
+  it("removes the searcher's own fallback but keeps a shared finder", () => {
+    expect(withVariantSearch(withFallback(on, "variant-searcher", true), false)).toEqual(base);
+    const shared = withSeatModel(on, seat, "claude-code-cli", "claude-opus-5-5", {});
+    expect(roles(shared)["variantSearcher"]).toBe("auditor-a");
+    expect(withVariantSearch(shared, false)).toEqual(base);
   });
 });

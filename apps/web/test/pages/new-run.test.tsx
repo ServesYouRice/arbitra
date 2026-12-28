@@ -1169,3 +1169,22 @@ it("keeps the planner effort when finder 1 changes model", async () => {
   expect(screen.getByRole("combobox", { name: "model: finder 1" })).toHaveProperty("value", "t:claude-code-cli|claude-sonnet-5-5");
   expect(screen.getByRole("combobox", effort)).toHaveProperty("value", "max");
 });
+
+it("omits a changed variant searcher from preflight when switched off", async () => {
+  stubBrowser();
+  const bodies: Body[] = [];
+  stubControlPlane({ ...BASE_ROUTES, "POST /preflight": ({ body }: { body: Body }) => { bodies.push(body); return READY; } });
+  visit(FORM);
+  render(<App />);
+  const toggle = await screen.findByRole("checkbox", { name: "Search for variants" });
+  fireEvent.click(toggle);
+  const model = screen.getByRole("combobox", { name: /model: search for variants/i });
+  const choice = "t:claude-code-cli|claude-opus-5-6";
+  fireEvent.change(model, { target: { value: choice } });
+  expect(model).toHaveProperty("value", choice);
+  fireEvent.click(toggle);
+  project("/work/fixture");
+  await waitFor(() => expect(bodies).toHaveLength(1), AFTER_CHECK);
+  expect(getIn(bodies[0]?.config ?? {}, ["workflow", "variantSearch"])).toBe(false);
+  expect(JSON.stringify(bodies[0]?.config)).not.toContain("variant-searcher");
+});
