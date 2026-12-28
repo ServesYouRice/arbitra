@@ -73,8 +73,12 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
   const { navigate, setGuard } = useNavigation();
   const { configurations, reload } = useConfigurations(apis.configurations);
   const listing = useLoaded<GraphListing>("workflows", () => apis.workflows.list());
-  const [loaded, setLoaded] = useState<Loaded | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  // A different address renders before its load effect starts. Never use the preceding lineup there.
+  const address = JSON.stringify([from, graph]);
+  const [source, setLoaded] = useState<(Loaded & { readonly address: string }) | null>(null);
+  const [failed, setLoadError] = useState<{ readonly address: string; readonly reason: string } | null>(null);
+  const loaded = source?.address === address ? source : null;
+  const loadError = failed?.address === address ? failed.reason : null;
   // The lineup, with the dollar limits a change took away: they change together, so none goes without a word.
   const [{ draft, dropped }, setStored] = useState<{ readonly draft: Draft; readonly dropped: readonly DroppedLimit[] }>({ draft: SCRIPTED_AUDIT, dropped: [] });
   // The models this machine's CLIs list, once read: a Gemini model's fallback is one of Antigravity's.
@@ -124,8 +128,9 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
   useEffect(() => {
     let active = true;
     setQuick(from === null && graph === null);
+    ticket.current += 1; setChecking(false); setCheckError(null); setLoaded(null);
     setLoadError(null); setCheck(null); setFailure([]); setNotice(null); setNaming(null); readAnyway.current = new Set(); checkAdded.current = new Set(); testsChosen.current = false; imported.current = false;
-    void startingPoint(from, graph, apis).then((value) => { if (!active) return; limitChosen.current = value.saved !== null || from?.startsWith("run:") === true; setLoaded(value); replaceDraft(value.draft); if (value.repository !== undefined) setRepository(value.repository); }, (cause: unknown) => { if (active) setLoadError(message(cause)); });
+    void startingPoint(from, graph, apis).then((value) => { if (!active) return; limitChosen.current = value.saved !== null || from?.startsWith("run:") === true; setLoaded({ ...value, address }); replaceDraft(value.draft); if (value.repository !== undefined) setRepository(value.repository); }, (cause: unknown) => { if (active) setLoadError({ address, reason: message(cause) }); });
     return () => { active = false; };
   }, [from, graph, apis]);
 
@@ -194,14 +199,14 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
   };
   const runCheck = async (): Promise<Checked | null> => {
     const path = repositoryRef.current.trim();
-    if (path === "") return null;
+    if (path === "" || loadedRef.current === null) return null;
     const value = draftRef.current;
     const current = ++ticket.current;
     setChecking(true); setCheckError(null);
     try {
       const result = await apis.runs.preflight(value, path);
       // A newer check, or a change made while this one read the project, is checked again.
-      if (current !== ticket.current || draftRef.current !== value || repositoryRef.current.trim() !== path) return null;
+      if (current !== ticket.current || loadedRef.current === null || draftRef.current !== value || repositoryRef.current.trim() !== path) return null;
       const next = applyCheck(result, value);
       // What the check sets is the lineup's own: it leaves an unedited page unedited.
       const start = loadedRef.current;
@@ -292,7 +297,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
     const update = loaded?.saved != null && name === loaded.name ? loaded.saved.id : null;
     const id = await save(name, draft, update);
     if (id === null) return;
-    setLoaded({ draft, name, saved: { id, draft }, source: `saved lineup ${name}` });
+    setLoaded({ address, draft, name, saved: { id, draft }, source: `saved lineup ${name}` });
     setNaming(null);
     setNotice(`saved as the lineup “${name}”`);
   };
@@ -347,6 +352,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
   };
 
   const startKey = from ?? (graph === null ? DEFAULT_START : "graph");
+  const lineupChoiceControl = <LineupChoice startKey={startKey} graph={graph} loaded={loaded} configurations={configurations} onChoose={(key) => navigate({ page: "new-run", from: key, graph: null }, { replace: true })} />;
   const depthLineup = isDepthLineup(draft);
   const scripted = mode === "audit" && Object.keys(record(draft["models"])).length === 0;
   const transports = new Set(modelProfiles(draft).map(({ transport }) => transport));
@@ -370,7 +376,10 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
         : mode === "audit" ? "Pick a project and how thorough. arbitra reads the project and never changes it." : "Pick a project and say what to plan. arbitra reads the project and never changes it."}</p>
     </div></div>
     {loadError === null ? null : <p className="state" data-state="degraded" role="alert">The lineup could not be loaded · {loadError}</p>}
-    {loaded === null ? loadError === null ? <p className="state" data-state="unexamined" role="status">loading the lineup</p> : null : <>
+    {loaded === null ? <>
+      {loadError === null ? <p className="state" data-state="unexamined" role="status">loading the lineup</p> : null}
+      {from !== null || graph !== null || loadError !== null ? lineupChoiceControl : null}
+    </> : <>
     {justGo ? null : <SectionStrip parts={parts} summary={summary} />}
 
     <Section {...justGo ? { id: "project", title: "Project" } : part("project")}>
@@ -397,7 +406,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
         <span><button className="button" type="button" onClick={() => navigate({ page: "new-run", from: DEFAULT_START, graph: null }, { replace: true })}>Audit with Claude Code and Codex instead</button></span>
       </div></div>
         : <HowThorough draft={draft} setDraft={setDraft} lines={lines} offered={offered} antigravity={antigravityState(environment)} windows={windows} />}
-      <LineupChoice startKey={startKey} graph={graph} loaded={loaded} configurations={configurations} onChoose={(key) => navigate({ page: "new-run", from: key, graph: null }, { replace: true })} />
+      {lineupChoiceControl}
       <OpenValues open={open} />
       {scripted ? null : <details className="fold change-disclosure" open={open.length > 0}>
         <summary>Change models: each model's details, and which model does what</summary>
@@ -406,7 +415,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
       {scripted ? null : <WhenRunOut draft={draft} setDraft={setDraft} offered={offered} />}
     </Section> : <Section {...part("what")}>
       {mode === "feature" ? <FeatureFields draft={draft} edit={edit} /> : <TestingFields draft={draft} edit={edit} />}
-      <LineupChoice startKey={startKey} graph={graph} loaded={loaded} configurations={configurations} onChoose={(key) => navigate({ page: "new-run", from: key, graph: null }, { replace: true })} />
+      {lineupChoiceControl}
       <OpenValues open={open} />
       <details className="fold change-disclosure" open>
         <summary>Models</summary>
@@ -654,7 +663,7 @@ function LineupChoice({ startKey, graph, loaded, configurations, onChoose }: { r
         </select>
       </span>
     </label>
-    {cards ? null : <p className="field__hint">{template?.description ?? (loaded === null ? "Loading the lineup." : startKey.startsWith("config:") ? `The saved lineup “${loaded.name}”.` : `Starting from ${loaded.source}.`)}</p>}
+    {cards ? null : <p className="field__hint">{template?.description ?? (loaded === null ? null : startKey.startsWith("config:") ? `The saved lineup “${loaded.name}”.` : `Starting from ${loaded.source}.`)}</p>}
   </div>;
 }
 

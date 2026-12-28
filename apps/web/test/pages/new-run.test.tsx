@@ -1426,3 +1426,46 @@ it.each([
   fireEvent.change(screen.getByLabelText("when auditor-a runs out"), { target: { value: "route" } });
   expect(usage()).toBe(original);
 });
+
+it.each(["failure", "late success"])("hides the earlier draft while another lineup loads · %s", async outcome => {
+  stubBrowser();
+  let finish: (response: unknown) => void = () => undefined;
+  const held = new Promise(resolve => { finish = resolve; });
+  const first = { id: "a", name: "First", config: SCRIPTED_AUDIT };
+  const second = { id: "b", name: "Second", config: template("subscription-audit").config };
+  const calls = stubControlPlane({ ...BASE_ROUTES, "GET /configurations": [first, second],
+    "GET /configurations/a": first, "GET /configurations/b": () => held, "POST /preflight": READY,
+    "POST /runs": resource({ runId: "run-new", state: "CREATED" }),
+    "GET /runs/run-new": resource({ runId: "run-new" }), "GET /runs/run-new/overview": overview({ runId: "run-new" }), ...artifactRoutes("run-new"),
+  });
+  visit("?page=new-run&from=config:a");
+  render(<App />);
+  await screen.findByText("Scripted detectors");
+  project("/work/fixture");
+  await screen.findByText("Ready to start.", {}, AFTER_CHECK);
+  const select = (id: string) => fireEvent.change(screen.getByLabelText("lineup"), { target: { value: "config:" + id } });
+  select("b");
+  await waitFor(() => expect(calls).toContain("GET /configurations/b"));
+  const unavailable = () => {
+    expect(screen.getByLabelText("lineup")).toHaveProperty("value", "config:b");
+    expect(screen.queryByText("Scripted detectors")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Start audit" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Save changes/u })).toBeNull();
+    expect(calls.filter(call => /^(POST|PUT) \/(runs|configurations)/u.test(call))).toEqual([]);
+  };
+  if (outcome === "failure") {
+    finish(json({ message: "missing lineup" }, 404));
+    await screen.findByText(/The lineup could not be loaded/u);
+  }
+  unavailable();
+  select("a");
+  await screen.findByText("Scripted detectors");
+  expect(screen.getByLabelText("project folder")).toHaveProperty("value", "/work/fixture");
+  if (outcome === "late success") await act(async () => { finish(second); await held; });
+  expect(screen.getByText("Scripted detectors")).toBeTruthy();
+  expect(calls.filter(call => call === "GET /configurations/a")).toHaveLength(2);
+  await screen.findByText("Ready to start.", {}, AFTER_CHECK);
+  fireEvent.click(screen.getByRole("button", { name: "Start audit" }));
+  await screen.findByRole("heading", { level: 1, name: "fixture · audit" });
+  expect(calls.filter(call => call === "POST /runs")).toHaveLength(1);
+});
