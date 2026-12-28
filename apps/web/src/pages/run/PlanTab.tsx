@@ -1,5 +1,5 @@
 import "./plan-tab.css";
-import { useEffect, useMemo, type MouseEvent, type ReactElement, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type MouseEvent, type ReactElement, type ReactNode } from "react";
 import type { ArtifactDescriptor } from "../../api/artifacts.js";
 import { useLoaded, type PlanOutline, type PlanResultRecord, type RunOverview } from "../../api/runs.js";
 import { useApis } from "../../app/apis.js";
@@ -43,7 +43,9 @@ export function PlanTab({ runId, overview, artifacts, refreshKey, selectedTask, 
   const { runs, artifacts: api } = useApis();
   const plan = useRunArtifact<PersistedPlan>(api, runId, RUN_ARTIFACT_KINDS.plan, refreshKey);
   const outline = useLoaded(`plan-outline:${runId}`, () => runs.planOutline(runId), refreshKey);
-  const results = useLoaded(`plan-results:${runId}`, () => runs.planResults(runId), refreshKey);
+  const [version, setVersion] = useState(0);
+  const resultsKey = useMemo(() => [refreshKey, version], [refreshKey, version]);
+  const results = useLoaded(`plan-results:${runId}`, () => runs.planResults(runId), resultsKey);
   const critique = useRunArtifact<PlanReview>(api, artifacts.some(({ kind }) => kind === RUN_ARTIFACT_KINDS.criticFeedback) ? runId : null, RUN_ARTIFACT_KINDS.criticFeedback, refreshKey).value;
   // The decision banner asks the plan's questions only while the run is blocked on them; the run's own record says
   // which checkpoint blocks it, read again each time the overview is (a recorded answer reads it again).
@@ -55,6 +57,10 @@ export function PlanTab({ runId, overview, artifacts, refreshKey, selectedTask, 
   const draft = isDraftPlan({ state: overview?.state ?? null, questions, reasons: overview?.gate?.reasons ?? [] });
   return <div className="summary plan-tab">
     <PlanCard runId={runId} plan={plan.value} questions={questions} draft={draft} onPlanTab scripted={overview?.executor === "scripted"} />
+    {results.error === null ? null : <p className="state" data-state="degraded" role="alert">
+      The results could not be read. {results.value === null ? "Progress is unknown." : "Progress below is from the last successful read."} ({results.error})
+    </p>}
+    <button className="button" disabled={results.loading} type="button" onClick={() => setVersion((value) => value + 1)}>Read results again</button>
     {outline.value === null ? <p className="state" data-state={outline.error === null ? "unexamined" : "degraded"} role={outline.error === null ? "status" : undefined}>{outline.error === null ? "reading the order of work" : `The order of work could not be read (${outline.error}).`}</p>
       : <Work runId={runId} outline={outline.value} tasks={plan.value.tasks} results={results.value?.results ?? null} configuration={overview?.configuration ?? null} asking={asking} selectedTask={selectedTask} onSelectTask={onSelectTask} onOrder={onOrder} />}
     {critique === null || critique.items.length === 0 ? null : <details className="disclosure plan-review">

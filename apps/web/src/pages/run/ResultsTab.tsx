@@ -32,17 +32,21 @@ export function ResultsTab({ runId, planned }: { readonly runId: string; readonl
   const again = <button className="button" disabled={read.loading} type="button" onClick={() => setVersion((value) => value + 1)}>Read results again</button>;
   if (!planned) return <section aria-label="results" className="summary"><p className="state" data-state="unexamined">This run has no plan, so there is nothing to carry out.</p></section>;
   if (read.value === null && read.error === null) return <section aria-label="results" className="summary"><p role="status">reading the results</p></section>;
-  if (read.value === null) return <section aria-label="results" className="summary"><p className="state" data-state="degraded">The results could not be read just now. Read them again in a moment.</p>
-    <details className="disclosure"><summary>What arbitra recorded</summary><p className="data">{read.error}</p></details>{again}</section>;
+  const warning = read.error === null ? null : <div className="state" data-state="degraded" role="alert">
+    The results could not be read. {read.value === null ? "Progress is unknown." : "The results below are from the last successful read."}
+    <details className="disclosure"><summary>What arbitra recorded</summary><p className="data">{read.error}</p></details>
+  </div>;
+  if (read.value === null) return <section aria-label="results" className="summary">{warning}{again}</section>;
   const record = read.value.results;
   if (record === null) return <section aria-label="results" className="summary">
+    {warning}
     <div className="summary-section">
       <h2 className="panel-title">Not carried out yet</h2>
       <p className="prose">The plan has not been carried out yet, or its results are not written down. Save the plan into the project from the <Link to={{ page: "run", runId, tab: null, item: null }}>Summary</Link>, then ask your coding agent to work through it: it records each issue's result in <code>results.json</code> in the plan's folder, which this tab reads.</p>
       <div className="actions">{again}</div>
     </div>
   </section>;
-  return <section aria-label="results" className="summary"><Carried runId={runId} record={record} outline={outline} known={known} again={again} /></section>;
+  return <section aria-label="results" className="summary">{warning}<Carried runId={runId} record={record} outline={outline} known={known} again={again} /></section>;
 }
 
 /**

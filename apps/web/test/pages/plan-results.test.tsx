@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CheckpointResource, PlanQuestionsCheckpointResource } from "../../src/api/runs.js";
 import { App } from "../../src/app/App.js";
-import { address, stubBrowser, stubControlPlane, visit } from "../support.js";
+import { address, json, stubBrowser, stubControlPlane, visit } from "../support.js";
 import { artifactRoutes, BALANCED_WORKFLOW, EMPTY_TRACES, metrics, modelOverview, resource } from "./fixtures.js";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); visit(""); });
@@ -261,5 +261,35 @@ describe("the Results tab at a real plan's scale", () => {
     expect(within(results).getByText("No entry matches.")).toBeTruthy();
     // The counts at the top are the file's, whatever is found.
     expect([...document.querySelectorAll(".verdict")].map((cell) => cell.textContent)).toEqual(["3fixed, of 5", "2failed first, as the agent reports", "1no change needed", "2more defects found while fixing"]);
+  });
+});
+
+describe.each(["plan", "results"])("%s results read failures", (view) => {
+  it("reports unknown progress on a first failure", async () => {
+    stubBrowser();
+    stubControlPlane(routes({ "GET /handoff/runs/run-1/results": () => json({ message: "read failed" }, 503) }));
+    visit(`?run=run-1&view=${view}`);
+    render(<App />);
+    expect((await screen.findByRole("alert")).textContent).toContain("Progress is unknown");
+    expect(screen.queryByText("Not carried out yet")).toBeNull();
+    expect(screen.queryByText("Continue at first incomplete task")).toBeNull();
+  });
+
+  it.each([true, false])("marks the last read as stale until recovery (record present %s)", async (present) => {
+    stubBrowser();
+    let fail = false;
+    stubControlPlane(routes({ "GET /handoff/runs/run-1/outline": RESULT_OUTLINE,
+      "GET /handoff/runs/run-1/results": () => fail ? json({ message: "read failed" }, 503) : { results: present ? RESULTS : null } }));
+    visit(`?run=run-1&view=${view}`);
+    render(<App />);
+    const retained = view === "results" ? present ? "Fixed · 3" : "Not carried out yet" : present ? "Continue at first incomplete task" : "Change module 1";
+    await screen.findByText(retained);
+    fail = true;
+    fireEvent.click(await screen.findByText("Read results again"));
+    expect((await screen.findByRole("alert")).textContent).toContain("last successful read");
+    expect(screen.getByText(retained)).toBeTruthy();
+    fail = false;
+    fireEvent.click(screen.getByText("Read results again"));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   });
 });
