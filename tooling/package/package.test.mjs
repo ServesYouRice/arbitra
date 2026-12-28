@@ -1,3 +1,5 @@
+import { runInNewContext } from "node:vm";
+import * as paths from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
@@ -77,4 +79,31 @@ test("the release refuses a version already tagged here or on origin, and stops 
   const source = readFileSync(new URL("./release.mjs", import.meta.url), "utf8");
   assert.match(source, /"ls-remote", "--tags", "origin"/u);
   assert.match(source, /could not reach origin/u);
+});
+
+test("the packaged server identifies the bundled contents unless the operator names the build", async () => {
+  const bootstrap = readFileSync(new URL("./bootstrap.cjs", import.meta.url), "utf8");
+  async function start(content, override) {
+    const env = { ARBITRA_BUILD: override };
+    let build;
+    const modules = {
+      "node:path": paths, "node:sea": {}, "node:os": { homedir: () => "/home" },
+      "node:fs": { existsSync: () => true, mkdirSync() {} },
+      "node:child_process": { spawn: () => ({ on: () => ({ unref() {} }) }) },
+      "node:module": { createRequire: () => () => ({ serve() {
+        build = env.ARBITRA_BUILD;
+        return { url: "local", alreadyRunning: false };
+      } }) },
+    };
+    await runInNewContext(bootstrap.replace("__ARBITRA_VERSION__", "1.2.3").replace("__ARBITRA_CONTENT__", content), {
+      require: (name) => modules[name],
+      process: { env, platform: "linux", chdir() {}, removeAllListeners() {}, stdout: { write() {} } },
+    });
+    return build;
+  }
+  const first = await start("11223344");
+  assert.notEqual(await start("55667788"), first);
+  assert.equal(first, "1.2.3, single-file app, 11223344");
+  assert.equal(await start("11223344"), first);
+  assert.equal(await start("11223344", "custom"), "custom");
 });

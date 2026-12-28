@@ -67,7 +67,7 @@ async function main() {
   mkdirSync(data, { recursive: true });
   process.env.ARBITRA_WEB_DIST ??= join(app, "web");
   process.env.ARBITRA_PROTOCOL_ASSETS ??= join(app, "protocols");
-  process.env.ARBITRA_BUILD ??= `${VERSION}, single-file app`;
+  process.env.ARBITRA_BUILD ??= `${VERSION}, single-file app, ${CONTENT}`;
   process.env.ARBITRA_REPOSITORY ??= data;
   // An npm-installed CLI (Codex) is a script for Node. This binary always runs arbitra, so it runs them with the Node
   // on PATH, which installing them through npm needs anyway.
@@ -77,7 +77,7 @@ async function main() {
   process.chdir(data);
   const server = join(app, "server.cjs");
   const { serve } = createRequire(server)(server);
-  // A second start of this version opens the one running. Another version on the port is never opened in its place:
+  // A second start of this build opens the one running. Another build on the port is never opened in its place:
   // this one waits for it to be closed, then starts.
   let started;
   for (let told = false; started === undefined;) {
