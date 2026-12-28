@@ -30,10 +30,16 @@ export function usageInput(draft: Draft, lines: number | null): Omit<UsageInput,
     names: ["auditor-a", "auditor-b", "auditor-c"].map((alias, index) => SPLIT_NAMES[String(getIn(draft, ["models", alias, "transport"]) ?? "")] ?? ["Claude", "GPT", "the third finder"][index] ?? alias) };
 }
 
+/** A changed card still has a depth name, but its models and efforts no longer have that preset's measurements. */
+function changedDepth(draft: Draft, depth: string): boolean {
+  return DEPTH_NAMES.includes(depth as Depth) && stableJson(withDepth(draft, depth as Depth)) !== stableJson(draft);
+}
+
 /** The tokens the chosen depth's card says a run will use ("≈ 1.1M–1.3M tokens"), or null where no run has measured it. */
 export function chosenTokens(draft: Draft, lines: number | null): string | null {
-  if (!isDepthLineup(draft)) return null;
-  const estimate = usage({ ...usageInput(draft, lines), depth: String(draft["auditDepth"] ?? "deep") });
+  const depth = String(draft["auditDepth"] ?? "deep");
+  if (!isDepthLineup(draft) || changedDepth(draft, depth)) return null;
+  const estimate = usage({ ...usageInput(draft, lines), depth });
   return estimate.tokens === null ? null : usageWords(estimate).tokens;
 }
 
@@ -53,17 +59,19 @@ export function HowThorough({ draft, setDraft, lines, offered, antigravity, wind
   const route = routeOf(draft);
   const depth = String(draft["auditDepth"] ?? "deep");
   const input = usageInput(draft, lines);
-  const measured = usageWords(usage({ ...input, depth: "deep" }));
+  const edited = depths && changedDepth(draft, depth);
+  const estimateFor = (name: string) => usage({ ...input, depth: edited && name === depth ? "unmeasured" : name });
+  const measured = usageWords(estimateFor("deep"));
   // What the chosen depth would take of a vendor's window, with the meter as read now when it has been; a lineup the depths are not written for is not measured.
-  const pauses = pauseWords(usage({ ...input, depth: depths ? depth : "unmeasured" }), typeof windows === "string" ? null : windows);
+  const pauses = pauseWords(estimateFor(depths ? depth : "unmeasured"), typeof windows === "string" ? null : windows);
   return <div className="thorough">
     {depths && route !== null ? <RouteChoice draft={draft} route={route} setDraft={setDraft} /> : null}
     {depths ? <div aria-label="how thorough" className="lineup-cards" role="radiogroup">
       {DEPTH_NAMES.map((name) => {
         const chosen = name === depth;
-        const changed = chosen && stableJson(withDepth(draft, name)) !== stableJson(draft);
-        return <LineupCard key={name} name={CARDS[name].name} when={CARDS[name].when} draft={chosen ? draft : withDepth(draft, name)} chosen={chosen} changed={changed}
-          estimate={usageWords(usage({ ...input, depth: name }))} viaApi={route === "api"} onChoose={() => setDraft(withDepth(draft, name))} />;
+        const changed = chosen && edited;
+        return <LineupCard key={name} name={CARDS[name].name} when={changed ? "The models or efforts differ from the preset." : CARDS[name].when} draft={chosen ? draft : withDepth(draft, name)} chosen={chosen} changed={changed}
+          estimate={usageWords(estimateFor(name))} viaApi={route === "api"} onChoose={() => setDraft(withDepth(draft, name))} />;
       })}
     </div> : <div className="lineup-cards"><LineupCard name="This lineup" when="Its models are its own: the depths are written for a Claude and a GPT finder." draft={draft} chosen changed={false}
       estimate={usageWords(usage({ ...input, depth: "unmeasured" }))} viaApi={false} /></div>}

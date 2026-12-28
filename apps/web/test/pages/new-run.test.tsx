@@ -1395,3 +1395,34 @@ it("places a planner independently of a generated fallback shared with an existi
   fireEvent.change(screen.getByLabelText("when auditor-a runs out"), { target: { value: "pause" } });
   expect(getIn(JSON.parse(json.value), ["models", planner, "transport"])).toBe("anthropic-messages");
 });
+
+it.each([
+  ["model: write the plan", "t:claude-code-cli|claude-sonnet-5-5"],
+  ["effort: write the plan", "medium"],
+])("hides preset estimates after changing %s and restores them on reset", async (control, value) => {
+  stubBrowser();
+  stubControlPlane({ ...BASE_ROUTES, "GET /diagnostics/usage-windows": codexRead(31), "POST /preflight": BIG });
+  visit(FORM);
+  render(<App />);
+  const card = (await screen.findByRole("radio", { name: "Deep" })).closest(".lineup-card");
+  project("/work/big");
+  await screen.findByText("Ready to start.", {}, AFTER_CHECK);
+  const usage = () => card?.querySelector(".lineup-card__usage")?.textContent;
+  const strip = screen.getByRole("navigation", { name: "sections" });
+  const original = usage();
+  expect(original).toContain("Codex ≈");
+  expect(strip.textContent).toContain("tokens");
+  expect(document.querySelector("[data-pause]")).not.toBeNull();
+  fireEvent.change(screen.getByRole("combobox", { name: control }), { target: { value } });
+  expect(card?.textContent).toContain("Deep, changed");
+  expect(card?.querySelector(".lineup-card__tag")).toBeNull();
+  expect(usage()).toBe("not measured yetthe first run of it measures it");
+  expect(strip.textContent).not.toContain("tokens");
+  expect(document.querySelector("[data-pause]")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "reset to deep" }));
+  expect(usage()).toBe(original);
+  expect(strip.textContent).toContain("tokens");
+  expect(document.querySelector("[data-pause]")).not.toBeNull();
+  fireEvent.change(screen.getByLabelText("when auditor-a runs out"), { target: { value: "route" } });
+  expect(usage()).toBe(original);
+});
