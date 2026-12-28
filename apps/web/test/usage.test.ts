@@ -98,3 +98,23 @@ describe("a meter reading in words", () => {
     expect(resetWords("not a time", NOW)).toBeNull();
   });
 });
+
+it("combines finder ranges before comparing a shared vendor's window", () => {
+  const input = { depth: "deep", finders: 3, reviewRound: false, critic: false, lines: 40_000 } as const;
+  const separate = usage(input);
+  expect(separate.vendors.map(({ name, low, high }) => [name, low, high])).toEqual([
+    ["Claude Code", 44_000_000, 68_000_000], ["Codex", 6_000_000, 7_600_000], ["Antigravity", 1_200_000, 6_400_000],
+  ]);
+  expect(pauseWords(separate)).toEqual([]);
+  const shared = usage({ ...input, names: ["Claude Code", "Codex", "Codex"] });
+  expect(shared.vendors).toEqual([separate.vendors[0], { name: "Codex", low: 7_200_000, high: 14_000_000 }]);
+  expect(pauseWords(shared)[0]).toContain("may pause on Codex's five-hour window");
+  expect(usageWords(shared).vendors).toBe("Claude Code ≈ 44M–68M · Codex ≈ 7.2M–14M");
+  // The run estimate has its own measured range, independent of the per-vendor ranges.
+  expect(shared.tokens).toEqual(separate.tokens);
+  for (const bound of ["low", "high"] as const) {
+    const sum = shared.vendors.reduce((n, vendor) => n + vendor[bound], 0);
+    expect(sum).toBe(separate.vendors.reduce((n, vendor) => n + vendor[bound], 0));
+    expect(sum - (shared.tokens?.[bound] ?? 0)).toBe(bound === "low" ? 3_200_000 : 6_000_000);
+  }
+});

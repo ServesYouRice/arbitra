@@ -1208,3 +1208,18 @@ it("names an API fallback key only while it is needed on the CLI route", async (
   fireEvent.change(fallback, { target: { value: initial } });
   expect(route.textContent).toContain("no API key is used");
 });
+
+it("warns when two Codex finders together exceed the window", async () => {
+  stubBrowser();
+  stubControlPlane({ ...BASE_ROUTES, "GET /diagnostics/usage-windows": NOT_READ, "POST /preflight": sized(40_000) });
+  visit(FORM);
+  render(<App />);
+  fireEvent.click(await screen.findByRole("checkbox", { name: "add a third finder" }));
+  const finder = screen.getByRole("combobox", { name: "model: third finder" });
+  fireEvent.change(finder, { target: { value: "t:codex-cli|gpt-6.1-sol" } });
+  expect(finder).toHaveProperty("value", "t:codex-cli|gpt-6.1-sol");
+  project("/work/big");
+  await screen.findByText("Ready to start.", {}, AFTER_CHECK);
+  expect(screen.getByRole("radio", { name: "Deep" }).closest(".lineup-card")?.textContent).toContain("Codex ≈ 7.2M–14M");
+  expect(screen.getByText(/^A run this size may pause on Codex's five-hour window/u)).toBeTruthy();
+});

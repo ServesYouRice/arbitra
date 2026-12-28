@@ -68,7 +68,16 @@ export function usage(input: UsageInput): Usage {
   if (input.lines === null) return { basis, perLine, tokens: null, vendors: [], minutes: null, perThousandLines, input };
   const tokens = { low: input.lines * perLine.low, high: input.lines * perLine.high };
   const project = input.lines;
-  const vendors = input.reviewRound ? [] : VENDOR_RATES.slice(0, input.finders).map(([name, rate], index) => ({ name: input.names?.[index] ?? name, low: project * rate.low, high: project * rate.high }));
+  // Multiple finders can draw from a single vendor window. Keep their first-seen order.
+  const totals = new Map<string, { name: string; low: number; high: number }>();
+  if (!input.reviewRound) VENDOR_RATES.slice(0, input.finders).forEach(([vendor, rate], index) => {
+    const name = input.names?.[index] ?? vendor;
+    const total = totals.get(name) ?? { name, low: 0, high: 0 };
+    total.low += project * rate.low;
+    total.high += project * rate.high;
+    totals.set(name, total);
+  });
+  const vendors = [...totals.values()];
   // A project within a tenth of the sizes measured counts as measured: nextra's checkout reads a few lines more than
   // its run did. Further out, the time per line is not known to hold.
   const sizes = basis.runs.map(({ lines }) => lines);
