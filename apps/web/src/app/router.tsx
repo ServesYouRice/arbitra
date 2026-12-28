@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type AnchorHTMLAttributes, type Dispatch, type MouseEvent, type ReactElement, type ReactNode, type SetStateAction } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type AnchorHTMLAttributes, type Dispatch, type MouseEvent, type ReactElement, type ReactNode, type SetStateAction } from "react";
 import type { Verdict } from "./words.js";
 
 /**
@@ -188,22 +188,33 @@ export function useViewState<T>(key: string, initial: T): readonly [T, Dispatch<
 /** Remembers and restores window vertical scroll position for `key` when returning to a view. */
 export function useScrollMemory(key: string, ready = true): void {
   const { readViewState, writeViewState } = useNavigation();
-  const restoredFor = useRef<string | null>(null);
   const scrollKey = `scroll:${key}`;
-  useEffect(() => {
-    if (!ready) return;
-    if (restoredFor.current !== scrollKey) {
-      restoredFor.current = scrollKey;
+  useLayoutEffect(() => {
+    const remember = (): void => { writeViewState(scrollKey, window.scrollY); };
+    if (ready) {
       const saved = readViewState<number>(scrollKey);
-      if (typeof saved === "number" && saved > 0) {
-        try { window.scrollTo(0, saved); } catch { /* environments without scrollTo */ }
-      }
+      if (saved !== undefined && saved !== window.scrollY) window.scrollTo(0, saved);
+      remember();
+      window.addEventListener("scroll", remember, { passive: true });
+      // During teardown the replacement page may already have clamped the window offset.
+      return () => window.removeEventListener("scroll", remember);
     }
-    const onScroll = (): void => { writeViewState(scrollKey, window.scrollY); };
-    window.addEventListener("scroll", onScroll, { passive: true });
+    // Ignore automatic clamps during loading, but respect scrolling initiated by the reader.
+    let intentional = false;
+    const mark = (): void => { intentional = true; };
+    const keyDown = (event: KeyboardEvent): void => {
+      if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) mark();
+    };
+    const scroll = (): void => { if (intentional) remember(); };
+    window.addEventListener("wheel", mark, { passive: true });
+    window.addEventListener("touchmove", mark, { passive: true });
+    window.addEventListener("keydown", keyDown);
+    window.addEventListener("scroll", scroll, { passive: true });
     return () => {
-      writeViewState(scrollKey, window.scrollY);
-      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("wheel", mark);
+      window.removeEventListener("touchmove", mark);
+      window.removeEventListener("keydown", keyDown);
+      window.removeEventListener("scroll", scroll);
     };
   }, [scrollKey, ready, readViewState, writeViewState]);
 }

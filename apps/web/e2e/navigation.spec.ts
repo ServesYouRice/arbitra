@@ -174,3 +174,25 @@ test.describe("finding, starting and reading runs", () => {
     });
   }
 });
+
+test("restores the runs list position after visiting a shorter page", async ({ page, request }) => {
+  const id = await createRun(request, "audit");
+  const runs = await (await request.get("/runs")).json() as { runId: string }[];
+  const item = runs.find((row) => row.runId === id);
+  if (!item) throw new Error("Missing fixture run");
+  await page.route("**/runs", (route) => route.fulfill({ json: Array.from({ length: 100 }, (_, i) =>
+    i === 75 ? item : { ...item, runId: "run-fixture-" + String(i) }) }));
+  await guard(page);
+  await page.goto("/");
+  const target = page.getByRole("link", { name: "open run " + id });
+  await target.evaluate((element) => element.scrollIntoView({ block: "center" }));
+  await expect(target).toBeInViewport();
+  const top = await page.evaluate(() => window.scrollY);
+  expect(top).toBeGreaterThan(1000);
+  await target.click();
+  await expect(page.getByRole("navigation", { name: "run views" })).toBeVisible();
+  await page.goBack();
+  await expect(target).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(top);
+  await expect(target).toBeInViewport();
+});

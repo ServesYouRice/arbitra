@@ -391,6 +391,9 @@ describe("Finding 19 · State-following actions and preserved filters, scroll an
     // Navigate away to Plan tab, apply a Plan filter, then return to Issues tab.
     fireEvent.click(within(screen.getByRole("navigation", { name: "run views" })).getByRole("link", { name: "Plan" }));
     const planFind = await screen.findByRole("searchbox", { name: "Find" }) as HTMLInputElement;
+    // The short Plan view is at the top. Returning to Issues must actually move the window.
+    Object.defineProperty(window, "scrollY", { value: 0, configurable: true, writable: true });
+    fireEvent.scroll(window);
     fireEvent.change(planFind, { target: { value: "TASK-151" } });
     fireEvent.click(within(screen.getByRole("navigation", { name: "run views" })).getByRole("link", { name: "Issues" }));
     await waitFor(() => expect((screen.getByRole("searchbox", { name: "Find" }) as HTMLInputElement).value).toBe("Issue 1"));
