@@ -84,3 +84,11 @@ describe("what a run reads", () => {
     expect(withPath(["scripts", "mobile/lib/db.g.dart"], "mobile/lib/db.g.dart", true)).toEqual(["scripts", "mobile/lib/db.g.dart"]);
   });
 });
+
+it("restores a folder exclusion only when the entire project shows it contains only tests", () => {
+  const listed = [file("src/private/a.test.ts", 20, true), file("spec/b.test.ts", 30, true)];
+  const excluded = ["src/private", "spec/b.test.ts", "vendor/**"];
+  expect(withTests(excluded, listed, true, false)).toEqual(["src/private", "vendor/**"]);
+  expect(withTests(excluded, listed, true, true)).toEqual(["vendor/**"]);
+  expect(withTests(excluded, [...listed, file("src/private/code.ts", 50)], true, true)).toEqual(["src/private", "vendor/**"]);
+});

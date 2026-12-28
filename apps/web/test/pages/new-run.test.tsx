@@ -1746,3 +1746,22 @@ describe("template placeholders", () => {
     expect(calls).toContain("POST /runs");
   });
 });
+
+it("preserves a folder exclusion when ticking tests in a diff and returning to the whole project", async () => {
+  stubBrowser();
+  const files = [{ path: "src/private/a.test.ts", lines: 20, test: true, leftOut: true }, { path: "main.ts", lines: 10, test: false, leftOut: false }];
+  stubControlPlane({ ...BASE_ROUTES, "POST /preflight": { ...READY, estimate: { ...READY.estimate, read: { complete: true, files } } } });
+  visit(FORM);
+  render(<App />);
+  const scope = await screen.findByRole("combobox", { name: "scope" });
+  fireEvent.change(scope, { target: { value: "diff" } });
+  fireEvent.change(screen.getByLabelText("left out paths"), { target: { value: "src/private" } });
+  project("/work/fixture");
+  await screen.findByText("Ready to start.", {}, AFTER_CHECK);
+  fireEvent.click(screen.getByRole("checkbox", { name: "audit the tests" }));
+  expect(leftOutPaths()).toBe("src/private");
+  screen.getByText(/tests remain left out by a folder/iu);
+  fireEvent.change(scope, { target: { value: "repository" } });
+  await screen.findByText("Ready to start.", {}, AFTER_CHECK);
+  expect(leftOutPaths()).toBe("src/private");
+});

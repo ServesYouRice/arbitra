@@ -110,6 +110,11 @@ export function testsRead(files: readonly ReadFile[], exclude: readonly string[]
 /** The leave-outs with the tests left out, or read again: an entry that covers tests and nothing else goes. */
 export function withTests(exclude: readonly string[], files: readonly ReadFile[], read: boolean, wholeProject = true): readonly string[] {
   if (!read) return unique([...exclude, ...testCover(files, wholeProject)]);
+  // Only a complete project can establish that a folder contains no source files.
+  if (!wholeProject) {
+    const tests = new Set(files.filter(file => file.test).map(file => file.path));
+    return exclude.filter(entry => !tests.has(leaveOutPath(entry) ?? entry));
+  }
   return exclude.filter((entry) => { const covered = files.filter(({ path }) => covers(entry, path)); return covered.length === 0 || covered.some(({ test }) => !test); });
 }
 

@@ -60,6 +60,7 @@ export function WhatToRead({ files, complete, wholeProject, suggestions, exclude
   const read = reading(files, exclude);
   const tests = files.filter(({ test }) => test);
   const testsOn = testsRead(files, exclude);
+  const folderExcludesTests = !wholeProject && tests.some(({ path }) => exclude.some(entry => leaveOutPath(entry) !== path && covers(entry, path)));
   const generated = suggestions.filter(({ path }) => leftOut(exclude, path));
   // Without its leave-outs the project is more than a run reads, so what they leave out is not listed: each is a row
   // of its own, ticked back in to read the project again.
@@ -91,7 +92,8 @@ export function WhatToRead({ files, complete, wholeProject, suggestions, exclude
     </table></div>
     {tests.length === 0 ? <p className="note">No tests found by their names or folders.</p> : <label className="box-row tick"><input aria-label="audit the tests" checked={testsOn} type="checkbox" onChange={(event) => { onTestsChosen(); onExclude(withTests(exclude, files, event.target.checked, wholeProject)); }} />
       <span><span className="mono box-row__title">Audit the tests too · {testsOn ? `${read.testLines.toLocaleString("en")} of these lines (${share(read.testLines, read.lines)})` : `${sum(tests).toLocaleString("en")} lines left out`}</span>
-        <span className="field__hint">Left out unless ticked. On four runs, 6 to 15% of confirmed issues were in tests, mostly tests that cannot catch the defect they are named for.</span></span></label>}
+        <span className="field__hint">Left out unless ticked. On four runs, 6 to 15% of confirmed issues were in tests, mostly tests that cannot catch the defect they are named for.</span>
+        {folderExcludesTests ? <span className="field__hint">Some tests remain left out by a folder exclusion. Remove that folder from the left out paths to include them.</span> : null}</span></label>}
     {suggestions.length === 0 ? null : <details className="box-fold">
       <summary>Left out · {counted(generated.length, "generated file")} · {sum(generated).toLocaleString("en")} lines</summary>
       <ul aria-label="generated files" className="plain-list generated">{suggestions.map(({ path, lines, reason }) => {
