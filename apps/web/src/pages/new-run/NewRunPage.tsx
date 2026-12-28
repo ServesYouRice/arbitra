@@ -1,6 +1,6 @@
 import "./new-run.css";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode, type SetStateAction } from "react";
-import { useConfigurations } from "../../api/configurations.js";
+import { useConfigurations, type ConfigurationSummary } from "../../api/configurations.js";
 import type { FileSelection, PreflightResult, ReadFile } from "../../api/runs.js";
 import { useLoaded } from "../../api/runs.js";
 import type { GraphListing } from "../../api/workflows.js";
@@ -61,6 +61,39 @@ const shownSelection = (check: Checked, draft: Draft, repository: string): FileS
 /** Changed files a refused start names before it says how many more there are. */
 const CHANGES_NAMED = 5;
 const projectName = (path: string): string => path.replace(/[\\/]+$/u, "").split(/[\\/]/u).at(-1) ?? path;
+
+const LAST_STARTS = "arbitra.lastStarts";
+function lastStarts(): Readonly<Record<string, unknown>> {
+  try { return record(JSON.parse(localStorage.getItem(LAST_STARTS) ?? "{}")); }
+  catch { return {}; }
+}
+
+/** A display name alone never establishes ownership. Keep older and manually named lineups intact. */
+function lastStart(path: string, configurations: readonly ConfigurationSummary[]) {
+  const previous = record(lastStarts()[path]);
+  const qualified = path.split(/[\\/]+/u).filter(Boolean).slice(-2).join("/");
+  // Leave room for a distinguishing suffix within the configuration store's name limit.
+  const nameFor = (index: number): string => {
+    const suffix = index < 2 ? "" : " · " + String(index);
+    const folder = index === 0 ? projectName(path) : qualified;
+    return ("last start · " + folder).slice(0, 200 - suffix.length) + suffix;
+  };
+  const remembered = previous["index"];
+  if (typeof remembered === "number" && Number.isSafeInteger(remembered) && remembered >= 0) {
+    const name = nameFor(remembered);
+    const existing = configurations.find(item => item.id === previous["id"] && item.name === name);
+    if (existing !== undefined) return { name, index: remembered, update: existing.id };
+  }
+  const names = new Set(configurations.map(item => item.name));
+  let index = 0;
+  while (names.has(nameFor(index))) index += 1;
+  return { name: nameFor(index), index, update: null };
+}
+
+function rememberStart(path: string, id: string, index: number): void {
+  try { localStorage.setItem(LAST_STARTS, JSON.stringify({ ...lastStarts(), [path]: { id, index } })); }
+  catch { /* Without storage the next start creates a new record. */ }
+}
 
 /**
  * Start a run on one page: the project, how thorough (a card per depth, with what each step uses and what a run will
@@ -352,9 +385,15 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
     // A run starts from a saved lineup: the one loaded when what the page shows is what it holds, else this project's last
     // start. A check, or a change of project, may have changed the page without an edit by the person.
     const saved = loaded?.saved ?? null;
-    const lastStart = `last start · ${projectName(checked.repository)}`;
-    const id = saved !== null && stableJson(checked.draft) === stableJson(saved.draft) ? saved.id : await save(lastStart, checked.draft, configurations.find(({ name }) => name === lastStart)?.id ?? null, owner);
-    if (id === null) return;
+    let id: string;
+    if (saved !== null && stableJson(checked.draft) === stableJson(saved.draft)) id = saved.id;
+    else {
+      const { name, index, update } = lastStart(checked.repository, configurations);
+      const stored = await save(name, checked.draft, update, owner);
+      if (stored === null) return;
+      rememberStart(checked.repository, stored, index);
+      id = stored;
+    }
     // Leaving the page does not cancel an explicit Start. Editing before submission does.
     if (edited()) {
       if (here()) setNotice("The run was not started because the lineup or project changed.");

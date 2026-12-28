@@ -874,6 +874,7 @@ describe("the new-run page", () => {
 
   it("updates this project's last start rather than saving another", async () => {
     stubBrowser();
+    localStorage.setItem("arbitra.lastStarts", JSON.stringify({ "/work/fixture": { id: "cfg-9", index: 0 } }));
     const calls = stubControlPlane({ ...BASE_ROUTES, "GET /configurations": [{ id: "cfg-9", name: "last start · fixture" }], "POST /preflight": READY,
       "PUT /configurations/cfg-9": ({ body }: { body: { name: string; config: unknown } }) => ({ id: "cfg-9", name: body.name, config: body.config }),
       "POST /runs": resource({ runId: "run-new", state: "CREATED" }), "GET /runs/run-new": resource({ runId: "run-new" }), "GET /runs/run-new/overview": overview({ runId: "run-new" }), ...artifactRoutes("run-new") });
@@ -1652,4 +1653,56 @@ it.each(["leave-outs", "Start", "failed Start", "switch lineup"])("rechecks the 
     expect(checked).toHaveLength(3);
     expect(calls).not.toContain("POST /runs");
   } finally { vi.useRealTimers(); }
+});
+
+it.each(["another folder", "manual", "deleted", "renamed", "malformed storage", "blocked storage"])("updates only the remembered last start for the full project path: %s", async scenario => {
+  stubBrowser();
+  const records = new Map<string, { name: string; config: unknown }>();
+  const starts: string[] = [];
+  let created = 0;
+  const calls = stubControlPlane({ ...BASE_ROUTES, "POST /preflight": READY,
+    "GET /configurations": () => Array.from(records, ([id, entry]) => ({ id, name: entry.name })),
+    "POST /configurations": ({ body }: { body: { name: string; config: unknown } }) => {
+      const id = "cfg-" + String(++created);
+      records.set(id, body);
+      return { ...body, id };
+    },
+    "PUT /configurations/*": ({ path, body }: { path: string; body: { name: string; config: unknown } }) => {
+      const id = path.slice("/configurations/".length);
+      records.set(id, body);
+      return { ...body, id };
+    },
+    "POST /runs": ({ body }: { body: { configurationId: string } }) => { starts.push(body.configurationId); return resource({ runId: "run-new", state: "CREATED" }); },
+    "GET /runs/run-new": resource({ runId: "run-new" }), "GET /runs/run-new/overview": overview({ runId: "run-new" }), ...artifactRoutes("run-new"),
+  });
+  const start = async (folder: string) => {
+    visit(FORM);
+    render(<App />);
+    await screen.findByRole("radio", { name: "Deep" });
+    if (folder === "/b/web") fireEvent.click(screen.getByRole("radio", { name: "Balanced" }));
+    project(folder);
+    await screen.findByText("Ready to start.", {}, AFTER_CHECK);
+    fireEvent.click(screen.getByRole("button", { name: "Start audit" }));
+    await screen.findByRole("heading", { level: 1, name: "fixture · audit" });
+    cleanup();
+  };
+  if (scenario === "another folder" || scenario === "deleted" || scenario === "renamed") await start("/a/web");
+  if (scenario === "deleted") records.delete("cfg-1");
+  if (scenario === "renamed") records.set("cfg-1", { name: "My lineup", config: {} });
+  if (scenario !== "another folder") records.set("manual", { name: "last start · web", config: {} });
+  if (scenario === "malformed storage") localStorage.setItem("arbitra.lastStarts", JSON.stringify({ "/a/web": ["manual"] }));
+  if (scenario === "blocked storage") vi.stubGlobal("localStorage", { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); } });
+  const earlier = new Map(records);
+  await start(scenario === "another folder" ? "/b/web" : "/a/web");
+  expect(calls.filter(call => call.startsWith("PUT /configurations/"))).toEqual([]);
+  for (const [id, original] of earlier) expect(records.get(id)).toEqual(original);
+  expect(starts.at(-1)).toBe("cfg-" + String(created));
+  if (scenario === "another folder") {
+    expect(records.get("cfg-2")?.name).toContain("b/web");
+    expect(records.get("cfg-2")?.config).not.toEqual(records.get("cfg-1")?.config);
+    await start("/b/web");
+    await start("/a/web");
+    expect(calls.filter(call => call.startsWith("PUT /configurations/"))).toEqual(["PUT /configurations/cfg-2", "PUT /configurations/cfg-1"]);
+    expect(starts).toEqual(["cfg-1", "cfg-2", "cfg-2", "cfg-1"]);
+  }
 });
