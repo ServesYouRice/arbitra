@@ -92,7 +92,8 @@ export function fallbackChoices(draft: Draft, offered: OfferedModels = {}): read
     const otherTransport = route === "cli" ? vendor.api : vendor.cli;
     const modelId = String(profile["modelId"] ?? "");
     const fallback = typeof fallbacks[alias] === "string" ? fallbacks[alias] as string : null;
-    const kind: FallbackKind | null = fallback === null ? null : profileOf(draft, fallback)["transport"] === transport ? "model" : "route";
+    const fallbackTransport = fallback === null ? undefined : profileOf(draft, fallback)["transport"];
+    const kind: FallbackKind | null = fallbackTransport === transport ? "model" : fallbackTransport === otherTransport ? "route" : null;
     // Codex is not offered to go on with a model it does not list; a fallback already set stays a person's choice.
     const other = equivalentModel(modelId, otherTransport) === undefined || (kind !== "route" && notListed(otherTransport, modelId, offered)) ? null : otherTransport;
     const target = sameRouteTarget(draft, alias, offered);
@@ -190,10 +191,25 @@ export function withoutFallbacks(draft: Draft): Draft {
  */
 export function withSyncedFallbacks(draft: Draft, offered: OfferedModels = {}): Draft {
   let next = draft;
-  for (const alias of Object.keys(fallbacksOf(draft))) {
+  for (const [alias, fallback] of Object.entries(fallbacksOf(draft))) {
+    // Only the generated profile belongs to this seat. A named target may serve other roles.
+    if (fallback !== `${FALLBACK_PREFIX}${alias}`) continue;
     const profile = profileOf(next, alias);
-    const choice = Object.keys(profile).length === 0 ? undefined : fallbackChoices(next, offered).find((entry) => entry.alias === alias);
-    const kept: FallbackKind | false = choice?.kind === "route" && choice.other !== null ? "route" : choice?.kind === "model" && choice.sameRoute !== null ? "model" : false;
+    const target = profileOf(next, fallback);
+    const transport = profile["transport"];
+    const vendor = vendorOf(transport);
+    let kept: FallbackKind | false = false;
+    if (vendor !== undefined && target["transport"] === transport) {
+      if (sameRouteTarget(next, alias, offered) !== undefined) kept = "model";
+    } else if (vendor !== undefined) {
+      // A fallback from a previous vendor is not consent to use this vendor's API key.
+      const other = vendor.cli === transport ? vendor.api : vendor.cli;
+      if (target["transport"] === other) {
+        const model = routeModel(profile, other);
+        if (model !== undefined && model.modelId === target["modelId"]) continue;
+        if (model !== undefined && !notListed(other, model.modelId, offered)) kept = "route";
+      }
+    }
     next = withFallback(next, alias, kept, offered);
   }
   for (const alias of Object.keys(capsOf(next))) {
@@ -203,13 +219,18 @@ export function withSyncedFallbacks(draft: Draft, offered: OfferedModels = {}): 
   return next === draft || JSON.stringify(next) === JSON.stringify(draft) ? draft : next;
 }
 
+function routeModel(profile: Draft, other: string) {
+  const modelId = String(profile["modelId"] ?? "");
+  const level = /-(low|medium|high)$/u.exec(modelId)?.[1] ?? "high";
+  return equivalentModel(modelId, other, level);
+}
+
 function withFallbackProfile(draft: Draft, alias: string): Draft {
   const profile = profileOf(draft, alias);
   const transport = String(profile["transport"] ?? ""); const vendor = vendorOf(transport);
   if (vendor === undefined) return draft;
   const other = vendor.cli === transport ? vendor.api : vendor.cli;
-  const level = /-(low|medium|high)$/u.exec(String(profile["modelId"] ?? ""))?.[1] ?? "high";
-  const model = equivalentModel(String(profile["modelId"] ?? ""), other, level);
+  const model = routeModel(profile, other);
   if (model === undefined) return draft;
   const added = withEndpoint(draft, other);
   if (added === undefined) return draft;

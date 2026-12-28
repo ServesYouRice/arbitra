@@ -1300,3 +1300,38 @@ it.each(["api", "cli"])("edits only API dollar limits without a fallback route (
     expect(getIn(JSON.parse(json.value), path)).toBe(value === "" ? undefined : Number(value));
   }
 });
+
+it("does not turn a free fallback into an API key when the third finder changes", async () => {
+  stubBrowser();
+  stubControlPlane({ ...BASE_ROUTES, "GET /diagnostics/environment": ENVIRONMENT });
+  visit(FORM);
+  render(<App />);
+  await screen.findByRole("table", { name: "CLIs on this computer" });
+  fireEvent.click(screen.getByRole("checkbox", { name: "add a third finder" }));
+  expect(screen.getByLabelText("when auditor-c runs out")).toHaveProperty("value", "model");
+  fireEvent.change(screen.getByLabelText("model: third finder"), { target: { value: "t:claude-code-cli|claude-opus-5-5" } });
+  expect(screen.getByLabelText("when auditor-c runs out")).toHaveProperty("value", "pause");
+  expect(screen.getByLabelText<HTMLTextAreaElement>("lineup JSON").value).not.toContain("anthropic-messages");
+});
+
+it("drops an unavailable Codex fallback from the preflight request after a primary change", async () => {
+  stubBrowser();
+  const bodies: Body[] = [];
+  const clis = ENVIRONMENT.clis.map(cli => cli.transport === "codex-cli"
+    ? { ...cli, models: [{ id: "gpt-6.1-sol", name: "GPT-6.1 Sol" }] } : cli);
+  stubControlPlane({ ...BASE_ROUTES, "GET /diagnostics/environment": { ...ENVIRONMENT, clis },
+    "POST /preflight": ({ body }: { body: Body }) => { bodies.push(body); return READY; } });
+  visit(FORM);
+  render(<App />);
+  await screen.findByRole("table", { name: "CLIs on this computer" });
+  fireEvent.click(screen.getByRole("radio", { name: "API keys" }));
+  fireEvent.change(screen.getByLabelText("when auditor-b runs out"), { target: { value: "route" } });
+  expect(screen.getByLabelText("when auditor-b runs out")).toHaveProperty("value", "route");
+  fireEvent.change(screen.getByRole("combobox", { name: "model: finder 2" }), { target: { value: "t:openai-responses|gpt-6.2-sol" } });
+  project("/work/fixture");
+  await waitFor(() => expect(bodies).toHaveLength(1), AFTER_CHECK);
+  const sent = bodies[0]?.config ?? {};
+  expect(getIn(sent, ["models", "auditor-b", "modelId"])).toBe("gpt-6.2-sol");
+  expect(getIn(sent, ["models", "fallback-auditor-b"])).toBeUndefined();
+  expect(getIn(sent, ["workflow", "modelExecution", "fallbacks", "auditor-b"])).toBeUndefined();
+});

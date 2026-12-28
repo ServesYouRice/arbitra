@@ -234,3 +234,41 @@ it("retains a fallback profile already assigned to a Feature reviewer", () => {
   const shared = setIn(configured, ["workflow", "feature", "roles", "reviewers"], [target]);
   expect(model(withFallback(shared, source, false), target)).toEqual(model(configured, target));
 });
+
+describe("synchronizing managed fallbacks", () => {
+  it.each([["claude-code-cli", "claude-opus-5-5"], ["codex-cli", "gpt-6.1-sol"]] as const)("never converts a free fallback to paid on %s", (transport, modelId) => {
+    const offered = { "antigravity-cli": [{ id: "gemini-4-argon-high", name: "Argon" }, { id: "gemini-4-neon-high", name: "Neon" }] };
+    const start = withUsageLimitFallbacks(withStrongestOffered(template("subscription-audit-gemini"), offered), offered);
+    expect(model(start, "fallback-auditor-c")["transport"]).toBe("antigravity-cli");
+    const next = withSyncedFallbacks(withThirdFinder(start, { transport, modelId }, offered), offered);
+    expect(model(next, "auditor-c")["transport"]).toBe(transport);
+    expect(execution(next)["fallbacks"]).toBeUndefined();
+    expect(next["models"]).not.toHaveProperty("fallback-auditor-c");
+    expect(execution(next)["modelEndpoints"]).not.toHaveProperty("fallback-auditor-c");
+    expect(routeOf(next)).toBe("cli");
+    expect(execution(next)["endpoints"]).not.toContainEqual(expect.objectContaining({ transport: expect.stringMatching(/messages|responses/u) }));
+  });
+
+  const source = setIn(withRoute(template("subscription-audit"), "api"), ["models", "auditor-b", "modelId"], "gpt-6.1-sol");
+  const start = withFallback(source, "auditor-b", "route");
+  const changed = setIn(start, ["models", "auditor-b", "modelId"], "gpt-6.2-sol");
+  const listed = { "codex-cli": [{ id: "gpt-6.2-sol", name: "Sol" }] };
+  it("drops the Codex fallback when the replacement is missing from the read list", () => {
+    const next = withSyncedFallbacks(changed, { "codex-cli": [{ id: "gpt-6.1-sol", name: "Sol" }] });
+    expect(execution(next)["fallbacks"]).toBeUndefined();
+    expect(next["models"]).not.toHaveProperty("fallback-auditor-b");
+  });
+
+  it("keeps a saved unlisted Codex fallback on unrelated edits and follows listed or unread changes", () => {
+    const edit = setIn(start, ["scope", "exclude"], ["vendor"]);
+    expect(withSyncedFallbacks(edit, listed)).toBe(edit);
+    for (const offered of [listed, {}]) {
+      expect(model(withSyncedFallbacks(changed, offered), "fallback-auditor-b")["modelId"]).toBe("gpt-6.2-sol");
+    }
+  });
+
+  it("preserves an operator-named target across vendors", () => {
+    const custom = setIn(source, ["workflow", "modelExecution", "fallbacks", "auditor-b"], "auditor-a");
+    expect(withSyncedFallbacks(custom)).toBe(custom);
+  });
+});
