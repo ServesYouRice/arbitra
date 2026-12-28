@@ -1,5 +1,5 @@
 import "./new-run.css";
-import { useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode, type SetStateAction } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode, type SetStateAction } from "react";
 import { useConfigurations } from "../../api/configurations.js";
 import type { FileSelection, PreflightResult, ReadFile } from "../../api/runs.js";
 import { useLoaded } from "../../api/runs.js";
@@ -7,7 +7,7 @@ import type { GraphListing } from "../../api/workflows.js";
 import { useApis } from "../../app/apis.js";
 import { ignoreHeldEnter } from "../../controls/modal.js";
 import { recommendedTokenLimit } from "../../app/token-limit.js";
-import { useNavigation } from "../../app/router.js";
+import { Link, useNavigation } from "../../app/router.js";
 import { counted } from "../../app/words.js";
 import { stableJson } from "../../graph/editor-model.js";
 import { modelProfiles, record } from "../run/models.js";
@@ -97,7 +97,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
   const [checkError, setCheckError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"saving" | "starting" | null>(null);
   const [failure, setFailure] = useState<readonly string[]>([]);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<ReactNode>(null);
   const [environment, setEnvironment] = useState<DetectedEnvironment | null>(null);
   const [environmentFailure, setEnvironmentFailure] = useState<string | null>(null);
   const [windows, setWindows] = useState<WindowsState>("loading");
@@ -115,6 +115,12 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
   const draftRef = useRef(draft); draftRef.current = draft;
   const loadedRef = useRef(loaded); loadedRef.current = loaded;
   const repositoryRef = useRef(repository); repositoryRef.current = repository;
+  // A later visit to the same address also owns a different navigation guard.
+  const visit = useRef<object | null>(null);
+  useLayoutEffect(() => {
+    visit.current = {};
+    return () => { visit.current = null; };
+  }, [address]);
   const ticket = useRef(0);
   const listed = useRef<{ readonly repository: string; readonly files: readonly ReadFile[] } | null>(null);
   // While Start checks the lineup, a check waiting for typing to pause does not run: it would make Start's stale.
@@ -284,13 +290,13 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
   };
   const changeChoices = (section: string): void => { changeAt.current = section; setQuick(false); };
 
-  const save = async (name: string, target: Draft, update: string | null): Promise<string | null> => {
+  const save = async (name: string, target: Draft, update: string | null, owner = visit.current): Promise<string | null> => {
     setBusy("saving"); setFailure([]); setNotice(null);
     try {
       const saved = update !== null ? await apis.configurations.update(update, name, target) : await apis.configurations.save(name, target);
       void reload();
       return saved.id;
-    } catch (cause) { setFailure([message(cause)]); return null; }
+    } catch (cause) { if (visit.current === owner) setFailure([message(cause)]); return null; }
     finally { setBusy(null); }
   };
   const saveLineup = async (name: string): Promise<void> => {
@@ -304,11 +310,15 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
   const startable = (checked: PreflightResult, value: Draft): boolean => checked.ready && placeholders(value).length === 0 && (checked.estimate?.read === undefined || reading(checked.estimate.read.files, excludeOf(value)).lines > 0);
   const start = async (): Promise<void> => {
     setFailure([]); setNotice(null);
+    const owner = visit.current;
+    const here = (): boolean => owner !== null && visit.current === owner;
     starting.current = true;
+    setBusy("starting");
     // What the page shows now: Start checks the project again, and other files than these are shown before they are sent.
     const shown = check === null ? null : shownSelection(check, draft, project);
-    const checked = await runCheck().finally(() => { starting.current = false; });
+    const checked = await runCheck().finally(() => { starting.current = false; setBusy(null); });
     if (checked === null || !startable(checked.result, checked.draft)) return;
+    const edited = (): boolean => draftRef.current !== checked.draft || repositoryRef.current.trim() !== checked.repository;
     const selection = shownSelection(checked, checked.draft, checked.repository);
     // Nothing was shown for this project and these settings yet (a Start pressed before the check came back): what the
     // run reads is shown first, and the next Start goes on.
@@ -325,15 +335,25 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
     // start. A check, or a change of project, may have changed the page without an edit by the person.
     const saved = loaded?.saved ?? null;
     const lastStart = `last start · ${projectName(checked.repository)}`;
-    const id = saved !== null && stableJson(checked.draft) === stableJson(saved.draft) ? saved.id : await save(lastStart, checked.draft, configurations.find(({ name }) => name === lastStart)?.id ?? null);
+    const id = saved !== null && stableJson(checked.draft) === stableJson(saved.draft) ? saved.id : await save(lastStart, checked.draft, configurations.find(({ name }) => name === lastStart)?.id ?? null, owner);
     if (id === null) return;
+    // Leaving the page does not cancel an explicit Start. Editing before submission does.
+    if (edited()) {
+      if (here()) setNotice("The run was not started because the lineup or project changed.");
+      return;
+    }
     setBusy("starting");
     try {
       const run = await apis.runs.start(id, checked.repository, selection ?? undefined);
+      if (!here()) return;
+      if (edited()) {
+        setNotice(<>The run started with the earlier choices. <Link to={{ page: "run", runId: run.runId, tab: null, item: null }}>Open started run</Link></>);
+        return;
+      }
       rememberRepository(checked.repository);
       setGuard(null);
       navigate({ page: "run", runId: run.runId, tab: null, item: null });
-    } catch (cause) { setFailure(message(cause).split("\n")); }
+    } catch (cause) { if (here()) setFailure(message(cause).split("\n")); }
     finally { setBusy(null); }
   };
   // Not left to what had the focus before: WebKit gives a button none when it is clicked.

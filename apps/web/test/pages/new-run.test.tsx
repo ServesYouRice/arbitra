@@ -1469,3 +1469,39 @@ it.each(["failure", "late success"])("hides the earlier draft while another line
   await screen.findByRole("heading", { level: 1, name: "fixture · audit" });
   expect(calls.filter(call => call === "POST /runs")).toHaveLength(1);
 });
+
+it.each(["save", "run", "project", "leave during save", "leave during run"])("keeps later work safe during a pending Start: %s", async (scenario) => {
+  stubBrowser();
+  let release = (): void => undefined;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const saving = scenario.endsWith("save") || scenario === "project";
+  const leaving = scenario.startsWith("leave");
+  const calls = stubControlPlane({ ...BASE_ROUTES, "POST /preflight": READY,
+    "POST /configurations": async () => { if (saving) await held; return { id: "cfg-9" }; },
+    "POST /runs": async () => { if (!saving) await held; return resource({ runId: "run-new", state: "CREATED" }); },
+    "GET /runs/run-new": resource({ runId: "run-new" }), "GET /runs/run-new/overview": overview({ runId: "run-new" }), ...artifactRoutes("run-new"),
+  });
+  visit(FORM);
+  render(<App />);
+  await screen.findByRole("radio", { name: "Deep" });
+  project("/work/fixture");
+  await screen.findByText(/^Ready to start\./u, {}, AFTER_CHECK);
+  fireEvent.click(screen.getByRole("button", { name: "Start audit" }));
+  await waitFor(() => expect(calls).toContain(saving ? "POST /configurations" : "POST /runs"));
+  if (leaving) {
+    fireEvent.click(screen.getByRole("link", { name: "Workflows" }));
+    fireEvent.change(await screen.findByLabelText("graph id", {}, { timeout: 5000 }), { target: { value: "edited" } });
+  } else if (scenario === "project") project("/work/other");
+  else fireEvent.click(screen.getByRole("radio", { name: "Balanced" }));
+  await act(async () => { release(); await held; });
+  expect(calls.filter(call => call === "POST /runs")).toHaveLength(saving && !leaving ? 0 : 1);
+  expect(address().get("page")).toBe(leaving ? "workflows" : "new-run");
+  if (!leaving) {
+    if (saving) screen.getByText(/run was not started/iu);
+    else expect(screen.getByRole("link", { name: "Open started run" }).getAttribute("href")).toContain("run-new");
+    if (scenario === "project") { screen.getByDisplayValue("/work/other"); return; }
+    screen.getByRole("radio", { name: "Balanced", checked: true });
+  }
+  fireEvent.click(screen.getByRole("link", { name: "Runs" }));
+  screen.getByRole("alertdialog", { name: leaving ? "unsaved graph changes" : "unsaved lineup" });
+});
