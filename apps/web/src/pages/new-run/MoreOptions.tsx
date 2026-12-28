@@ -102,11 +102,27 @@ function ScopeFields({ draft, edit, setDraft }: { readonly draft: Draft; readonl
  * list. It re-reads the configuration only when the list there changes to something the text does not already say.
  */
 function LinesField({ label, name, rows, values, onChange }: { readonly label: string; readonly name: string; readonly rows: number; readonly values: unknown; readonly onChange: (values: readonly string[] | undefined) => void }): ReactElement {
-  const listed = Array.isArray(values) ? values.map(String) : [];
-  const [text, setText] = useState(listed.join("\n"));
-  const parsed = lines(text) ?? [];
-  if (parsed.join("\n") !== listed.join("\n") && document.activeElement?.getAttribute("aria-label") !== name) setText(listed.join("\n"));
-  return <label className="field">{label}<textarea aria-label={name} rows={rows} value={text} onChange={(event) => { setText(event.target.value); onChange(lines(event.target.value)); }} /></label>;
+  const listed = Array.isArray(values) ? values.map(String).join("\n") : "";
+  const [text, setText] = useState(listed);
+  // Null outside focus. Compare parsed lists so even whitespace in imported entries converges.
+  const [pending, setPending] = useState<ReadonlySet<string> | null>(null);
+  const visible = lines(text) ?? [];
+  const stored = lines(listed) ?? [];
+  if (pending === null && visible.join("\n") !== stored.join("\n")) setText(listed);
+  const change = (next: string): void => {
+    setText(next);
+    const typed = lines(next);
+    if (pending === null) { onChange(typed); return; }
+    // Keep paths a check added even when a typed prefix briefly matches one,
+    // but only while they are still in the configuration.
+    const shown = new Set(visible);
+    const added = new Set(stored.filter(entry => !shown.has(entry) || pending.has(entry)));
+    setPending(added);
+    onChange(added.size === 0 ? typed : [...new Set([...(typed ?? []), ...added])]);
+  };
+  return <label className="field">{label}<textarea aria-label={name} rows={rows} value={text}
+    onFocus={() => setPending(new Set())} onBlur={() => setPending(null)}
+    onChange={(event) => change(event.target.value)} /></label>;
 }
 
 /** The steps as a graph: a preset by finder count or a diff's, or a graph saved in Workflows. */
