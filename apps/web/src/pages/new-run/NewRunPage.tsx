@@ -107,6 +107,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
   const checkAdded = useRef(new Set<string>());
   // A lineup imported from a file keeps the leave-outs it says, as a saved one does.
   const imported = useRef(false);
+  const limitChosen = useRef(false);
   const draftRef = useRef(draft); draftRef.current = draft;
   const loadedRef = useRef(loaded); loadedRef.current = loaded;
   const repositoryRef = useRef(repository); repositoryRef.current = repository;
@@ -124,7 +125,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
     let active = true;
     setQuick(from === null && graph === null);
     setLoadError(null); setCheck(null); setFailure([]); setNotice(null); setNaming(null); readAnyway.current = new Set(); checkAdded.current = new Set(); testsChosen.current = false; imported.current = false;
-    void startingPoint(from, graph, apis).then((value) => { if (!active) return; setLoaded(value); replaceDraft(value.draft); if (value.repository !== undefined) setRepository(value.repository); }, (cause: unknown) => { if (active) setLoadError(message(cause)); });
+    void startingPoint(from, graph, apis).then((value) => { if (!active) return; limitChosen.current = value.saved !== null || from?.startsWith("run:") === true; setLoaded(value); replaceDraft(value.draft); if (value.repository !== undefined) setRepository(value.repository); }, (cause: unknown) => { if (active) setLoadError(message(cause)); });
     return () => { active = false; };
   }, [from, graph, apis]);
 
@@ -158,19 +159,19 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
   useEffect(() => () => setGuard(null), [setGuard]);
 
   const mode = modeOf(draft);
-  const edit = (path: readonly string[], value: unknown): void => setDraft((current) => setIn(current, path, value));
+  const edit = (path: readonly string[], value: unknown): void => {
+    if (path.length === TOKEN_LIMIT.length && TOKEN_LIMIT.every((part, index) => path[index] === part)) limitChosen.current = true;
+    setDraft((current) => setIn(current, path, value));
+  };
   const project = repository.trim();
   // A fresh start leaves the generated files out; a saved lineup or a rerun keeps the leave-outs it has.
   const autoLeaveOut = !(from?.startsWith("config:") === true || from?.startsWith("run:") === true);
 
-  // The check sizes the stop for the project unless it was set by hand: one still at the lineup's value, or at the
-  // value an earlier check set.
-  const autoLimit = useRef<number | null>(null);
+  // Saving changes the draft baseline, but only an explicit choice stops automatic sizing.
   const sizedLimit = (current: Draft, lines: number, auditors: number): Draft => {
     const limit = getIn(current, TOKEN_LIMIT);
-    if (typeof limit !== "number" || (limit !== getIn(loadedRef.current?.draft ?? {}, TOKEN_LIMIT) && limit !== autoLimit.current)) return current;
+    if (limitChosen.current || typeof limit !== "number") return current;
     const recommended = recommendedTokenLimit(lines, auditors);
-    autoLimit.current = recommended;
     return recommended === limit ? current : setIn(current, TOKEN_LIMIT, recommended);
   };
   /** The lineup once a check has read the project: generated files left out (unless ticked back in), the stop sized. */
@@ -336,7 +337,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
     try {
       const value: unknown = JSON.parse(await file.text());
       if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("the file is not a JSON object");
-      imported.current = true; checkAdded.current = new Set();
+      imported.current = true; limitChosen.current = true; checkAdded.current = new Set();
       replaceDraft(value as Draft); setNotice(`imported ${file.name}`);
     } catch (cause) { setFailure([`import failed · ${message(cause)}`]); }
   };
@@ -445,7 +446,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
     {justGo ? null : <details className="more" id="more">
       <summary>More options · {optionsSummary(draft)}</summary>
       <MoreOptions draft={draft} edit={edit} setDraft={setDraft} listing={listing.value} recommendedLimit={lines === null || auditors === null ? null : recommendedTokenLimit(lines, auditors)}
-        onUseLimit={(value) => { autoLimit.current = value; edit(TOKEN_LIMIT, value); }} onImport={(file) => { void importFile(file); }} />
+        onUseLimit={(value) => edit(TOKEN_LIMIT, value)} onImport={(file) => { void importFile(file); }} />
     </details>}
 
     <section aria-label="start" className="start-bar" id="start" tabIndex={-1}>

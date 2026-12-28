@@ -1088,3 +1088,41 @@ describe("the new-run page", () => {
     expect(await screen.findByText(/Steps: Read the project → Find issues ×2 → Merge duplicates\./u)).toBeTruthy();
   });
 });
+
+it.each(["manual", "saved", "template", "automatic save"])("uses the chosen token limit at Start · %s", async (scenario) => {
+  stubBrowser();
+  const path = ["workflow", "modelExecution", "maximumTokens"];
+  const chosen = 12_345_678;
+  const config = setIn(template("subscription-audit").config, path, chosen);
+  const limits = new Map<string, unknown>([["cfg-7", chosen]]);
+  const started: unknown[] = [];
+  stubControlPlane({ ...BASE_ROUTES,
+    "GET /configurations/cfg-7": { id: "cfg-7", name: "Nightly", config },
+    "POST /preflight": READY,
+    "POST /configurations": ({ body }: { body: { name: string; config: Record<string, unknown> } }) => {
+      const id = "cfg-" + limits.size;
+      limits.set(id, getIn(body.config, path));
+      return { ...body, id };
+    },
+    "POST /runs": ({ body }: { body: { configurationId: string } }) => {
+      started.push(limits.get(body.configurationId));
+      return resource({ runId: "run-new", state: "CREATED" });
+    },
+    "GET /runs/run-new": resource({ runId: "run-new" }), "GET /runs/run-new/overview": overview({ runId: "run-new" }), ...artifactRoutes("run-new"),
+  });
+  visit(scenario === "saved" ? "?page=new-run&from=config:cfg-7" : FORM);
+  render(<App />);
+  const field = await screen.findByLabelText("stop at (tokens)");
+  if (scenario === "manual") fireEvent.change(field, { target: { value: String(chosen) } });
+  if (scenario === "manual" || scenario === "automatic save") {
+    fireEvent.click(screen.getByRole("button", { name: "Save as a lineup" }));
+    fireEvent.click(screen.getByRole("button", { name: "save" }));
+    await screen.findByText(/^saved as the lineup/u);
+    if (scenario === "manual") expect(limits.get("cfg-1")).toBe(chosen);
+  }
+  project("/work/fixture");
+  await screen.findByText("Ready to start.", {}, AFTER_CHECK);
+  fireEvent.click(screen.getByRole("button", { name: "Start audit" }));
+  await screen.findByRole("heading", { level: 1, name: "fixture · audit" });
+  expect(started).toEqual([scenario === "manual" || scenario === "saved" ? chosen : 20_000_000]);
+}, 20_000);
