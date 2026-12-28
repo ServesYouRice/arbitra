@@ -43,8 +43,8 @@ export async function serve(): Promise<Serving> {
   // anything here opens the run store the other may hold.
   const running = await answeringBuild(url);
   if (running !== null) {
-    if (running === build) return { url, alreadyRunning: true, close: () => Promise.resolve() };
-    throw new ArbitraAlreadyRunningError(url, running, build);
+    if (running.marked && recorded !== null && recorded.trim() !== "" && recorded.trim() !== "unknown" && running.build === recorded) return { url, alreadyRunning: true, close: () => Promise.resolve() };
+    throw new ArbitraAlreadyRunningError(url, running.build, build);
   }
   // The computer is kept awake while a run works, and its sleeps watched (see packages/runtime/src/run-host.ts).
   const orchestrator = new Orchestrator({ repository: process.env["ARBITRA_REPOSITORY"] ?? process.cwd(), host: processHost(), ...(recorded === null ? {} : { build: recorded }) });
@@ -67,7 +67,7 @@ export async function serve(): Promise<Serving> {
   // What a tester's machine can run, and a run's plain-text report to copy and send (see packages/runtime).
   let environment: Promise<DetectedEnvironment> = detectEnvironment();
   // Which build and process answer here, at once: a launcher waits for its own process, not whatever holds the port.
-  app.get("/diagnostics/server", async () => ({ build, pid: process.pid }));
+  app.get("/diagnostics/server", async () => ({ app: "arbitra", build, pid: process.pid }));
   app.get<{ Querystring: { refresh?: string } }>("/diagnostics/environment", async (request) => {
     if (request.query.refresh === "1") environment = detectEnvironment();
     // Whether a run keeps this computer awake, as of now: a missing tool or a holder that stopped shows here, never as a failed run.
@@ -125,13 +125,22 @@ export class ArbitraAlreadyRunningError extends Error {
  * The build of the arbitra answering at `url`, or null when nothing does (or something that is not arbitra, which then
  * holds the port and fails the listen). Builds before 0.3.1 name theirs only in the environment route.
  */
-async function answeringBuild(url: string): Promise<string | null> {
+async function answeringBuild(url: string): Promise<{ build: string; marked: boolean } | null> {
   for (const path of ["/diagnostics/server", "/diagnostics/environment"]) {
     let response: Response;
-    try { response = await fetch(`${url}${path}`, { signal: AbortSignal.timeout(10_000) }); } catch { return null; }
+    try { response = await fetch(`${url}${path}`, { redirect: "error", signal: AbortSignal.timeout(10_000) }); } catch { return null; }
     const answer: unknown = response.ok ? await response.json().catch(() => null) : null;
-    const build = typeof answer === "object" && answer !== null ? (answer as { readonly build?: unknown }).build : undefined;
-    if (typeof build === "string") return build;
+    if (typeof answer !== "object" || answer === null) continue;
+    const { app, build, pid, checkedAt, platform, node, clis, apiKeys } = answer as Record<string, unknown>;
+    if (typeof build !== "string") continue;
+    if (path === "/diagnostics/server" && Number.isInteger(pid)) {
+      if (app === "arbitra") return { build, marked: true };
+      if (app === undefined) return { build, marked: false };
+    }
+    if (path === "/diagnostics/environment" && app === undefined && typeof checkedAt === "string" &&
+        typeof platform === "string" && typeof node === "string" && Array.isArray(clis) &&
+        typeof apiKeys === "object" && apiKeys !== null && !Array.isArray(apiKeys) &&
+        Object.values(apiKeys).every((flag) => typeof flag === "boolean")) return { build, marked: false };
   }
   return null;
 }

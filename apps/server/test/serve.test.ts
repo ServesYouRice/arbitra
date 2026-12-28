@@ -10,9 +10,10 @@ import { ArbitraAlreadyRunningError, serve } from "../src/server-main.js";
 const OLD_BUILD = "0b1a25f (2026-10-22), from a download";
 
 /** A build from before 0.3.1 at the port: it names its build only in the environment route. */
-async function olderArbitra(): Promise<{ readonly server: Server; readonly port: number }> {
+async function olderArbitra(diagnostics?: object): Promise<{ readonly server: Server; readonly port: number }> {
   const server = createServer((request, response) => {
-    if (request.url === "/diagnostics/environment") { response.setHeader("content-type", "application/json"); response.end(JSON.stringify({ build: OLD_BUILD, clis: [] })); return; }
+    if (diagnostics !== undefined) { response.setHeader("content-type", "application/json"); response.end(JSON.stringify(diagnostics)); return; }
+    if (request.url === "/diagnostics/environment") { response.setHeader("content-type", "application/json"); response.end(JSON.stringify({ build: OLD_BUILD, checkedAt: new Date().toISOString(), platform: "linux", node: process.version, clis: [], apiKeys: {} })); return; }
     response.statusCode = 404; response.end();
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -30,7 +31,7 @@ async function freePort(): Promise<number> {
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 describe("serve at an address another arbitra holds", () => {
-  it("names another build instead of opening it, and treats its own build as already running", async () => {
+  it("recognises an older environment but never reuses it, even with the same build", async () => {
     const { server, port } = await olderArbitra();
     try {
       vi.stubEnv("ARBITRA_PORT", String(port));
@@ -39,9 +40,38 @@ describe("serve at an address another arbitra holds", () => {
       expect(refused).toBeInstanceOf(ArbitraAlreadyRunningError);
       expect(refused).toMatchObject({ build: OLD_BUILD, ours: "0.3.1, single-file app", url: `http://127.0.0.1:${port}` });
       vi.stubEnv("ARBITRA_BUILD", OLD_BUILD);
-      await expect(serve()).resolves.toMatchObject({ url: `http://127.0.0.1:${port}`, alreadyRunning: true });
+      await expect(serve()).rejects.toBeInstanceOf(ArbitraAlreadyRunningError);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it.each([
+    { build: "unknown", app: "arbitra", pid: 123 },
+    { build: "", app: "arbitra", pid: 123 },
+    { build: "test-build", pid: 123 },
+  ])("refuses ambiguous server identity %j", async (info) => {
+    const { server, port } = await olderArbitra(info);
+    try {
+      vi.stubEnv("ARBITRA_PORT", String(port));
+      vi.stubEnv("ARBITRA_BUILD", info.build);
+      await expect(serve()).rejects.toBeInstanceOf(ArbitraAlreadyRunningError);
+    } finally { server.close(); }
+  });
+
+  it("leaves a generic build response to the occupied-port error", async () => {
+    const root = await mkdtemp(join(tmpdir(), "arbitra-serve-"));
+    const { server, port } = await olderArbitra({ build: "test-build" });
+    try {
+      vi.stubEnv("ARBITRA_PORT", String(port));
+      vi.stubEnv("ARBITRA_BUILD", "test-build");
+      vi.stubEnv("ARBITRA_REPOSITORY", root);
+      vi.stubEnv("ARBITRA_WEB_DIST", "");
+      for (const cli of ["CLAUDE_CODE", "CODEX", "ANTIGRAVITY", "GEMINI"]) vi.stubEnv(`ARBITRA_${cli}_EXECUTABLE`, join(root, "no-such-cli.exe"));
+      await expect(serve()).rejects.toMatchObject({ code: "EADDRINUSE" });
+    } finally {
+      server.close();
+      await rm(root, { recursive: true, force: true });
     }
   });
 
@@ -57,7 +87,8 @@ describe("serve at an address another arbitra holds", () => {
     try {
       expect(started.alreadyRunning).toBe(false);
       const answer = await (await fetch(`${started.url}/diagnostics/server`, { signal: AbortSignal.timeout(5_000) })).json() as unknown;
-      expect(answer).toEqual({ build: "test-build", pid: process.pid });
+      expect(answer).toEqual({ app: "arbitra", build: "test-build", pid: process.pid });
+      await expect(serve()).resolves.toMatchObject({ url: started.url, alreadyRunning: true });
       // Without a Codex to ask, the usage windows are not read, and the route says so rather than failing.
       const windows = await (await fetch(`${started.url}/diagnostics/usage-windows`, { signal: AbortSignal.timeout(5_000) })).json() as { readonly codex: unknown; readonly claude: unknown };
       expect(windows.codex).toEqual({ state: "not_read", reason: "Codex is not installed" });
