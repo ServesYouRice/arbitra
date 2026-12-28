@@ -631,6 +631,9 @@ describe("the new-run page", () => {
     fireEvent.change(within(form).getByRole("textbox", { name: "model ID: third finder" }), { target: { value: "kimi-3.1" } });
     fireEvent.click(within(form).getByRole("button", { name: "use it" }));
     const third = screen.getByRole("combobox", { name: "model: third finder" }) as HTMLSelectElement;
+    const route = screen.getByRole("radiogroup", { name: "models run through" });
+    expect(route.textContent).not.toContain("no API key is used");
+    expect(route.textContent).toContain("ARBITRA_MOONSHOT_API_KEY");
     expect([third.value, third.selectedOptions[0]?.textContent]).toEqual(["e:moonshot|kimi-3.1", "kimi-3.1 (not measured)"]);
     expect(screen.getByText(/this model as a third finder is not measured/u)).toBeTruthy();
     expect(screen.getByRole("radio", { name: "Deep" }).closest(".lineup-card")?.textContent).toContain("kimi-3.1 · high");
@@ -1187,4 +1190,21 @@ it("omits a changed variant searcher from preflight when switched off", async ()
   await waitFor(() => expect(bodies).toHaveLength(1), AFTER_CHECK);
   expect(getIn(bodies[0]?.config ?? {}, ["workflow", "variantSearch"])).toBe(false);
   expect(JSON.stringify(bodies[0]?.config)).not.toContain("variant-searcher");
+});
+
+it("names an API fallback key only while it is needed on the CLI route", async () => {
+  stubBrowser();
+  stubControlPlane({ ...BASE_ROUTES, "GET /diagnostics/environment": ENVIRONMENT });
+  visit(FORM);
+  render(<App />);
+  const route = await screen.findByRole("radiogroup", { name: "models run through" });
+  const fallback = screen.getByRole("combobox", { name: "when auditor-a runs out" }) as HTMLSelectElement;
+  const initial = fallback.value;
+  expect(route.textContent).toContain("no API key is used");
+  fireEvent.change(fallback, { target: { value: "route" } });
+  expect(route.textContent).not.toContain("no API key is used");
+  expect(route.textContent).toContain("ARBITRA_ANTHROPIC_API_KEY");
+  expect(screen.getByRole("radio", { name: "the CLIs on this computer" })).toHaveProperty("checked", true);
+  fireEvent.change(fallback, { target: { value: initial } });
+  expect(route.textContent).toContain("no API key is used");
 });

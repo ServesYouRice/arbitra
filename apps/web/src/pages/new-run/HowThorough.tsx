@@ -1,6 +1,6 @@
 import { useState, type ReactElement, type ReactNode } from "react";
 import { stableJson } from "../../graph/editor-model.js";
-import { effortFor, modelName } from "../run/models.js";
+import { effortFor, modelName, record } from "../run/models.js";
 import { aliasOf, COMPATIBLE_PRESETS, customProblem, effortChoices, effortLevel, optionName, optionValue, ROLE_STAGE, seatOptions, seatValue, withCustomModel, withSeatEffort, withSeatOption, withThirdFinder, type CustomModel, type Seat } from "./assign.js";
 import { runsThrough } from "./ChangeModels.js";
 import { DEPTHS, findersOf, isDepthLineup, withDepth, type Depth } from "./depth.js";
@@ -78,12 +78,18 @@ export function HowThorough({ draft, setDraft, lines, offered, antigravity, wind
 }
 
 function RouteChoice({ draft, route, setDraft }: { readonly draft: Draft; readonly route: Route; readonly setDraft: (next: Draft) => void }): ReactElement {
-  const keys = ((getIn(draft, ["workflow", "modelExecution", "endpoints"]) ?? []) as readonly { readonly apiKeyEnvVar?: string }[]).flatMap(({ apiKeyEnvVar }) => apiKeyEnvVar === undefined ? [] : [apiKeyEnvVar]);
+  const execution = record(getIn(draft, ["workflow", "modelExecution"]));
+  const bindings = record(execution["modelEndpoints"]);
+  const bound = new Set(Object.keys(record(draft["models"])).map(alias => bindings[alias]));
+  const endpoints = (execution["endpoints"] ?? []) as readonly { readonly id: string; readonly apiKeyEnvVar?: string }[];
+  const keys = [...new Set(endpoints.flatMap(({ id, apiKeyEnvVar }) => bound.has(id) && apiKeyEnvVar ? [apiKeyEnvVar] : []))];
+  const cliHint = keys.length === 0 ? "Claude Code and Codex, signed in with your subscriptions; no API key is used."
+    : `Claude Code and Codex use your subscriptions. Other models or fallbacks may incur API charges using keys from ${keys.join(", ")}.`;
   return <div aria-label="models run through" className="route" role="radiogroup">
     <span className="route__label">Models run through</span>
     <label className="choice-inline"><input aria-label="the CLIs on this computer" checked={route === "cli"} name="route" type="radio" onChange={() => setDraft(withRoute(draft, "cli"))} />the CLIs on this computer</label>
     <label className="choice-inline"><input aria-label="API keys" checked={route === "api"} name="route" type="radio" onChange={() => setDraft(withRoute(draft, "api"))} />API keys</label>
-    <span className="field__hint">{route === "cli" ? "Claude Code and Codex, signed in with your subscriptions; no API key is used." : `Each vendor's API, billed by the vendor, with the key arbitra finds in ${keys.join(", ")}.`}</span>
+    <span className="field__hint">{route === "cli" ? cliHint : `Each vendor's API, billed by the vendor, with the key arbitra finds in ${keys.join(", ")}.`}</span>
   </div>;
 }
 
