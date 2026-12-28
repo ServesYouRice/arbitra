@@ -2,6 +2,10 @@ import type { PlanOutline, PlanResultRecord } from "../../api/runs.js";
 
 export type TaskExecutionState = "done" | "blocked" | "incomplete" | "not_started";
 
+export function isCounted(entry: PlanResultRecord["issues"][number]): boolean {
+  return entry.counted !== false;
+}
+
 const TERMINAL_DONE = new Set(["fixed", "no_change_needed", "not_reproducible"]);
 
 /**
@@ -15,7 +19,7 @@ export function taskExecutionState(
 ): TaskExecutionState {
   if (results === null) return "not_started";
   const issueIds = new Set(task.issues);
-  const entries = results.issues.filter((entry) => entry.counted !== false && (entry.task === task.id || (entry.task === null && issueIds.has(entry.issue))));
+  const entries = results.issues.filter((entry) => isCounted(entry) && (entry.task === task.id || (entry.task === null && issueIds.has(entry.issue))));
   if (entries.length === 0) return "incomplete";
   if (entries.some((entry) => entry.result === "blocked")) return "blocked";
   const reported = new Map(entries.map((entry) => [entry.issue, entry.result]));

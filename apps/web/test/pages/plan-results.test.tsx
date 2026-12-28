@@ -293,3 +293,25 @@ describe.each(["plan", "results"])("%s results read failures", (view) => {
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   });
 });
+
+it.each([true, false])("excludes rejected duplicates and off-plan fixes while preserving reasons (accepted entry %s)", async (accepted) => {
+  stubBrowser();
+  const valid = entry("C-1", "Accepted fix", "critical", id(1), "fixed", true);
+  const issues = [...accepted ? [valid] : [], { ...valid, title: "Repeated fix", counted: false },
+    { ...valid, issue: "C-99", title: "Unknown fix", counted: false, task: "check 01" }];
+  const count = Number(accepted);
+  const results = { ...RESULTS, issues, foundWhileFixing: [], summary: { ...RESULTS.summary, issues: 1, reported: count, results: { fixed: count } },
+    invalid: [{ entry: `issues[${count}] C-1 (TASK-001)`, problems: ["Duplicate entry"] }] };
+  stubControlPlane(routes({ "GET /handoff/runs/run-1/results": { results } }));
+  visit("?run=run-1&view=results");
+  render(<App />);
+  await screen.findByText("Review invalid result");
+  expect(screen.queryAllByRole("region", { name: /^Fixed ·/u }).map((group) => group.querySelectorAll("li").length)).toEqual(accepted ? [1] : []);
+  expect(screen.queryByText(/checked after the tasks/u)).toBeNull();
+  expect(screen.queryAllByText(/The tasks' 1 issue: 1 fixed/u)).toHaveLength(count);
+  fireEvent.click(screen.getByText("Review invalid result"));
+  const rejected = screen.getByText("Duplicate entry").closest("ul");
+  expect(rejected?.querySelectorAll("li")).toHaveLength(2);
+  expect(rejected?.textContent).toContain("C-99");
+  expect(rejected?.textContent).toContain("Not counted");
+});

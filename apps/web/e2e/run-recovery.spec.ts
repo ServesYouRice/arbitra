@@ -100,3 +100,18 @@ for (const tab of ["plan", "results"]) {
     await expect(tab === "results" ? page.getByText("Not carried out yet") : page.locator(".plan-task").first()).toBeVisible();
   });
 }
+
+test("rejected fixes stay visible without adding to completed work", async ({ page, request }) => {
+  const id = await createRun(request, "audit");
+  await page.route("**/handoff/runs/" + id + "/results", (route) => route.fulfill({ json: { results: {
+    relative: "plan", modifiedAt: new Date().toISOString(), issues: [
+      { issue: "C-99", title: "Rejected fix", task: "TASK-999", result: "fixed", counted: false },
+    ], foundWhileFixing: [], summary: { issues: 1, reported: 0, results: {}, provenByFailingTest: 0,
+      notProvenByTest: 0, checkedEndToEnd: 0, foundWhileFixing: { reported: 0 } },
+  } } }));
+  await open(page, id, "results");
+  await page.getByRole("button", { name: "Review invalid result" }).click();
+  await expect(page.getByText("Not counted by the server.")).toBeVisible();
+  await expect(page.getByText(/C-99/u)).toBeVisible();
+  await expect(page.getByRole("region", { name: /^Fixed ·/u })).toHaveCount(0);
+});

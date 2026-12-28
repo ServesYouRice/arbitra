@@ -7,7 +7,7 @@ import { Link, useScrollMemory, useViewState } from "../../app/router.js";
 import { counted, RESULT_WORDS, severityWord } from "../../app/words.js";
 import { holdsWords } from "./find.js";
 import { bySeverity } from "./issues.js";
-import { firstIncompleteTaskId } from "./plan-progress.js";
+import { firstIncompleteTaskId, isCounted } from "./plan-progress.js";
 
 type Entry = PlanResultRecord["issues"][number];
 type Found = PlanResultRecord["foundWhileFixing"][number];
@@ -92,20 +92,39 @@ function kept(entry: Entry | Found, query: string, unproven: boolean): boolean {
   return (!unproven || entry.failedBefore !== true) && holdsWords("issue" in entry ? [entry.issue, entry.title, entry.task, entry.result, entry.test, entry.proof] : [entry.title, entry.where, entry.result, entry.test, entry.proof], query);
 }
 
+function rejectedEntries(record: PlanResultRecord): NonNullable<PlanResultRecord["invalid"]> {
+  const invalid = [...record.invalid ?? []];
+  // The server can omit malformed rows from issues, so its original indexes may have gaps.
+  const reasons = new Map<string, number>();
+  for (const { entry } of invalid) {
+    const label = entry.replace(/^issues\[\d+\] /u, "");
+    reasons.set(label, (reasons.get(label) ?? 0) + 1);
+  }
+  record.issues.forEach((entry, index) => {
+    if (isCounted(entry)) return;
+    const label = entry.issue + (entry.task === null ? "" : ` (${entry.task})`);
+    const remaining = reasons.get(label) ?? 0;
+    if (remaining > 0) reasons.set(label, remaining - 1);
+    else invalid.push({ entry: `Row ${index + 1} · ${label}`, problems: ["Not counted by the server."] });
+  });
+  return invalid;
+}
+
 function Carried({ runId, record, outline, known, again }: { readonly runId: string; readonly record: PlanResultRecord; readonly outline: PlanOutline | null; readonly known: Known; readonly again: ReactElement }): ReactElement {
   const [query, setQuery] = useViewState<string>(`run:${runId}:results:query`, "");
   const [unproven, setUnproven] = useViewState<boolean>(`run:${runId}:results:unproven`, false);
   const [showInvalid, setShowInvalid] = useState(false);
   const { summary } = record;
+  const accepted = useMemo(() => record.issues.filter(isCounted), [record]);
   const filtering = query.trim() !== "" || unproven;
-  const entries = filtering ? record.issues.filter((entry) => kept(entry, query, unproven)) : record.issues;
+  const entries = filtering ? accepted.filter((entry) => kept(entry, query, unproven)) : accepted;
   const found = filtering ? record.foundWhileFixing.filter((entry) => kept(entry, query, unproven)) : record.foundWhileFixing;
   const own = (list: readonly Entry[]) => list.filter(({ result }) => result !== null && !(GROUPS as readonly string[]).includes(result));
   const unreported = (list: readonly Entry[]) => list.filter(({ result }) => result === null);
-  const checks = record.issues.filter(({ task }) => /^check\b/u.test(task ?? ""));
-  const lines = [workLine(record.issues.filter((entry) => !checks.includes(entry)), false), workLine(checks, true)].filter((line) => line !== null);
-  const total = record.issues.length + record.foundWhileFixing.length;
-  const invalidEntries = record.invalid ?? [];
+  const checks = accepted.filter(({ task }) => /^check\b/u.test(task ?? ""));
+  const lines = [workLine(accepted.filter((entry) => !checks.includes(entry)), false), workLine(checks, true)].filter((line) => line !== null);
+  const total = accepted.length + record.foundWhileFixing.length;
+  const invalidEntries = useMemo(() => rejectedEntries(record), [record]);
   const firstIncomplete = useMemo(() => firstIncompleteTaskId(outline, record), [outline, record]);
   const reviewInvalid = (): void => {
     setShowInvalid(true);
@@ -118,7 +137,7 @@ function Carried({ runId, record, outline, known, again }: { readonly runId: str
     }, 0);
   };
   const group = (title: string, of: (list: readonly Entry[]) => readonly Entry[], ownWords = false) =>
-    <ResultGroup key={title} runId={runId} known={known} title={title} entries={of(entries)} total={filtering ? of(record.issues).length : null} ownWords={ownWords} />;
+    <ResultGroup key={title} runId={runId} known={known} title={title} entries={of(entries)} total={filtering ? of(accepted).length : null} ownWords={ownWords} />;
   return <>
     <div className="summary-section">
       <div className="summary-section__head">
