@@ -120,7 +120,7 @@ export function RunPage({ runId, tab, item }: { readonly runId: string; readonly
       : mode === "audit" ? <PlanTab runId={runId} overview={overview.value} artifacts={artifacts} refreshKey={refreshKey} selectedTask={selection?.kind === "trace" && selection.level === "task" ? selection.id : null} onSelectTask={(id) => select({ kind: "trace", level: "task", id })} onOrder={taskOrder} />
       : <RecordedPlan runId={runId} refreshKey={refreshKey} selected={selection?.kind === "trace" ? selection : null} onSelect={(level, id) => select({ kind: "trace", level, id })} />
     : current === "results" ? <ResultsTab runId={runId} planned={has(RUN_ARTIFACT_KINDS.plan)} />
-    : current === "how-it-ran" ? <HowItRanTab runId={runId} mode={mode} run={resource} overview={overview.value} progress={progress} events={events} artifacts={artifacts} refreshKey={`${refreshKey}:${version}`} selectedNode={selectedNode} onSelectNode={selectNode} />
+    : current === "how-it-ran" ? <HowItRanTab runId={runId} mode={mode} run={resource} overviewRead={overview} onRetry={refresh} progress={progress} events={events} artifacts={artifacts} refreshKey={`${refreshKey}:${version}`} selectedNode={selectedNode} onSelectNode={selectNode} />
     : current === "requirements" ? <FeatureView api={apis.requirements} artifactApi={apis.artifacts} runId={runId} run={resource} artifacts={artifacts} refreshKey={`${refreshKey}:${version}`} onDecided={refresh} />
     : current === "execution" ? <TestingView api={apis.testing} artifactApi={apis.artifacts} runId={runId} run={resource} artifacts={artifacts} refreshKey={refreshKey} />
     : <Records runId={runId} current={current}>{current === "activity" ? <ActivityTab runId={runId} mode={mode} run={resource} events={events} artifacts={artifacts} overview={overview.value} selection={selection} onSelect={select} /> : <EvaluationView api={apis.evaluation} runId={runId} />}</Records>;
@@ -150,7 +150,7 @@ export function RunPage({ runId, tab, item }: { readonly runId: string; readonly
   })();
 
   return <div className="run-page">
-    <RunHeader runId={runId} mode={mode} resource={resource} overview={overview.value} overviewError={overview.error} reason={reason} streamError={error}
+    <RunHeader runId={runId} mode={mode} resource={resource} overview={overview.value} overviewError={overview.error} errorInTab={current === "how-it-ran"} reason={reason} streamError={error}
       files={typeof preflight?.fileCount === "number" ? { files: preflight.fileCount, lines: typeof preflight.lineCount === "number" ? preflight.lineCount : null } : null} onChanged={refresh} />
     <DecisionBanner runId={runId} run={resource} mode={mode} overview={overview.value} onChanged={refresh} />
     <RunTabs tabs={tabs} current={current} tabRoute={tabRoute} />

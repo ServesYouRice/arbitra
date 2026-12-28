@@ -399,3 +399,24 @@ describe("the records and the report", () => {
     expect(within(report).queryByRole("button", { name: /run.?s? id/iu })).toBeNull();
   });
 });
+
+it("keeps records and the report available after an overview failure and retries settings", async () => {
+  stubBrowser();
+  let resolveRead: (response: Response) => void = () => { throw new Error("Missing resolver"); };
+  const pending = new Promise<Response>((resolve) => { resolveRead = resolve; });
+  let retry = false;
+  stubControlPlane(routes({ "GET /runs/run-1/overview": () => retry ? modelOverview() : pending }));
+  visit("?run=run-1&view=how-it-ran");
+  render(<App />);
+  await screen.findByText("loading the run");
+  resolveRead(new Response("{}", { status: 503 }));
+  await screen.findByText(/The run's settings could not be read/u);
+  expect(within(tab()).queryByText("reading the run's settings")).toBeNull();
+  expect(within(tab()).getByRole("link", { name: "Activity" })).toBeTruthy();
+  expect(within(tab()).getByRole("link", { name: "Evaluation" })).toBeTruthy();
+  expect(within(tab()).getByText("Read the report to send")).toBeTruthy();
+  retry = true;
+  fireEvent.click(within(tab()).getByRole("button", { name: "Retry settings" }));
+  await screen.findByText("What it read and how");
+  expect(screen.queryByText("Retry settings")).toBeNull();
+});

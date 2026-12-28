@@ -27,12 +27,13 @@ const NEW_RUN: Readonly<Record<Mode, string>> = Object.freeze({ audit: "New audi
  * A run another computer left owned offers `Take over`, which first warns that work still going on there would be paid
  * for twice (owner's decision, December 22, 2026). It only lets go of the run; Resume then shows as for any stopped one.
  */
-export function RunHeader({ runId, mode, resource, overview, overviewError = null, reason, streamError, files, onChanged }: {
+export function RunHeader({ runId, mode, resource, overview, overviewError = null, errorInTab = false, reason, streamError, files, onChanged }: {
   readonly runId: string;
   readonly mode: Mode;
   readonly resource: RunResource | null;
   readonly overview: RunOverview | null;
   /** Why the run's recorded settings could not be read, when they could not. */
+  readonly errorInTab?: boolean;
   readonly overviewError?: string | null;
   readonly reason: string | null;
   readonly streamError: string | null;
@@ -109,7 +110,7 @@ export function RunHeader({ runId, mode, resource, overview, overviewError = nul
         <button className="button" disabled={busy} ref={leave} type="button" onClick={() => setTakingFrom(null)}>Leave it</button>
       </div>
     </div>}
-    {overview === null && overviewError !== null ? <Problem detail={overviewError}>The run's settings could not be read, so its project, models and times are missing here. Reload the page to try again.</Problem> : null}
+    {!errorInTab && overview === null && overviewError !== null ? <Problem detail={overviewError}>The run's settings could not be read, so its project, models and times are missing here. Reload the page to try again.</Problem> : null}
     {streamError === null ? null : <Problem detail={streamError}>{streamError === "RUN_EVENT_STREAM_UNAVAILABLE"
       ? "Live updates stopped. Reconnecting automatically…"
       : "Live updates stopped, so this page may be behind the run. Reload it to see where the run stands."}</Problem>}

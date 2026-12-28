@@ -145,3 +145,19 @@ test("completion beats retained progress when the last refresh fails", async ({ 
   await expect.poll(() => failedReads).toBeGreaterThan(0);
   await expect(stage).toHaveAttribute("data-status", "done");
 });
+
+test("How it ran keeps records and retries failed settings", async ({ page, request }) => {
+  const runId = await createRun(request, "audit");
+  const path = "**/runs/" + runId + "/overview";
+  await page.route(path, (route) => route.fulfill({ status: 503, json: { message: "overview unavailable" } }));
+  await open(page, runId, "how-it-ran");
+  await expect(page.getByText("The run's settings could not be read.")).toBeVisible();
+  await expect(page.getByText("reading the run's settings")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Activity", exact: true })).toBeVisible();
+  await expect(page.getByText("Read the report to send")).toBeVisible();
+  await expect(page.getByRole("group", { name: "stages" })).toBeVisible();
+  await page.unroute(path);
+  await page.getByRole("button", { name: "Retry settings" }).click();
+  await expect(page.getByRole("heading", { name: "What it read and how" })).toBeVisible();
+  await expect(page.getByText("The run's settings could not be read.")).toHaveCount(0);
+});
