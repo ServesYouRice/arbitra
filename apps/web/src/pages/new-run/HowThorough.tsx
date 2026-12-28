@@ -31,14 +31,15 @@ export function usageInput(draft: Draft, lines: number | null): Omit<UsageInput,
 }
 
 /** A changed card still has a depth name, but its models and efforts no longer have that preset's measurements. */
-function changedDepth(draft: Draft, depth: string): boolean {
+export function changedDepth(draft: Draft): boolean {
+  const depth = String(draft["auditDepth"] ?? "deep");
   return DEPTH_NAMES.includes(depth as Depth) && stableJson(withDepth(draft, depth as Depth)) !== stableJson(draft);
 }
 
 /** The tokens the chosen depth's card says a run will use ("≈ 1.1M–1.3M tokens"), or null where no run has measured it. */
 export function chosenTokens(draft: Draft, lines: number | null): string | null {
   const depth = String(draft["auditDepth"] ?? "deep");
-  if (!isDepthLineup(draft) || changedDepth(draft, depth)) return null;
+  if (!isDepthLineup(draft) || changedDepth(draft)) return null;
   const estimate = usage({ ...usageInput(draft, lines), depth });
   return estimate.tokens === null ? null : usageWords(estimate).tokens;
 }
@@ -59,7 +60,7 @@ export function HowThorough({ draft, setDraft, lines, offered, antigravity, wind
   const route = routeOf(draft);
   const depth = String(draft["auditDepth"] ?? "deep");
   const input = usageInput(draft, lines);
-  const edited = depths && changedDepth(draft, depth);
+  const edited = depths && changedDepth(draft);
   const estimateFor = (name: string) => usage({ ...input, depth: edited && name === depth ? "unmeasured" : name });
   const measured = usageWords(estimateFor("deep"));
   // What the chosen depth would take of a vendor's window, with the meter as read now when it has been; a lineup the depths are not written for is not measured.

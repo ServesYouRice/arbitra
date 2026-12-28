@@ -2,6 +2,8 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../src/app/App.js";
+import { JustGo, type JustGoProps } from "../../src/pages/new-run/JustGo.js";
+import { TEMPLATES } from "../../src/pages/new-run/templates.js";
 import { getIn } from "../../src/pages/new-run/draft.js";
 import { address, stubBrowser, stubControlPlane, visit } from "../support.js";
 import { artifactRoutes, overview, resource } from "./fixtures.js";
@@ -163,5 +165,34 @@ describe("Just go", () => {
     expect(address().get("run")).toBe("run-new");
     expect(calls).toContain("POST /runs");
     expect([saved[0]?.["auditDepth"], getIn(saved[0] ?? {}, ["scope", "agentInstructions"])]).toEqual(["deep", true]);
+  });
+});
+
+describe("Just go estimates", () => {
+  const draft = TEMPLATES.find(item => item.id === "subscription-audit")?.config ?? {};
+  const props: JustGoProps = { draft, depth: { depth: "deep", reasons: [] }, lineup: { ready: true, words: "" },
+    files: [{ path: "src/big.ts", lines: 100_000, test: false, leftOut: false }], windows: "failed", suggested: [], instructions: [], exclude: [], onChange: vi.fn() };
+
+  it("clears figures and pauses while a usage recheck leaves the depth undecided", () => {
+    const view = render(<JustGo {...props} />);
+    expect(row("Estimate")).toContain("tokens");
+    expect(document.querySelector("[data-pause]")).not.toBeNull();
+    view.rerender(<JustGo {...props} windows="loading" depth={null} />);
+    expect(row("Estimate")).toContain("reading Codex's usage");
+    expect(row("Estimate")).not.toContain("tokens");
+    expect(document.querySelector("[data-pause]")).toBeNull();
+  });
+
+  it("uses the chosen depth before the draft catches up", () => {
+    render(<JustGo {...props} depth={{ depth: "balanced", reasons: [] }} />);
+    expect(row("How thorough")).toContain("Balanced");
+    expect(row("Estimate")).toContain("not measured yet");
+    expect(document.querySelector("[data-pause]")).toBeNull();
+  });
+
+  it("does not give a custom lineup Deep figures", () => {
+    render(<JustGo {...props} draft={{ ...draft, mode: "feature" }} />);
+    expect(row("Estimate")).toContain("not measured yet");
+    expect(document.querySelector("[data-pause]")).toBeNull();
   });
 });

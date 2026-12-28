@@ -2,7 +2,8 @@ import type { ReactElement, ReactNode } from "react";
 import type { ReadFile } from "../../api/runs.js";
 import { tokens as limitWords } from "../../app/token-limit.js";
 import { counted } from "../../app/words.js";
-import { usageInput } from "./HowThorough.js";
+import { changedDepth, usageInput } from "./HowThorough.js";
+import { isDepthLineup } from "./depth.js";
 import { getIn, type Draft } from "./draft.js";
 import type { DepthChoice, LineupChoice } from "./just-go.js";
 import { leftOutWords } from "./just-go.js";
@@ -37,8 +38,10 @@ export interface JustGoProps {
 export function JustGo({ draft, depth, lineup, windows, files, exclude, suggested, instructions, onChange }: JustGoProps): ReactElement {
   const read = files === null ? null : reading(files, exclude);
   const lines = read?.lines ?? null;
-  const estimate = usage({ ...usageInput(draft, lines), depth: String(draft["auditDepth"] ?? "deep") });
-  const words = usageWords(estimate);
+  const estimate = lines === null || depth === null ? null : usage({
+    ...usageInput(draft, lines), depth: isDepthLineup(draft) && !changedDepth(draft) ? depth.depth : "unmeasured",
+  });
+  const words = estimate === null ? null : usageWords(estimate);
   const waiting = lines === null ? "chosen once the project is read" : windows === "loading" ? "reading Codex's usage…" : null;
   const route = routeOf(draft);
   const tokenLimit = getIn(draft, ["workflow", "modelExecution", "maximumTokens"]);
@@ -52,7 +55,7 @@ export function JustGo({ draft, depth, lineup, windows, files, exclude, suggeste
     : typeof windows !== "string" && windows.codex.state === "read" && windows.codex.fiveHour !== null
       ? `Codex 5-hour window ${Math.round(windows.codex.fiveHour.usedPercent)}% used`
       : "remaining allowance unknown";
-  const pauses = pauseWords(estimate, typeof windows === "string" ? null : windows);
+  const pauses = estimate === null ? [] : pauseWords(estimate, typeof windows === "string" ? null : windows);
   return <ul aria-label="what Just go chose" className="chosen">
     <Row name="What to read" section="read" onChange={onChange}>
       {read === null || files === null ? <span className="note">chosen once the project is read</span> : <>
@@ -84,7 +87,7 @@ export function JustGo({ draft, depth, lineup, windows, files, exclude, suggeste
       </>}
     </Row>
     <Row name="Estimate" section="thorough" onChange={onChange}>
-      {lines === null ? <span className="note">once the project is read</span> : <>
+      {estimate === null || words === null ? <span className="note">{waiting ?? "waiting for the depth"}</span> : <>
         <span className="chosen__value">{words.tokens}{estimate.minutes === null ? "" : ` · ${words.time}`}</span>
         {pauses.map((pause) => <span className="chosen__why" data-pause="" key={pause}>{pause}</span>)}
         <details className="fold">
