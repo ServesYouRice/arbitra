@@ -2,9 +2,9 @@ import { providerExecutionSchema } from "@arbitra/schemas/provider-execution.js"
 import { describe, expect, it } from "vitest";
 import { formatTime } from "../src/app/format.js";
 import { dollars, optionalStepWords, routeSwitchWords } from "../src/app/words.js";
-import { withDepth } from "../src/pages/new-run/depth.js";
-import { getIn, type Draft } from "../src/pages/new-run/draft.js";
-import { withThirdFinder } from "../src/pages/new-run/assign.js";
+import { isDepthLineup, withDepth } from "../src/pages/new-run/depth.js";
+import { getIn, setIn, type Draft } from "../src/pages/new-run/draft.js";
+import { seatOptions, withSeatModel, withThirdFinder } from "../src/pages/new-run/assign.js";
 import { droppedLimits, fallbackChoices, withCostCap, withFallback, withSyncedFallbacks, withUsageLimitFallbacks } from "../src/pages/new-run/fallback.js";
 import { withStrongestOffered } from "../src/pages/new-run/model-catalog.js";
 import { routeOf, withRoute } from "../src/pages/new-run/routes.js";
@@ -174,4 +174,55 @@ it.each([0, -5])("keeps a $%s cap invalid through fallback synchronization until
       expect(execution(withCostCap(invalid, alias, null))["maximumCostUsd"]).toBeUndefined();
     }
   }
+});
+
+describe("ordinary roles and fallback profiles", () => {
+  const seat = { kind: "role", role: "planner" } as const;
+  const target = "fallback-auditor-a";
+  const initial = withSyncedFallbacks(withFallback(template("subscription-audit"), "auditor-a", true));
+  const shared = setIn(initial, ["workflow", "modelExecution", "roles", "planner"], target);
+  function checkRoles(draft: Draft): void {
+    const endpoints = execution(draft)["endpoints"] as readonly { id: string; transport: string }[];
+    for (const role of Object.values(record(execution(draft)["roles"]))) {
+      const bound = record(execution(draft)["modelEndpoints"])[String(role)];
+      expect(bound).toBeTypeOf("string");
+      expect(endpoints.find(({ id }) => id === bound)?.transport).toBe(model(draft, String(role))["transport"]);
+      expect(model(draft, String(role))["transport"]).toBeTruthy();
+    }
+  }
+
+  it("keeps every offered planner model on the depth lineup route", () => {
+    const groups = seatOptions(initial, seat, {});
+    expect(groups.length).toBeGreaterThan(0);
+    expect(groups.map(group => group.transport)).not.toContain("anthropic-messages");
+    for (const { transport, models } of groups) for (const { modelId } of models) {
+      const placed = withSyncedFallbacks(withSeatModel(initial, seat, transport, modelId, {}));
+      expect(isDepthLineup(placed)).toBe(true);
+      checkRoles(placed);
+    }
+    expect(seatOptions(shared, seat, {}).map(group => group.transport)).toContain("anthropic-messages");
+  });
+
+  it("places a primary role on its own profile even when the fallback matches", () => {
+    const id = String(model(initial, target)["modelId"]);
+    const placed = withSyncedFallbacks(withSeatModel(initial, seat, "anthropic-messages", id, {}));
+    expect(record(execution(placed)["roles"])["planner"]).not.toBe(target);
+    checkRoles(withSyncedFallbacks(withFallback(placed, "auditor-a", false)));
+  });
+
+  it.each(["remove", "switch"])("keeps existing shared roles bound after %s", action => {
+    const next = withSyncedFallbacks(action === "remove" ? withFallback(shared, "auditor-a", false) : withRoute(shared, "api"));
+    checkRoles(next);
+    expect(model(next, target)["transport"]).toBe("anthropic-messages");
+  });
+});
+
+it("retains a fallback profile already assigned to a Feature reviewer", () => {
+  const draft = template("subscription-feature-interactive");
+  const source = String(getIn(draft, ["workflow", "feature", "roles", "planner"]));
+  const configured = withFallback(draft, source, true);
+  const target = String(record(execution(configured)["fallbacks"])[source]);
+  expect(model(configured, target)["transport"]).toBeTruthy();
+  const shared = setIn(configured, ["workflow", "feature", "roles", "reviewers"], [target]);
+  expect(model(withFallback(shared, source, false), target)).toEqual(model(configured, target));
 });

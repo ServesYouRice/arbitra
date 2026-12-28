@@ -2,7 +2,7 @@ import auditMixedProviders from "../../../../../examples/model-backed/audit-mixe
 import subscriptionAudit from "../../../../../examples/model-backed/subscription-audit.json" with { type: "json" };
 import subscriptionAuditGemini from "../../../../../examples/model-backed/subscription-audit-gemini.json" with { type: "json" };
 import { record } from "../run/models.js";
-import { getIn, setIn, type Draft } from "./draft.js";
+import { getIn, roleSlots, setIn, type Draft } from "./draft.js";
 import { MODEL_CATALOG, modelSettings, type CatalogModel } from "./model-catalog.js";
 
 /**
@@ -43,6 +43,17 @@ function template(transport: string): { readonly endpoint: Endpoint; readonly pr
  */
 export function fallbackAliases(draft: Draft): ReadonlySet<string> {
   return new Set(Object.values(record(getIn(draft, ["workflow", "modelExecution", "fallbacks"]))).filter((alias): alias is string => typeof alias === "string"));
+}
+
+/** Legacy drafts may also assign a fallback target to an ordinary role. */
+export function fallbackOnlyAliases(draft: Draft): ReadonlySet<string> {
+  const roles = new Set(Object.values(record(getIn(draft, ["workflow", "modelExecution", "roles"]))));
+  for (const { path } of roleSlots(draft)) {
+    const value = getIn(draft, path);
+    if (Array.isArray(value)) for (const alias of value) roles.add(alias);
+    else roles.add(value);
+  }
+  return new Set([...fallbackAliases(draft)].filter(alias => !roles.has(alias)));
 }
 
 /**
@@ -116,7 +127,7 @@ export function withRoute(draft: Draft, route: Route): Draft {
   if (routeOf(draft) === route || routeOf(draft) === null) return draft;
   // A fallback takes the other route, and a dollar cap holds for an API key only: a change of route sets them afresh.
   let next = draft;
-  for (const alias of fallbackAliases(draft)) next = setIn(setIn(next, ["models", alias], undefined), ["workflow", "modelExecution", "modelEndpoints", alias], undefined);
+  for (const alias of fallbackOnlyAliases(draft)) next = setIn(setIn(next, ["models", alias], undefined), ["workflow", "modelExecution", "modelEndpoints", alias], undefined);
   next = setIn(setIn(next, ["workflow", "modelExecution", "fallbacks"], undefined), ["workflow", "modelExecution", "maximumCostUsd"], undefined);
   for (const [alias, value] of Object.entries(record(next["models"]))) {
     const profile = record(value);

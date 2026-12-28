@@ -4,7 +4,7 @@ import { findersOf, withFinders, withoutUnusedProfiles } from "./depth.js";
 import { getIn, setIn, type Draft } from "./draft.js";
 import { withFallback, withUsageLimitFallbacks } from "./fallback.js";
 import { choiceName, MODEL_CATALOG, modelSettings, offeredCatalog, type CatalogModel, type OfferedModels } from "./model-catalog.js";
-import { COMPATIBLE_TRANSPORT, profileFor, routeOf, transportFor, vendorOf, withEndpoint, withoutUnboundEndpoints } from "./routes.js";
+import { COMPATIBLE_TRANSPORT, fallbackOnlyAliases, profileFor, routeOf, transportFor, vendorOf, withEndpoint, withoutUnboundEndpoints } from "./routes.js";
 
 /**
  * Who does each step, changed in place: a step's model from what the lineup can reach, and its effort in that model's
@@ -61,7 +61,12 @@ export interface OptionGroup { readonly key: string; readonly label: string; rea
  * finder stays a Claude model and the second a GPT one, so the finders stay independent and the depths apply.
  */
 export function seatOptions(draft: Draft, seat: Seat, offered: OfferedModels): readonly OptionGroup[] {
-  const transports = endpoints(draft).map(({ transport }) => transport).filter((transport) => transport !== COMPATIBLE_TRANSPORT);
+  const reserved = fallbackOnlyAliases(draft);
+  const available = endpoints(draft).filter(({ id }) => {
+    const bound = Object.keys(models(draft)).filter(alias => bindingOf(draft, alias) === id);
+    return bound.length === 0 || bound.some(alias => !reserved.has(alias));
+  });
+  const transports = available.map(({ transport }) => transport).filter((transport) => transport !== COMPATIBLE_TRANSPORT);
   const gemini = transportFor("google", routeOf(draft) ?? "cli");
   const reachable = [...new Set(optional(seat) && gemini !== undefined ? [gemini, ...transports] : transports)];
   const allowed = (transport: string): boolean => {
@@ -77,7 +82,7 @@ export function seatOptions(draft: Draft, seat: Seat, offered: OfferedModels): r
     return { key: `t:${transport}`, label: `through ${RUNS_THROUGH[transport] ?? transport}`, transport, models: listed };
   });
   const finderSlot = seat.kind === "finder" && (seat.alias === "auditor-a" || seat.alias === "auditor-b");
-  const compatible = finderSlot ? [] : endpoints(draft).filter(({ transport }) => transport === COMPATIBLE_TRANSPORT).map((endpoint): OptionGroup => {
+  const compatible = finderSlot ? [] : available.filter(({ transport }) => transport === COMPATIBLE_TRANSPORT).map((endpoint): OptionGroup => {
     const named = [...new Set(Object.keys(models(draft)).filter((alias) => bindingOf(draft, alias) === endpoint.id).map((alias) => modelIdOf(draft, alias)))];
     return { key: `e:${endpoint.id}`, label: `through ${hostOf(endpoint.endpoint)}`, transport: COMPATIBLE_TRANSPORT, models: named.map((modelId) => ({ modelId, family: "", tier: "balanced", note: "" })) };
   });
@@ -221,7 +226,8 @@ function withSeatProfile(draft: Draft, seat: Seat, placed: Draft, endpoint: stri
 
 /** A profile for a role: one that already runs the same model through the same endpoint (other than `avoid`), else a new one. */
 function placeFor(draft: Draft, role: Role, placed: Draft, endpoint: string, avoid?: string): { readonly draft: Draft; readonly alias: string } {
-  const existing = Object.keys(models(draft)).find((alias) => alias !== avoid && transportOf(draft, alias) === placed["transport"] && modelIdOf(draft, alias) === placed["modelId"] && bindingOf(draft, alias) === endpoint);
+  const reserved = fallbackOnlyAliases(draft);
+  const existing = Object.keys(models(draft)).find((alias) => !reserved.has(alias) && alias !== avoid && transportOf(draft, alias) === placed["transport"] && modelIdOf(draft, alias) === placed["modelId"] && bindingOf(draft, alias) === endpoint);
   if (existing !== undefined) return { draft, alias: existing };
   let alias = ROLE_ALIAS[role];
   for (let index = 2; models(draft)[alias] !== undefined; index += 1) alias = `${ROLE_ALIAS[role]}-${index}`;

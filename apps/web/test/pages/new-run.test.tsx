@@ -1142,3 +1142,18 @@ it.each(["auditor-a", "fallback-auditor-a"])("warns before removing a dollar lim
     expect(screen.queryByText(/Dollar limit must be greater than zero/u) !== null).toBe(value === "0" || value === "-5");
   }
 });
+
+it("keeps a paid fallback out of the planner menu when changing depth", async () => {
+  stubBrowser();
+  stubControlPlane({ ...BASE_ROUTES, "GET /diagnostics/environment": ENVIRONMENT });
+  visit(FORM);
+  render(<App />);
+  await screen.findByRole("table", { name: "CLIs on this computer" });
+  fireEvent.change(screen.getByRole("combobox", { name: "when auditor-a runs out" }), { target: { value: "route" } });
+  expect(screen.getByRole("spinbutton", { name: "dollar limit for fallback-auditor-a" })).toBeTruthy();
+  const planner = screen.getByRole("combobox", { name: "model: write the plan" }) as HTMLSelectElement;
+  expect([...planner.options].some(option => option.value.includes("anthropic-messages"))).toBe(false);
+  fireEvent.change(planner, { target: { value: "t:claude-code-cli|claude-sonnet-5-5" } });
+  fireEvent.click(screen.getByRole("radio", { name: "Deep" }));
+  expect(screen.getByRole("combobox", { name: "model: write the plan" })).toHaveProperty("value", "t:claude-code-cli|claude-opus-5-5");
+});

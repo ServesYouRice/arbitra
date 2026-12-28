@@ -1,7 +1,7 @@
 import { modelName, PLACEHOLDER_PREFIX, record } from "../run/models.js";
 import { getIn, setIn, type Draft } from "./draft.js";
 import { antigravityModel, notListed, otherLimitModel, usageGroup, type OfferedModels } from "./model-catalog.js";
-import { equivalentModel, fallbackAliases, profileFor, vendorOf, withEndpoint, withoutUnboundEndpoints, type Route } from "./routes.js";
+import { equivalentModel, fallbackAliases, fallbackOnlyAliases, profileFor, vendorOf, withEndpoint, withoutUnboundEndpoints, type Route } from "./routes.js";
 
 /**
  * When a model runs out: its work can go on with the same model by the other route, through the API key when the
@@ -122,7 +122,7 @@ export function withFallback(draft: Draft, alias: string, how: FallbackKind | bo
   const existing = fallbacksOf(draft)[alias];
   if (kind === null && existing === undefined) return draft;
   let next = draft;
-  if (typeof existing === "string") next = setIn(setIn(next, ["models", existing], undefined), [...EXECUTION, "modelEndpoints", existing], undefined);
+  if (typeof existing === "string" && fallbackOnlyAliases(draft).has(existing)) next = setIn(setIn(next, ["models", existing], undefined), [...EXECUTION, "modelEndpoints", existing], undefined);
   next = setIn(next, [...EXECUTION, "fallbacks", alias], undefined);
   if (Object.keys(fallbacksOf(next)).length === 0) next = setIn(next, [...EXECUTION, "fallbacks"], undefined);
   if (kind === "route") next = withFallbackProfile(next, alias);
