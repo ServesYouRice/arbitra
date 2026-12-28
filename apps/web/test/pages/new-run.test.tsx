@@ -1277,3 +1277,26 @@ it("warns when two Codex finders together exceed the window", async () => {
   expect(screen.getByRole("radio", { name: "Deep" }).closest(".lineup-card")?.textContent).toContain("Codex ≈ 7.2M–14M");
   expect(screen.getByText(/^A run this size may pause on Codex's five-hour window/u)).toBeTruthy();
 });
+
+it.each(["api", "cli"])("edits only API dollar limits without a fallback route (%s)", async (route) => {
+  stubBrowser();
+  stubControlPlane({ ...BASE_ROUTES, "GET /diagnostics/environment": ENVIRONMENT });
+  visit(FORM);
+  render(<App />);
+  await screen.findByRole("table", { name: "CLIs on this computer" });
+  if (route === "api") fireEvent.click(screen.getByRole("radio", { name: "API keys" }));
+  const json = screen.getByLabelText<HTMLTextAreaElement>("lineup JSON");
+  const path = ["workflow", "modelExecution", "maximumCostUsd", "auditor-a"];
+  const draft = setIn(JSON.parse(json.value), ["models", "auditor-a", "modelId"], "claude-opus-4-6");
+  fireEvent.change(json, { target: { value: JSON.stringify(route === "api" ? setIn(draft, path, 25) : draft) } });
+  fireEvent.click(screen.getByRole("button", { name: "apply JSON" }));
+  expect(screen.queryByLabelText("when auditor-a runs out")).toBeNull();
+  expect(screen.getByText(/auditor-a.*knows no other way/u)).toBeTruthy();
+  const limit = screen.queryByLabelText<HTMLInputElement>("dollar limit for auditor-a");
+  if (route === "cli") { expect(limit).toBeNull(); return; }
+  expect(limit?.value).toBe("25");
+  for (const value of ["40", "", "15"]) {
+    fireEvent.change(screen.getByLabelText("dollar limit for auditor-a"), { target: { value } });
+    expect(getIn(JSON.parse(json.value), path)).toBe(value === "" ? undefined : Number(value));
+  }
+});

@@ -45,7 +45,10 @@ export function WhenRunOut({ draft, setDraft, offered = {} }: { readonly draft: 
       {choice.paidFallback === null || choice.fallback === null ? null : choice.paidFallback.cappable
         ? limitField(choice.fallback, choice.paidFallback.capUsd, "paid through the API key: dollar limit, $") : <span className="field__hint">Paid through the API key, with no dollar limit: arbitra has no price for this model.</span>}
     </div>)}</div>
-    {stuck.map(({ alias, model, optional }) => <span className="field__hint" key={alias}>{model} ({alias}): arbitra knows no other way to reach it, so when it runs out the run {optional ? "goes on without it" : "pauses"}.</span>)}
+    {stuck.map(({ alias, model, optional, cappable, capUsd }) => <div className="field" key={alias}>
+      <span className="field__hint">{model} ({alias}): arbitra knows no other way to reach it, so when it runs out the run {optional ? "goes on without it" : "pauses"}.</span>
+      {cappable ? limitField(alias, capUsd, "dollar limit, $") : null}
+    </div>)}
     <span className="field__hint">A dollar limit is checked before each call, against the most that call could cost by arbitra's prices; a call that reports no usage counts at that most. It is an estimate, not your provider's bill. An API key runs out when its credit does or at its limit; a CLI when its usage limit resets more than 30 minutes later (a nearer reset is waited for). The work already done is kept, and the run page says when a model switched.{sameRoute ? " Antigravity's limits are per model: Gemini 4 Argon has a weekly limit of its own, the other Gemini models share theirs, so one can go on when the other is out." : ""}</span>
   </fieldset>;
 }

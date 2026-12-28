@@ -74,6 +74,12 @@ function optionalFinder(draft: Draft, alias: string): boolean {
   return alias.startsWith("auditor-") && !held && finders.length >= 3;
 }
 
+function costLimit(transport: unknown, cap: unknown): Pick<FallbackChoice, "cappable" | "capUsd"> {
+  const vendor = vendorOf(transport);
+  const cappable = vendor?.provider === "anthropic" && transport === vendor.api;
+  return { cappable, capUsd: cappable && typeof cap === "number" ? cap : null };
+}
+
 /** The lineup's models that another route or another usage limit offers, each with its fallback and cap as set. */
 export function fallbackChoices(draft: Draft, offered: OfferedModels = {}): readonly FallbackChoice[] {
   const fallbacks = fallbacksOf(draft); const caps = capsOf(draft); const extra = fallbackAliases(draft);
@@ -91,23 +97,22 @@ export function fallbackChoices(draft: Draft, offered: OfferedModels = {}): read
     const other = equivalentModel(modelId, otherTransport) === undefined || (kind !== "route" && notListed(otherTransport, modelId, offered)) ? null : otherTransport;
     const target = sameRouteTarget(draft, alias, offered);
     if (other === null && target === undefined) return [];
-    const cap = caps[alias]; const cappable = route === "api" && vendor.provider === "anthropic";
     // A subscription's fallback through the API key is paid: its limit is set beside the choice that adds it.
     const paid = fallback !== null && kind === "route" && route === "cli";
     const fallbackCap = fallback === null ? undefined : caps[fallback];
     const paidFallback = !paid ? null : { cappable: vendor.provider === "anthropic", capUsd: vendor.provider === "anthropic" && typeof fallbackCap === "number" ? fallbackCap : null };
     return [{ alias, model: modelName(modelId), route, transport, other, sameRoute: target === undefined ? null : { modelId: target, model: modelName(target) }, fallback, kind,
-      optional: optionalFinder(draft, alias), cappable, capUsd: cappable && typeof cap === "number" ? cap : null, paidFallback }];
+      optional: optionalFinder(draft, alias), ...costLimit(transport, caps[alias]), paidFallback }];
   });
 }
 
 /** The lineup's models with no other route and no other usage limit arbitra knows (one newer than its own list), and whether the run goes on without each. */
-export function modelsWithNoWayOn(draft: Draft, offered: OfferedModels = {}): readonly { readonly alias: string; readonly model: string; readonly optional: boolean }[] {
-  const choices = fallbackChoices(draft, offered); const extra = fallbackAliases(draft);
+export function modelsWithNoWayOn(draft: Draft, offered: OfferedModels = {}): readonly Pick<FallbackChoice, "alias" | "model" | "optional" | "cappable" | "capUsd">[] {
+  const choices = fallbackChoices(draft, offered); const caps = capsOf(draft); const extra = fallbackAliases(draft);
   return Object.entries(record(draft["models"])).flatMap(([alias, value]) => {
     const { transport, modelId } = record(value);
     if (extra.has(alias) || vendorOf(transport) === undefined || typeof modelId !== "string" || modelId === "" || modelId.startsWith(PLACEHOLDER_PREFIX) || choices.some((choice) => choice.alias === alias)) return [];
-    return [{ alias, model: modelName(modelId), optional: optionalFinder(draft, alias) }];
+    return [{ alias, model: modelName(modelId), optional: optionalFinder(draft, alias), ...costLimit(transport, caps[alias]) }];
   });
 }
 

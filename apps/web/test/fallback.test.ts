@@ -5,7 +5,7 @@ import { dollars, optionalStepWords, routeSwitchWords } from "../src/app/words.j
 import { isDepthLineup, withDepth } from "../src/pages/new-run/depth.js";
 import { getIn, setIn, type Draft } from "../src/pages/new-run/draft.js";
 import { seatOptions, withSeatModel, withThirdFinder } from "../src/pages/new-run/assign.js";
-import { droppedLimits, fallbackChoices, withCostCap, withFallback, withSyncedFallbacks, withUsageLimitFallbacks } from "../src/pages/new-run/fallback.js";
+import { droppedLimits, fallbackChoices, modelsWithNoWayOn, withCostCap, withFallback, withSyncedFallbacks, withUsageLimitFallbacks } from "../src/pages/new-run/fallback.js";
 import { withStrongestOffered } from "../src/pages/new-run/model-catalog.js";
 import { routeOf, withRoute } from "../src/pages/new-run/routes.js";
 import { TEMPLATES } from "../src/pages/new-run/templates.js";
@@ -18,6 +18,14 @@ const model = (draft: Draft, alias: string) => record(record(draft["models"])[al
 // Observed live (memoria, November 10–11, 2026): Opus through an API key spent its $200 credit before the plan, and the
 // plan went on through Claude Code only by a resume made by hand.
 describe("when a model runs out", () => {
+  it("keeps a dollar cap on a priced API model without a fallback route", () => {
+    const api = setIn(withRoute(template("subscription-audit"), "api"), ["models", "auditor-a", "modelId"], "claude-opus-4-6");
+    const synced = withSyncedFallbacks(withCostCap(api, "auditor-a", 25));
+    expect(execution(synced)["maximumCostUsd"]).toEqual({ "auditor-a": 25 });
+    expect(modelsWithNoWayOn(synced)).toContainEqual(expect.objectContaining({ alias: "auditor-a", cappable: true, capUsd: 25 }));
+    expect(fallbackChoices(synced).some(({ alias }) => alias === "auditor-a")).toBe(false);
+  });
+
   it("gives a model the same model by the other route as its fallback, and keeps the lineup's route and depth cards", () => {
     const api = withRoute(template("subscription-audit"), "api");
     expect(routeOf(api)).toBe("api");
