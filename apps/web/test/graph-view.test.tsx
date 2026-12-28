@@ -91,3 +91,18 @@ describe("the executed graph", () => {
       .toEqual([["subgraph · Verification", "completed"], ["model · Searching for variants", "running"], ["model · Planner", "not_started"]]);
   });
 });
+
+it.each([false, true])("shows a Feature revision only with recorded revision evidence (revised=%s)", (revised) => {
+  class Observer { observe() {} unobserve() {} disconnect() {} }
+  vi.stubGlobal("ResizeObserver", Observer);
+  const feature: WorkflowJson = { id: "feature-simple", nodes: [{ id: "feature", kind: "subgraph", label: "Feature" }], edges: [] };
+  const kinds = ["feature-critic-context-batches", "feature-plan-review", "feature-plan-initial-review", "feature-plan-original"];
+  if (revised) kinds.push("feature-plan-revision", "plan-ir", "feature-plan-review");
+  const evidence = kinds.map((kind) => ({ kind }));
+  render(<GraphView workflowJson={feature} runEvents={[]} artifacts={evidence} />);
+  const list = within(screen.getByLabelText("live run stages"));
+  fireEvent.click(list.getByRole("button", { name: /expand Feature/u }));
+  expect(list.getByRole("button", { name: /Independent critic/u })).toBeTruthy();
+  expect(list.queryByRole("button", { name: /Plan revision and re-review/u }) !== null).toBe(revised);
+  expect(recordedStages(feature, [{ kind: "feature-plan-review" }, { kind: "feature-plan-review" }]).get("feature")?.map(stage => stage.id)).toEqual(["feature::critic"]);
+});

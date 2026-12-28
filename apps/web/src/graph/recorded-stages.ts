@@ -26,8 +26,8 @@ const FEATURE_STAGES: readonly StageDefinition[] = [
   { id: "review", kind: "loop", label: "Independent requirements review", matches: either(exact("feature-review-consensus", "feature-review-skipped"), prefix("feature-review-round-")) },
   { id: "requirements-revision", kind: "model", label: "Requirements revision proposal", matches: either(exact("feature-requirements-revisions"), prefix("requirements-revision-proposal-")) },
   { id: "planner", kind: "model", label: "Planner", matches: exact("feature-planner-result", "feature-planner-context") },
-  { id: "critic", kind: "model", label: "Independent critic", matches: exact("feature-plan-initial-review", "feature-critic-context") },
-  { id: "plan-revision", kind: "model", label: "Plan revision and re-review", matches: exact("feature-plan-revision", "feature-plan-review") },
+  { id: "critic", kind: "model", label: "Independent critic", matches: exact("feature-plan-initial-review", "feature-critic-context", "feature-plan-review") },
+  { id: "plan-revision", kind: "model", label: "Plan revision and re-review", matches: exact("feature-plan-revision") },
   { id: "outcome", kind: "gate", label: "Plan gate", matches: exact("feature-outcome") },
 ];
 const TESTING_PLAN_STAGES: readonly StageDefinition[] = [
