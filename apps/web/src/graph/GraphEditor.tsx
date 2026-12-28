@@ -8,6 +8,7 @@ import { flushSync } from "react-dom";
 import { WorkflowApiError, type AuthoredGraph, type AuthoredNode, type ContextMode, type ContextTrust, type GraphListing, type GraphValidation, type GraphVersionRecord, type NodeKind, type WorkflowApi } from "../api/workflows.js";
 import { UnsavedChangesDialog } from "../controls/UnsavedChangesDialog.js";
 import { editorReducer, initialEditorState, isDirty, NODE_KINDS, parentVersionOf, type EditorAction, type EditorState, type GraphEdit, type NodePatch } from "./editor-model.js";
+import { INITIAL_NODE_SIZE } from "./layout.js";
 import { useGraphLayout } from "./use-graph-layout.js";
 
 /**
@@ -304,7 +305,7 @@ function EditorCanvas({ graph, selection, onSelect, onConnect }: { readonly grap
   const { positions, warning } = useGraphLayout(graph, true);
   const [flow, setFlow] = useState<ReactFlowInstance<Node<CanvasNodeData>, Edge> | null>(null);
   useEffect(() => { if (flow === null || positions.size === 0) return; const frame = requestAnimationFrame(() => { void flow.fitView({ padding: 0.12 }); }); return () => cancelAnimationFrame(frame); }, [flow, positions]);
-  const nodes: Node<CanvasNodeData>[] = graph.nodes.map((node) => ({ id: node.id, position: positions.get(node.id) ?? { x: 0, y: 0 }, data: { label: `${NODE_GLYPHS[node.kind].glyph} ${node.label}` }, selected: selection?.kind === "node" && selection.id === node.id, draggable: false, ariaLabel: `${node.kind} node ${node.id}` }));
+  const nodes: Node<CanvasNodeData>[] = graph.nodes.map((node) => ({ id: node.id, ...INITIAL_NODE_SIZE, position: positions.get(node.id) ?? { x: 0, y: 0 }, data: { label: `${NODE_GLYPHS[node.kind].glyph} ${node.label}` }, selected: selection?.kind === "node" && selection.id === node.id, draggable: false, ariaLabel: `${node.kind} node ${node.id}` }));
   const edges: Edge[] = graph.edges.map(({ id, from, to }) => ({ id, source: from, target: to, selected: selection?.kind === "edge" && selection.id === id }));
   return <>{warning}<div className="graph-canvas" data-testid="editor-canvas"><ReactFlow nodes={nodes} edges={edges} deleteKeyCode={null} minZoom={0.1} nodesConnectable nodesDraggable={false} onConnect={(connection: Connection) => onConnect(connection.source, connection.target)} onEdgeClick={(_, edge) => onSelect({ kind: "edge", id: edge.id })} onInit={setFlow} onNodeClick={(_, node) => onSelect({ kind: "node", id: node.id })}><Background /><Controls showInteractive={false} /></ReactFlow></div></>;
 }

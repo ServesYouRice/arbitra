@@ -267,3 +267,14 @@ it.each(["renamed", "", "auditor-a"])("handles the focused node ID draft %j on k
     expect(await screen.findByRole("alertdialog")).toBeTruthy();
   }
 });
+
+it("renders positioned graph nodes before the first resize measurement", async () => {
+  class Observer { observe() {} unobserve() {} disconnect() {} }
+  vi.stubGlobal("ResizeObserver", Observer);
+  const api = { list: async () => ({ graphs: [], templates: [template] }),
+    validate: async () => ({ valid: true, diagnostics: [], privileged: [] }) } as unknown as WorkflowApi;
+  render(<GraphEditor api={api} configurationId={null} />);
+  const node = await screen.findByTestId("rf__node-auditor-a");
+  await waitFor(() => expect(node.style.transform).not.toBe("translate(0px, 0px)"));
+  expect(node.style.visibility).toBe("visible");
+});

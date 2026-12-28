@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import type { RunProgress } from "../api/runs.js";
 import type { RunEvent } from "../api/sse.js";
 import type { WorkflowJson } from "./layout.js";
+import { INITIAL_NODE_SIZE } from "./layout.js";
 import { useGraphLayout } from "./use-graph-layout.js";
 import { expandWorkflow, isRecordedStage, recordedStages } from "./recorded-stages.js";
 
@@ -61,7 +62,7 @@ export function GraphView({ workflowJson: sourceWorkflow, runEvents, artifacts =
   const select = (id: string): void => { const node = workflowJson.nodes.find((item) => item.id === id); if (node !== undefined) onSelect?.(node); };
   const canvasNodes: Node<CanvasNodeData>[] = workflowJson.nodes.map((item) => {
     const state = requiredNodeData(live, item.id);
-    return { id: item.id, position: positions.get(item.id) ?? { x: 0, y: 0 }, data: { label: `${NODE_GLYPHS[item.kind].glyph} ${item.label}` }, type: "default", draggable: false, selectable: true,
+    return { id: item.id, ...INITIAL_NODE_SIZE, position: positions.get(item.id) ?? { x: 0, y: 0 }, data: { label: `${NODE_GLYPHS[item.kind].glyph} ${item.label}` }, type: "default", draggable: false, selectable: true,
       selected: item.id === selectedNodeId, className: `graph-node graph-node--${state.runtimeStatus}`, ariaLabel: `${NODE_KIND_LABELS[item.kind]} ${item.label} · ${statusText(state)}` };
   });
   const edges: Edge[] = workflowJson.edges.map(({ id, from, to }) => ({ id, source: from, target: to, animated: live.get(from)?.runtimeStatus === "running" }));
