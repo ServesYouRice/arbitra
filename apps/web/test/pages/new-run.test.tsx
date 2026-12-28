@@ -1706,3 +1706,43 @@ it.each(["another folder", "manual", "deleted", "renamed", "malformed storage", 
     expect(starts).toEqual(["cfg-1", "cfg-2", "cfg-2", "cfg-1"]);
   }
 });
+
+describe("template placeholders", () => {
+  it.each(["Replace with OAuth2 token validation", "replace-with-care", "Document replace-with-your-model-id here"])("accepts operator text: %s", text => {
+    expect(placeholders({ workflow: { feature: { request: text }, testing: { goal: text } }, scope: { modules: [text], exclude: [text] } })).toEqual([]);
+  });
+
+  it("recognises trimmed template text and identifier patterns", () => {
+    expect(placeholders({
+      models: { finder: { modelId: "replace-with-your-model-id", family: "replace-with-family" } },
+      workflow: { testing: { goal: "  Replace with the behavior the new tests must protect.  " },
+        modelExecution: { endpoints: [{ endpoint: "https://replace-with-your-host", apiKeyEnvVar: "replace-with-key" }] } },
+    })).toEqual(["models.finder.modelId", "models.finder.family", "workflow.testing.goal",
+      "workflow.modelExecution.endpoints[0].endpoint", "workflow.modelExecution.endpoints[0].apiKeyEnvVar"]);
+  });
+
+  it("retains all previously reported paths across the shipped templates", () => {
+    // The original broad match is appropriate for a template before anyone has edited it.
+    function original(value: unknown, path: string): string[] {
+      if (typeof value === "string") return /^replace[- ]with/iu.test(value) || value.includes("replace-with-your") ? [path] : [];
+      if (Array.isArray(value)) return value.flatMap((entry, index) => original(entry, path + "[" + String(index) + "]"));
+      if (typeof value !== "object" || value === null) return [];
+      return Object.entries(value).flatMap(([key, entry]) => original(entry, path === "" ? key : path + "." + key));
+    }
+    for (const { config, id } of TEMPLATES) expect(placeholders(config), id).toEqual(original(config, ""));
+  });
+
+  it("allows a replacement request to start after the feature check", async () => {
+    stubBrowser();
+    const calls = stubControlPlane({ ...BASE_ROUTES, "POST /preflight": { ...READY, mode: "feature" },
+      "POST /configurations": { id: "feature" }, "POST /runs": resource({ runId: "run-new", state: "CREATED" }),
+      "GET /runs/run-new": resource({ runId: "run-new" }), "GET /runs/run-new/overview": overview({ runId: "run-new" }), ...artifactRoutes("run-new") });
+    visit("?page=new-run&from=template:subscription-feature-interactive");
+    render(<App />);
+    fireEvent.change(await screen.findByLabelText("feature request"), { target: { value: "Replace with OAuth2 token validation" } });
+    project("/work/fixture");
+    await waitFor(() => expect(calls).toContain("POST /preflight"), AFTER_CHECK);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Start feature run" })); });
+    expect(calls).toContain("POST /runs");
+  });
+});

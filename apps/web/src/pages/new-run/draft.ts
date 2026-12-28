@@ -126,13 +126,24 @@ export function suggestedName(source: string, draft: Draft): string {
   return `${source} · ${target}`;
 }
 
+// The examples use complete sentences for editable prose. Ordinary requests can start with the same words.
+const TEMPLATE_TEXT = new Set([
+  "Replace with the Feature you want planned, including constraints and acceptance expectations.",
+  "Replace with the behavior the new tests must protect.",
+]);
+const IDENTIFIER_FIELD = /(?:^|\.)(?:modelId|family|endpoint|apiKeyEnvVar|oauthTokenEnvVar|image)$/u;
+
 /**
  * Every value a template left for the operator to fill in (`replace-with-your-model-id`,
  * `Replace with the behavior…`), by dotted path. Preflight refuses placeholder model
  * identities; listing them all first saves a round of guessing which ones remain.
  */
 export function placeholders(value: unknown, path = ""): readonly string[] {
-  if (typeof value === "string") return /^replace[- ]with/iu.test(value) || value.includes("replace-with-your") ? [path] : [];
+  if (typeof value === "string") {
+    const text = value.trim();
+    const missing = IDENTIFIER_FIELD.test(path) ? /^replace[- ]with/iu.test(text) || text.includes("replace-with-your") : TEMPLATE_TEXT.has(text);
+    return missing ? [path] : [];
+  }
   if (Array.isArray(value)) return value.flatMap((child, index) => placeholders(child, `${path}[${index}]`));
   if (typeof value === "object" && value !== null) return Object.entries(value).flatMap(([key, child]) => placeholders(child, path === "" ? key : `${path}.${key}`));
   return [];
