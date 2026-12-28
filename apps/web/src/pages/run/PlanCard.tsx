@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from "react";
+import { useMemo, useState, type ReactElement } from "react";
 import { useLoaded, type PremiseSummary } from "../../api/runs.js";
 import { useApis } from "../../app/apis.js";
 import { formatTime } from "../../app/format.js";
@@ -28,11 +28,17 @@ export function isDraftPlan({ state, questions, reasons }: { readonly state: str
 export function PlanCard({ runId, plan, questions, onPlanTab = false, draft = false, scripted = false }: { readonly runId: string; readonly plan: PersistedPlan; readonly questions: number; readonly onPlanTab?: boolean; readonly draft?: boolean; readonly scripted?: boolean }): ReactElement {
   const { runs } = useApis();
   const [version, setVersion] = useState(0);
-  const saved = useLoaded(`saved-plans:${runId}`, () => runs.savedPlans(runId), version);
+  // An event may reload the same plan as a fresh object. Only a content change invalidates the folder choice.
+  const key = useMemo(() => JSON.stringify([runId, plan]), [runId, plan]);
+  const saved = useLoaded(key, () => runs.savedPlans(runId), version);
   const [saving, setSaving] = useState<{ readonly busy: boolean; readonly failure: string | null }>({ busy: false, failure: null });
   // A folder a save left with files missing is no plan to carry out: Save stays offered beside it.
   const whole = saved.value?.saved.filter(({ state }) => state !== "incomplete") ?? [];
-  const latest = whole[0] ?? null;
+  const newest = whole[0];
+  const latest = whole.find(({ currency }) => currency === "current") ?? (newest?.currency === "earlier" ? null : newest ?? null);
+  const revised = latest === null && newest?.currency === "earlier" ? <p className="state" data-state="degraded">
+    The plan has changed since it was saved. The earlier plan is in <code>{newest.directory}</code>. Save again to keep the revised plan in a new folder.
+  </p> : null;
   const broken = saved.value?.saved.find(({ state }) => state === "incomplete") ?? null;
   // Until the project has been looked at, a second folder could be written for a plan already saved.
   const looking = saved.loading && saved.value === null;
@@ -66,6 +72,7 @@ export function PlanCard({ runId, plan, questions, onPlanTab = false, draft = fa
       </div>
       {example}
       {notSaved}
+      {revised}
       {latest === null ? incomplete : <>{folder}{next}</>}
       <p className="note">{PUBLIC_REPOSITORY}</p>
     </section>;
@@ -80,7 +87,8 @@ export function PlanCard({ runId, plan, questions, onPlanTab = false, draft = fa
         {saveButton}
         {read}
       </div>
-      {saving.failure === null ? <p className="note">{looking ? "Checking whether it was saved before." : "Not saved yet. Nothing in the project changes until you save."}</p> : notSaved}
+      {revised}
+      {saving.failure === null ? revised !== null ? null : <p className="note">{looking ? "Checking whether it was saved before." : "Not saved yet. Nothing in the project changes until you save."}</p> : notSaved}
       {incomplete}
       <p className="note">{PUBLIC_REPOSITORY}</p>
     </> : <>
@@ -90,7 +98,7 @@ export function PlanCard({ runId, plan, questions, onPlanTab = false, draft = fa
         <CopyButton label="Copy that request" text={request} />
         {read}
       </div>
-      <p className="note">Saved {formatTime(latest.savedAt)}.{whole.length > 1 ? ` ${whole.length} copies are in .arbitra/plans; this is the newest.` : ""}</p>
+      <p className="note">Saved {formatTime(latest.savedAt)}.{whole.length > 1 ? ` ${whole.length} copies are in .arbitra/plans${latest === newest ? "; this is the newest" : ""}.` : ""}</p>
       <p className="note">{PUBLIC_REPOSITORY}</p>
     </>}
   </section>;

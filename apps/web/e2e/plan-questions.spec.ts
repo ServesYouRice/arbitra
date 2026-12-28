@@ -177,3 +177,24 @@ test("answers stay locked while sending and survive a refusal", async ({ page, r
   await send(page).click();
   await expect(banner(page).getByText("plan questions · answered")).toBeVisible();
 });
+
+test("a revised plan can be saved beside its draft without reloading", async ({ page, request }) => {
+  const id = await createRun(request, "plan-questions");
+  await open(page, id, "plan");
+  const save = page.getByRole("button", { name: "Save the plan into the project" });
+  const copy = page.getByRole("button", { name: "Copy that request" });
+  await save.click();
+  await expect(copy).toBeVisible();
+  await together(page).check();
+  await question(page, "Q-log").getByRole("radio", { name: /^Log at debug level\./u }).check();
+  await written(page).fill("Keep current callers.");
+  await send(page).click();
+  await banner(page).getByRole("button", { name: "resume run" }).click();
+  await expect(stateChip(page)).toHaveText("done");
+  await expect(page.getByText(/^The plan has changed since it was saved/u)).toBeVisible();
+  await expect(copy).toHaveCount(0);
+  await save.click();
+  await expect(copy).toBeVisible();
+  const response = await (await request.get("/handoff/runs/" + id)).json() as { saved: { currency: string }[] };
+  expect(response.saved.map((folder) => folder.currency)).toEqual(["current", "earlier"]);
+});

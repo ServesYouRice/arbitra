@@ -252,7 +252,7 @@ export async function exportPlan(orchestrator: Orchestrator, runId: string): Pro
   // (`plan-folder.ts`), so an interrupted save leaves no folder that reads as a saved plan. The folder's name is in its
   // files, so a save that finds it taken meanwhile writes nothing and says so.
   const digest = await Promise.resolve().then(() => orchestrator.repositoryDigest(runId)).catch(() => null);
-  const published = await publishPlanFolder(directory, files, { run: runId, savedAt: data.savedAt, plan: sha256(JSON.stringify(plan)), source: { digest, gitHead: gitHead(repository), matched }, evidence,
+  const published = await publishPlanFolder(directory, files, { run: runId, savedAt: data.savedAt, plan: planHash(plan), source: { digest, gitHead: gitHead(repository), matched }, evidence,
     commands: commandList?.id ?? null, results: { tasks: [...ordered.map(({ id }) => id), ...unsettled.map((_, index) => checkName(index))], entries: template.issues.map(({ issue, task }) => ({ issue, task })) } });
   if (!published) throw Object.assign(new Error(`PLAN_FOLDER_TAKEN: another save wrote ${relative(repository, directory)} meanwhile; nothing was written. Save again for a copy beside it.`), { statusCode: 409 });
   return { directory, files: [...files.keys()].map((path) => relative(overview.repository ?? "", join(directory, path))), premises: premiseSummary(data.prompts) };
@@ -335,12 +335,27 @@ export function premiseSummary(prompts: Readonly<Record<string, { readonly premi
   return { named: each.flat().filter(({ saved }) => saved.status === "found").length + notFound, notFound, prompts: each.filter((premises) => premises.some(({ flagged }) => flagged)).length };
 }
 
+function planHash(plan: ExportPlan): string {
+  return sha256(JSON.stringify(plan));
+}
+
+type PlanSource = Pick<Orchestrator, "overview" | "artifacts" | "artifact">;
+
+async function currentPlanHash(source: PlanSource, runId: string): Promise<string | null> {
+  try {
+    const read = reader(source, runId, await source.artifacts(runId));
+    const plan = exportable(await read<ExportPlan>("plan-ir"));
+    return plan === null ? null : planHash(plan);
+  } catch { return null; }
+}
+
 /**
  * One folder a run's plan was saved to: where, as a path in the project, when it was saved, what its premise check
  * found then (null for a folder saved before plans carried one), and whether it is whole (`plan-folder.ts`): a folder
  * with files missing is no plan to carry out, and one whose saved files were changed says which.
  */
 export interface SavedPlan {
+  readonly currency?: "current" | "earlier" | "unknown";
   readonly directory: string; readonly relative: string; readonly savedAt: string; readonly premises: PremiseSummary | null;
   readonly state: PlanFolderState; readonly missing: readonly string[]; readonly changed: readonly string[];
 }
@@ -351,17 +366,22 @@ export interface SavedPlan {
  * that records another run is not listed. The run page reads this so a saved plan reads as saved after a reload, and an
  * incomplete one as incomplete. Nothing is written.
  */
-export async function savedPlans(orchestrator: Pick<Orchestrator, "overview">, runId: string): Promise<{ readonly saved: readonly SavedPlan[] }> {
+export async function savedPlans(orchestrator: PlanSource, runId: string): Promise<{ readonly saved: readonly SavedPlan[] }> {
   const { repository } = await orchestrator.overview(runId);
   if (repository === null) return { saved: [] };
-  const saved = await Promise.all((await runPlanFolders(repository, runId)).map(async (directory): Promise<SavedPlan> => {
+  const folders = await runPlanFolders(repository, runId);
+  if (folders.length === 0) return { saved: [] };
+  const current = await currentPlanHash(orchestrator, runId);
+  const saved = await Promise.all(folders.map(async (directory): Promise<SavedPlan> => {
     const reading = await readPlanFolder(directory);
     const premises = await readFile(join(directory, PREMISE_DATA), "utf8").then((text) => {
       const prompts = (JSON.parse(text) as Partial<PremiseData>).prompts;
       return typeof prompts === "object" && prompts !== null && Object.values(prompts).every(({ premises: each }) => Array.isArray(each)) ? premiseSummary(prompts) : null;
     }).catch(() => null);
     const savedAt = typeof reading.manifest?.savedAt === "string" ? reading.manifest.savedAt : (await stat(directory)).mtime.toISOString();
-    return { directory, relative: relative(repository, directory).replaceAll("\\", "/"), savedAt, premises, state: reading.state, missing: reading.missing, changed: reading.changed };
+    const hash = reading.manifest?.plan;
+    const currency = current === null || typeof hash !== "string" || !/^[a-f0-9]{64}$/u.test(hash) ? "unknown" : hash === current ? "current" : "earlier";
+    return { currency, directory, relative: relative(repository, directory).replaceAll("\\", "/"), savedAt, premises, state: reading.state, missing: reading.missing, changed: reading.changed };
   }));
   return { saved: saved.sort((a, b) => b.savedAt.localeCompare(a.savedAt) || b.directory.localeCompare(a.directory)) };
 }

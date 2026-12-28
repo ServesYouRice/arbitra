@@ -822,3 +822,46 @@ it.each(["issues", "plan"])("retries unavailable records on the finished %s tab"
   await screen.findByText(view === "issues" ? "Role check missing on update" : "Enforce the role guard");
   expect(screen.queryByText(/records unavailable/u)).toBeNull();
 });
+
+it.each(["summary", "plan"])("offers a new save on %s after the plan changes", async (view) => {
+  stubBrowser();
+  const earlier = { directory: "/work/fixture/draft", relative: "draft", savedAt: "2026-10-25T09:30:00.000Z", currency: "earlier" };
+  let saved = [earlier];
+  stubControlPlane({ "GET /runs/run-1": resource(), "GET /runs/run-1/overview": overview(), "GET /runs/run-1/metrics": metrics(), ...artifactRoutes("run-1"),
+    "GET /handoff/runs/run-1": () => ({ saved }),
+    "POST /handoff/runs/run-1": () => { saved = [earlier, { ...earlier, directory: "/work/fixture/revised", relative: "revised", currency: "current" }]; return {}; } });
+  visit(`?run=run-1&view=${view}`);
+  render(<App />);
+  const plan = await screen.findByRole("region", { name: /plan · 1 task for 1 issue/iu });
+  await within(plan).findByText(earlier.directory);
+  expect(within(plan).queryByRole("button", { name: "Copy that request" })).toBeNull();
+  expect(plan.textContent).toContain("The plan has changed");
+  fireEvent.click(await pressable(plan, "Save the plan into the project"));
+  await within(plan).findByText("/work/fixture/revised");
+  expect(within(plan).getByRole("button", { name: "Copy that request" })).toBeTruthy();
+});
+
+it("rechecks a legacy folder when the plan changes on the open page", async () => {
+  stubBrowser();
+  let emit = (): void => { throw new Error("Missing stream"); };
+  class Stream {
+    onmessage: ((message: { data: string }) => void) | null = null;
+    constructor() { emit = () => this.onmessage?.({ data: JSON.stringify({ t: "node_completed", nodeId: "planner", runId: "run-1" }) }); }
+    addEventListener(): void {}
+    close(): void {}
+  }
+  vi.stubGlobal("EventSource", Stream);
+  let revised = false;
+  const calls = stubControlPlane({ "GET /runs/run-1": resource(), "GET /runs/run-1/overview": overview(), "GET /runs/run-1/metrics": metrics(), ...artifactRoutes("run-1"),
+    "GET /runs/run-1/artifacts": () => [{ kind: "plan-ir", artifactId: revised ? "revised" : "original" }],
+    "GET /runs/run-1/artifacts/original": { content: JSON.stringify(ARTIFACT_CONTENT["plan-ir"]) },
+    "GET /runs/run-1/artifacts/revised": { content: JSON.stringify({ ...ARTIFACT_CONTENT["plan-ir"] as object, title: "Revision" }) },
+    "GET /handoff/runs/run-1": () => ({ saved: [{ directory: "/work/fixture/draft", relative: "draft", savedAt: "2026-10-25T09:30:00.000Z", currency: revised ? "earlier" : "unknown" }] }) });
+  visit("?run=run-1");
+  render(<App />);
+  await screen.findByRole("button", { name: "Copy that request" });
+  revised = true;
+  act(emit);
+  await screen.findByText(/^The plan has changed/u);
+  expect(calls.filter((call) => call === "GET /handoff/runs/run-1")).toHaveLength(2);
+});

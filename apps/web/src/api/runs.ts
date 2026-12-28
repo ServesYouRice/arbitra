@@ -15,6 +15,7 @@ export interface PremiseSummary { readonly named: number; readonly notFound: num
  * differ from what was saved; `legacy`: saved before plans had a manifest. A server before these states sends none.
  */
 export interface SavedPlan {
+  readonly currency?: "current" | "earlier" | "unknown";
   readonly directory: string; readonly relative: string; readonly savedAt: string; readonly premises?: PremiseSummary | null;
   readonly state?: "complete" | "changed" | "incomplete" | "legacy"; readonly missing?: readonly string[]; readonly changed?: readonly string[];
 }

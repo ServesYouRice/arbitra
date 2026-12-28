@@ -412,6 +412,16 @@ it("lists the folders a run's plan was saved to, newest first, and none for a ru
     // Another run's plan in the same project is not this run's.
     await exportPlan(orchestrator, "run-87654321-abcd");
     const { saved } = await savedPlans(orchestrator, "run-12345678-abcd");
+    expect(saved.map((folder) => folder.currency)).toEqual(["current", "current"]);
+    content["plan-ir"].title = "Revised plan";
+    const list = async () => (await savedPlans(orchestrator, "run-12345678-abcd")).saved.map((folder) => folder.currency);
+    expect(await list()).toEqual(["earlier", "earlier"]);
+    const revised = await exportPlan(orchestrator, "run-12345678-abcd");
+    expect(await list()).toEqual(["current", "earlier", "earlier"]);
+    await rm(join(revised.directory, "manifest.json"));
+    expect(await list()).toEqual(["unknown", "earlier", "earlier"]);
+    const unreadable = { overview: orchestrator.overview, artifacts: async () => { throw new Error("offline"); }, artifact: orchestrator.artifact };
+    expect((await savedPlans(unreadable, "run-12345678-abcd")).saved.map((folder) => folder.currency)).toEqual(["unknown", "unknown", "unknown"]);
     expect(new Set(saved.map(({ directory }) => directory))).toEqual(new Set([first.directory, second.directory]));
     expect(saved.every(({ relative }) => /^\.arbitra\/plans\/\d{4}-\d{2}-\d{2}-12345678(-2)?$/u.test(relative))).toBe(true);
     expect(saved.map(({ savedAt }) => savedAt)).toEqual(saved.map(({ savedAt }) => savedAt).sort().reverse());
