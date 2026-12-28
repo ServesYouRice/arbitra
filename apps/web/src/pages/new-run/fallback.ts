@@ -31,6 +31,8 @@ export interface FallbackChoice {
   readonly other: string | null;
   /** The model of the other usage limit by the same route (a Gemini model through Antigravity), or null when there is none. */
   readonly sameRoute: { readonly modelId: string; readonly model: string } | null;
+  /** The saved target can differ from the models offered for a new choice. */
+  readonly configured: { readonly modelId: string; readonly model: string; readonly transport: string; readonly unlisted: boolean } | null;
   /** The fallback's alias when one is set. */
   readonly fallback: string | null;
   /** How the fallback set goes on, or null when none is set. */
@@ -92,17 +94,23 @@ export function fallbackChoices(draft: Draft, offered: OfferedModels = {}): read
     const otherTransport = route === "cli" ? vendor.api : vendor.cli;
     const modelId = String(profile["modelId"] ?? "");
     const fallback = typeof fallbacks[alias] === "string" ? fallbacks[alias] as string : null;
-    const fallbackTransport = fallback === null ? undefined : profileOf(draft, fallback)["transport"];
+    const saved = fallback === null ? undefined : profileOf(draft, fallback);
+    const fallbackTransport = String(saved?.["transport"] ?? "");
+    const savedId = String(saved?.["modelId"] ?? "");
+    const unlisted = fallbackTransport === "antigravity-cli"
+      ? offered[fallbackTransport]?.some(({ id }) => id === savedId) === false
+      : notListed(fallbackTransport, savedId, offered);
+    const configured = fallback === null ? null : { transport: fallbackTransport, modelId: savedId, model: modelName(savedId) || fallback, unlisted };
     const kind: FallbackKind | null = fallbackTransport === transport ? "model" : fallbackTransport === otherTransport ? "route" : null;
-    // Codex is not offered to go on with a model it does not list; a fallback already set stays a person's choice.
-    const other = equivalentModel(modelId, otherTransport) === undefined || (kind !== "route" && notListed(otherTransport, modelId, offered)) ? null : otherTransport;
+    // The saved choice is shown separately even when the CLI no longer offers it.
+    const other = equivalentModel(modelId, otherTransport) === undefined || notListed(otherTransport, modelId, offered) ? null : otherTransport;
     const target = sameRouteTarget(draft, alias, offered);
-    if (other === null && target === undefined) return [];
+    if (configured === null && other === null && target === undefined) return [];
     // A subscription's fallback through the API key is paid: its limit is set beside the choice that adds it.
     const paid = fallback !== null && kind === "route" && route === "cli";
     const fallbackCap = fallback === null ? undefined : caps[fallback];
     const paidFallback = !paid ? null : { cappable: vendor.provider === "anthropic", capUsd: vendor.provider === "anthropic" && typeof fallbackCap === "number" ? fallbackCap : null };
-    return [{ alias, model: modelName(modelId), route, transport, other, sameRoute: target === undefined ? null : { modelId: target, model: modelName(target) }, fallback, kind,
+    return [{ alias, model: modelName(modelId), route, transport, other, sameRoute: target === undefined ? null : { modelId: target, model: modelName(target) }, fallback, configured, kind,
       optional: optionalFinder(draft, alias), ...costLimit(transport, caps[alias]), paidFallback }];
   });
 }

@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FeatureFields } from "../../src/pages/new-run/ModeFields.js";
+import { WhenRunOut } from "../../src/pages/new-run/WhenRunOut.js";
 import { App } from "../../src/app/App.js";
 import { getIn, lines, placeholders, roleSlots, setIn, withAlsoRead, withGraph, withPreset, withScopeKind } from "../../src/pages/new-run/draft.js";
 import { SCRIPTED_AUDIT, TEMPLATES } from "../../src/pages/new-run/templates.js";
@@ -1334,4 +1335,45 @@ it("drops an unavailable Codex fallback from the preflight request after a prima
   expect(getIn(sent, ["models", "auditor-b", "modelId"])).toBe("gpt-6.2-sol");
   expect(getIn(sent, ["models", "fallback-auditor-b"])).toBeUndefined();
   expect(getIn(sent, ["workflow", "modelExecution", "fallbacks", "auditor-b"])).toBeUndefined();
+});
+
+it.each([
+  ["gemini-4-neon-high", []],
+  ["gemini-3.8-flash-high", []],
+  ["gemini-4-neon-high", [{ id: "gemini-4-argon-medium", name: "Argon Medium" }]],
+] as const)("shows the configured fallback for %s when Antigravity lists %j", (modelId, models) => {
+  const draft = { models: { finder: { transport: "antigravity-cli", modelId },
+    "fallback-finder": { transport: "antigravity-cli", modelId: "gemini-4-argon-high" } },
+    workflow: { modelExecution: { fallbacks: { finder: "fallback-finder" } } } };
+  const setDraft = vi.fn();
+  render(<WhenRunOut draft={draft} offered={{ "antigravity-cli": models }} setDraft={setDraft} />);
+  expect(screen.queryByText(/knows no other way/u)).toBeNull();
+  const select = screen.getByLabelText<HTMLSelectElement>("when finder runs out");
+  expect(select.value).toBe("model");
+  expect(select.selectedOptions[0]?.textContent).toContain("Gemini 4 Argon high");
+  expect(select.selectedOptions[0]?.textContent).toContain("Antigravity does not offer it");
+  expect(setDraft).not.toHaveBeenCalled();
+  fireEvent.change(select, { target: { value: "pause" } });
+  expect(setDraft).toHaveBeenCalledOnce();
+  expect(getIn(setDraft.mock.calls[0]?.[0], ["workflow", "modelExecution", "fallbacks"])).toBeUndefined();
+});
+
+it("shows a named configured fallback with no matching catalog route and lets the operator remove it", async () => {
+  stubBrowser();
+  stubControlPlane(BASE_ROUTES);
+  visit(FORM);
+  render(<App />);
+  const json = await screen.findByLabelText<HTMLTextAreaElement>("lineup JSON");
+  const path = ["workflow", "modelExecution", "fallbacks", "auditor-a"];
+  const custom = setIn(JSON.parse(json.value), ["models", "auditor-a", "modelId"], "claude-sonnet-5-7");
+  fireEvent.change(json, { target: { value: JSON.stringify(setIn(custom, path, "auditor-b")) } });
+  fireEvent.click(screen.getByRole("button", { name: "apply JSON" }));
+  const select = screen.getByLabelText<HTMLSelectElement>("when auditor-a runs out");
+  expect(select.value).toBe("configured");
+  const selected = select.options[select.selectedIndex];
+  expect(selected?.value).toBe(select.value);
+  expect(selected?.textContent).toContain("GPT-6.1 Sol");
+  expect(selected?.textContent).toContain("Codex");
+  fireEvent.change(select, { target: { value: "pause" } });
+  expect(getIn(JSON.parse(json.value), path)).toBeUndefined();
 });

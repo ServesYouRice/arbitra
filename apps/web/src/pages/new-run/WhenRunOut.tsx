@@ -1,7 +1,7 @@
 import type { ReactElement } from "react";
 import { runsThrough } from "./ChangeModels.js";
 import type { Draft } from "./draft.js";
-import { fallbackChoices, modelsWithNoWayOn, withCostCap, withFallback, type FallbackKind } from "./fallback.js";
+import { fallbackChoices, modelsWithNoWayOn, withCostCap, withFallback } from "./fallback.js";
 import type { OfferedModels } from "./model-catalog.js";
 
 const NONE = "pause";
@@ -34,11 +34,15 @@ export function WhenRunOut({ draft, setDraft, offered = {} }: { readonly draft: 
   return <fieldset className="roles when-run-out"><legend className="panel-title">when a model runs out</legend>
     <div className="field-row">{choices.map((choice) => <div className="field" key={choice.alias}>
       <label className="field">{choice.model} ({choice.alias}) through {runsThrough(choice.transport)}: when it runs out
-        <select aria-label={`when ${choice.alias} runs out`} value={choice.kind ?? NONE}
-          onChange={(event) => setDraft(withFallback(draft, choice.alias, event.target.value === NONE ? false : event.target.value as FallbackKind, offered))}>
+        <select aria-label={`when ${choice.alias} runs out`} value={choice.kind ?? (choice.configured === null ? NONE : "configured")}
+          onChange={(event) => {
+            const value = event.target.value;
+            if (value === NONE || value === "route" || value === "model") setDraft(withFallback(draft, choice.alias, value === NONE ? false : value, offered));
+          }}>
           <option value={NONE}>{choice.optional ? "go on without it" : "pause the run"}</option>
-          {choice.other === null ? null : <option value="route">go on through {runsThrough(choice.other)}</option>}
-          {choice.sameRoute === null ? null : <option value="model">go on with {choice.sameRoute.model}</option>}
+          {choice.configured === null ? null : <option value={choice.kind ?? "configured"}>go on with {choice.configured.model}{choice.kind === "model" ? "" : ` through ${runsThrough(choice.configured.transport)}`}{choice.configured.unlisted ? ` · ${runsThrough(choice.configured.transport)} does not offer it` : ""}</option>}
+          {choice.other === null || choice.kind === "route" ? null : <option value="route">go on through {runsThrough(choice.other)}</option>}
+          {choice.sameRoute === null || choice.kind === "model" ? null : <option value="model">go on with {choice.sameRoute.model}</option>}
         </select>
       </label>
       {choice.cappable ? limitField(choice.alias, choice.capUsd, "dollar limit, $") : null}
