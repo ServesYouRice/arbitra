@@ -211,6 +211,32 @@ describe("ordinary roles and fallback profiles", () => {
     expect(seatOptions(shared, seat, {}).map(group => group.transport)).toContain("anthropic-messages");
   });
 
+  it("keeps the planner off a generated fallback even when a legacy role already uses it", () => {
+    const legacy = setIn(initial, ["workflow", "modelExecution", "roles", "critic"], target);
+    const id = String(model(legacy, target)["modelId"]);
+    const placed = withSyncedFallbacks(withSeatModel(legacy, seat, "anthropic-messages", id, {}));
+    const planner = String(record(execution(placed)["roles"])["planner"]);
+    expect(planner).not.toBe(target);
+    const changed = withSyncedFallbacks(withSeatModel(placed, { kind: "finder", alias: "auditor-a" }, "claude-code-cli", "claude-sonnet-5-5", {}));
+    for (const draft of [placed, changed, withSyncedFallbacks(withFallback(changed, "auditor-a", false))]) {
+      expect(record(execution(draft)["roles"])["planner"]).toBe(planner);
+      expect(model(draft, planner)).toMatchObject({ transport: "anthropic-messages", modelId: id });
+      checkRoles(draft);
+    }
+  });
+
+  it("reuses an operator-named fallback profile for two ordinary roles", () => {
+    const custom = "backup";
+    let draft = setIn(initial, ["models", custom], model(initial, target));
+    draft = setIn(draft, ["workflow", "modelExecution", "modelEndpoints", custom], record(execution(initial)["modelEndpoints"])[target]);
+    draft = setIn(draft, ["workflow", "modelExecution", "fallbacks", "auditor-a"], custom);
+    draft = setIn(setIn(draft, ["models", target], undefined), ["workflow", "modelExecution", "modelEndpoints", target], undefined);
+    for (const role of ["planner", "critic"] as const) {
+      draft = withSeatModel(draft, { kind: "role", role }, "anthropic-messages", String(model(initial, target)["modelId"]), {});
+      expect(record(execution(draft)["roles"])[role]).toBe(custom);
+    }
+  });
+
   it("places a primary role on its own profile even when the fallback matches", () => {
     const id = String(model(initial, target)["modelId"]);
     const placed = withSyncedFallbacks(withSeatModel(initial, seat, "anthropic-messages", id, {}));

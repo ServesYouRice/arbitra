@@ -1377,3 +1377,21 @@ it("shows a named configured fallback with no matching catalog route and lets th
   fireEvent.change(select, { target: { value: "pause" } });
   expect(getIn(JSON.parse(json.value), path)).toBeUndefined();
 });
+
+it("places a planner independently of a generated fallback shared with an existing role", async () => {
+  stubBrowser();
+  stubControlPlane(BASE_ROUTES);
+  visit(FORM);
+  render(<App />);
+  fireEvent.change(await screen.findByLabelText("when auditor-a runs out"), { target: { value: "route" } });
+  const json = screen.getByLabelText<HTMLTextAreaElement>("lineup JSON");
+  const roles = ["workflow", "modelExecution", "roles"];
+  const draft = setIn(JSON.parse(json.value), [...roles, "critic"], "fallback-auditor-a");
+  fireEvent.change(json, { target: { value: JSON.stringify(draft) } });
+  fireEvent.click(screen.getByRole("button", { name: "apply JSON" }));
+  fireEvent.change(screen.getByRole("combobox", { name: "model: write the plan" }), { target: { value: "t:anthropic-messages|claude-opus-5-5" } });
+  const planner = String(getIn(JSON.parse(json.value), [...roles, "planner"]));
+  expect(planner).not.toBe("fallback-auditor-a");
+  fireEvent.change(screen.getByLabelText("when auditor-a runs out"), { target: { value: "pause" } });
+  expect(getIn(JSON.parse(json.value), ["models", planner, "transport"])).toBe("anthropic-messages");
+});

@@ -2,7 +2,7 @@ import auditCompatibleChat from "../../../../../examples/model-backed/audit-comp
 import { record } from "../run/models.js";
 import { findersOf, withFinders, withoutUnusedProfiles } from "./depth.js";
 import { getIn, setIn, type Draft } from "./draft.js";
-import { withFallback, withUsageLimitFallbacks } from "./fallback.js";
+import { FALLBACK_PREFIX, withFallback, withUsageLimitFallbacks } from "./fallback.js";
 import { choiceName, MODEL_CATALOG, modelSettings, offeredCatalog, type CatalogModel, type OfferedModels } from "./model-catalog.js";
 import { COMPATIBLE_TRANSPORT, fallbackOnlyAliases, profileFor, routeOf, transportFor, vendorOf, withEndpoint, withoutUnboundEndpoints } from "./routes.js";
 
@@ -249,7 +249,9 @@ function canMoveEffort(draft: Draft, role: Role, from: string, to: string): bool
 
 /** A profile for a role: one that already runs the same model through the same endpoint (other than `avoid`), else a new one. */
 function placeFor(draft: Draft, role: Role, placed: Draft, endpoint: string, avoid?: string): { readonly draft: Draft; readonly alias: string } {
-  const reserved = fallbackOnlyAliases(draft);
+  // Generated profiles follow their finder. An operator-named target can still serve an ordinary role.
+  const fallbacks = record(getIn(draft, ["workflow", "modelExecution", "fallbacks"]));
+  const reserved = new Set(Object.entries(fallbacks).flatMap(([source, target]) => target === `${FALLBACK_PREFIX}${source}` ? [target] : []));
   const existing = Object.keys(models(draft)).find((alias) => !reserved.has(alias) && alias !== avoid && transportOf(draft, alias) === placed["transport"] && modelIdOf(draft, alias) === placed["modelId"] && bindingOf(draft, alias) === endpoint
     && (avoid === undefined || canMoveEffort(draft, role, avoid, alias)));
   if (existing !== undefined) return { draft, alias: existing };
