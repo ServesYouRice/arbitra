@@ -5,7 +5,7 @@ import { dollars, optionalStepWords, routeSwitchWords } from "../src/app/words.j
 import { isDepthLineup, withDepth } from "../src/pages/new-run/depth.js";
 import { getIn, setIn, type Draft } from "../src/pages/new-run/draft.js";
 import { seatOptions, withSeatModel, withThirdFinder } from "../src/pages/new-run/assign.js";
-import { droppedLimits, fallbackChoices, modelsWithNoWayOn, withCostCap, withFallback, withSyncedFallbacks, withUsageLimitFallbacks } from "../src/pages/new-run/fallback.js";
+import { droppedLimits, fallbackChoices, withoutFallbacks, modelsWithNoWayOn, withCostCap, withFallback, withSyncedFallbacks, withUsageLimitFallbacks } from "../src/pages/new-run/fallback.js";
 import { withStrongestOffered } from "../src/pages/new-run/model-catalog.js";
 import { routeOf, withRoute } from "../src/pages/new-run/routes.js";
 import { TEMPLATES } from "../src/pages/new-run/templates.js";
@@ -296,5 +296,80 @@ describe("synchronizing managed fallbacks", () => {
   it("preserves an operator-named target across vendors", () => {
     const custom = setIn(source, ["workflow", "modelExecution", "fallbacks", "auditor-b"], "auditor-a");
     expect(withSyncedFallbacks(custom)).toBe(custom);
+  });
+});
+
+describe("fallback profile ownership", () => {
+  const source = "auditor-a";
+  const target = "fallback-auditor-a";
+  const base = template("subscription-audit");
+  const paid = withCostCap(withFallback(base, source, true), target, 50);
+  const links = (draft: Draft, map: Record<string, string>) => setIn(draft, ["workflow", "modelExecution", "fallbacks"], map);
+  const custom = JSON.parse(JSON.stringify(paid).replaceAll(target, "opus-api")) as Draft;
+  const shared = links(paid, { [source]: target, "auditor-b": target });
+  const held = setIn(paid, ["workflow", "modelExecution", "roles", "planner"], target);
+  const finder = JSON.parse(JSON.stringify(paid).replaceAll(target, "auditor-extra")) as Draft;
+  const chain = withFallback(paid, target, true);
+  const changed = (draft: Draft) => setIn(draft, ["models", source, "modelId"], "claude-sonnet-5-5");
+
+  it.each([custom, shared, held, finder, chain])("keeps saved references on unrelated edits (%#)", draft => {
+    const edited = setIn(draft, ["scope", "exclude"], ["vendor"]);
+    expect(withSyncedFallbacks(edited)).toBe(edited);
+    expect(withSyncedFallbacks(withSyncedFallbacks(edited))).toBe(edited);
+  });
+
+  it.each([shared, held, chain])("does not regenerate or delete another user's profile (%#)", draft => {
+    const edited = changed(draft);
+    expect(withSyncedFallbacks(edited)).toBe(edited);
+    const off = withFallback(draft, source, false);
+    expect(model(off, target)).toEqual(model(draft, target));
+    expect(execution(off)["modelEndpoints"]).toEqual(execution(draft)["modelEndpoints"]);
+    expect(execution(off)["maximumCostUsd"]).toEqual({ [target]: 50 });
+    const replaced = withFallback(edited, source, true);
+    const alias = String(record(execution(replaced)["fallbacks"])[source]);
+    expect(alias).not.toBe(target);
+    expect(model(replaced, target)).toEqual(model(draft, target));
+    expect(execution(replaced)["maximumCostUsd"]).toEqual({ [target]: 50, [alias]: 50 });
+    expect(withSyncedFallbacks(replaced)).toBe(replaced);
+  });
+
+  it("preserves the remaining link and binding when detaching a shared target", () => {
+    const off = withFallback(shared, source, false);
+    expect(execution(off)["fallbacks"]).toEqual({ "auditor-b": target });
+    expect(execution(off)["modelEndpoints"]).toEqual(execution(shared)["modelEndpoints"]);
+    expect(off["models"]).toEqual(shared["models"]);
+    expect(withSyncedFallbacks(off)).toBe(off);
+  });
+
+  it("keeps an active finder and role when links are removed", () => {
+    for (const [draft, alias] of [[finder, "auditor-extra"], [held, target]] as const) {
+      for (const next of [withFallback(draft, source, false), withoutFallbacks(draft)]) {
+        expect(model(next, alias)).toEqual(model(draft, alias));
+        expect(execution(next)["modelEndpoints"]).toEqual(execution(draft)["modelEndpoints"]);
+      }
+    }
+  });
+
+  it("moves a custom paid limit to its replacement and removes unused targets", () => {
+    const next = withFallback(custom, source, true);
+    expect(execution(next)["maximumCostUsd"]).toEqual({ [target]: 50 });
+    expect(next["models"]).not.toHaveProperty("opus-api");
+    expect(execution(next)["modelEndpoints"]).not.toHaveProperty("opus-api");
+    const missing = withSyncedFallbacks(setIn(custom, ["models", source], undefined));
+    expect(execution(missing)["fallbacks"]).toBeUndefined();
+    expect(missing["models"]).not.toHaveProperty("opus-api");
+    expect(execution(missing)["maximumCostUsd"]).toBeUndefined();
+    expect(withSyncedFallbacks(missing)).toBe(missing);
+  });
+
+  it("cleans up both hops together, and still refreshes an exclusive generated fallback", () => {
+    const off = withoutFallbacks(chain);
+    expect(off["models"]).toEqual(base["models"]);
+    expect(execution(off)["modelEndpoints"]).toEqual(execution(base)["modelEndpoints"]);
+    expect(execution(off)["fallbacks"]).toBeUndefined();
+    const next = withSyncedFallbacks(withDepth(paid, "cheap"));
+    expect(model(next, target)["modelId"]).toBe(model(next, source)["modelId"]);
+    expect(execution(next)["maximumCostUsd"]).toEqual({ [target]: 50 });
+    expect(withSyncedFallbacks(next)).toBe(next);
   });
 });

@@ -125,6 +125,22 @@ export function modelsWithNoWayOn(draft: Draft, offered: OfferedModels = {}): re
   });
 }
 
+/** Only a private leaf belongs to the source. A target may itself lead to another model. */
+function exclusiveTarget(draft: Draft, source: string, target: string): boolean {
+  return !target.startsWith("auditor-") && fallbackOnlyAliases(draft).has(target)
+    && !Object.entries(fallbacksOf(draft)).some(([from, to]) => from === target || (from !== source && to === target));
+}
+
+function removeTarget(draft: Draft, target: string): Draft {
+  const next = setIn(setIn(draft, ["models", target], undefined), [...EXECUTION, "modelEndpoints", target], undefined);
+  return capsOf(next)[target] === undefined ? next : withCostCap(next, target, null);
+}
+
+function paidRoute(draft: Draft, alias: string): boolean {
+  const transport = profileOf(draft, alias)["transport"];
+  return typeof transport === "string" && vendorOf(transport)?.api === transport;
+}
+
 /**
  * The lineup with `alias` going on by the other route ("route", or true), with the model of the other usage limit by
  * the same route ("model"), or with no fallback (false), so the run pauses for it or leaves an optional finder out.
@@ -135,14 +151,14 @@ export function withFallback(draft: Draft, alias: string, how: FallbackKind | bo
   const target = kind === "model" ? sameRouteTarget(draft, alias, offered) : undefined;
   const existing = fallbacksOf(draft)[alias];
   if (kind === null && existing === undefined) return draft;
-  let next = draft;
-  if (typeof existing === "string" && fallbackOnlyAliases(draft).has(existing)) next = setIn(setIn(next, ["models", existing], undefined), [...EXECUTION, "modelEndpoints", existing], undefined);
-  next = setIn(next, [...EXECUTION, "fallbacks", alias], undefined);
+  const cap = typeof existing === "string" && paidRoute(draft, existing) ? capsOf(draft)[existing] : undefined;
+  let next = setIn(draft, [...EXECUTION, "fallbacks", alias], undefined);
   if (Object.keys(fallbacksOf(next)).length === 0) next = setIn(next, [...EXECUTION, "fallbacks"], undefined);
+  if (typeof existing === "string" && exclusiveTarget(draft, alias, existing)) next = removeTarget(next, existing);
   if (kind === "route") next = withFallbackProfile(next, alias);
   if (kind === "model" && target !== undefined) next = withSameRouteProfile(next, alias, target);
-  // A fallback made again keeps its dollar limit; one taken away takes its limit with it.
-  if (typeof existing === "string" && record(next["models"])[existing] === undefined) next = withCostCap(next, existing, null);
+  const replacement = fallbacksOf(next)[alias];
+  if (typeof cap === "number" && typeof replacement === "string" && paidRoute(next, replacement)) next = withCostCap(next, replacement, cap);
   return withoutUnboundEndpoints(next);
 }
 
@@ -184,15 +200,17 @@ export function droppedLimits(dropped: readonly DroppedLimit[], before: Draft, a
   return now.length === 0 && waiting.length === dropped.length ? dropped : [...waiting, ...now];
 }
 
-/** The lineup with every fallback, fallback profile and dollar cap removed: a change of route sets them afresh. */
+/** Detach all links together so a former middle hop is not retained by an already removed link. */
 export function withoutFallbacks(draft: Draft): Draft {
-  let next = draft;
-  for (const alias of Object.keys(fallbacksOf(draft))) next = withFallback(next, alias, false);
-  return setIn(next, [...EXECUTION, "maximumCostUsd"], undefined);
+  let next = setIn(draft, [...EXECUTION, "fallbacks"], undefined);
+  for (const target of fallbackOnlyAliases(draft)) {
+    if (!target.startsWith("auditor-")) next = removeTarget(next, target);
+  }
+  return withoutUnboundEndpoints(next);
 }
 
 /**
- * Each fallback profile made again from its model as the lineup has it now, so a depth, model or effort chosen for the
+ * Each exclusive generated fallback follows its model as the lineup has it now, so a depth, model or effort chosen for the
  * lineup holds for its fallback too, and a Gemini model's fallback stays one of the other usage limit. A model the
  * other route, or the other limit, no longer offers loses its fallback; a cap on a model no longer reached through an
  * API key is removed.
@@ -200,8 +218,17 @@ export function withoutFallbacks(draft: Draft): Draft {
 export function withSyncedFallbacks(draft: Draft, offered: OfferedModels = {}): Draft {
   let next = draft;
   for (const [alias, fallback] of Object.entries(fallbacksOf(draft))) {
-    // Only the generated profile belongs to this seat. A named target may serve other roles.
-    if (fallback !== `${FALLBACK_PREFIX}${alias}`) continue;
+    if (typeof fallback !== "string") continue;
+    const models = record(next["models"]);
+    if (!Object.hasOwn(models, alias) || !Object.hasOwn(models, fallback)) {
+      if (!Object.hasOwn(models, alias)) next = setIn(next, [...EXECUTION, "modelEndpoints", alias], undefined);
+      next = withFallback(next, alias, false);
+    }
+  }
+  // Check ownership after all stale links are gone, independent of their order in the file.
+  for (const [alias, fallback] of Object.entries(fallbacksOf(next))) {
+    // Named profiles, shared seats and chains retain the operator's configuration.
+    if (fallback !== `${FALLBACK_PREFIX}${alias}` || !exclusiveTarget(next, alias, fallback) || fallbackAliases(next).has(alias)) continue;
     const profile = profileOf(next, alias);
     const target = profileOf(next, fallback);
     const transport = profile["transport"];
@@ -221,8 +248,7 @@ export function withSyncedFallbacks(draft: Draft, offered: OfferedModels = {}): 
     next = withFallback(next, alias, kept, offered);
   }
   for (const alias of Object.keys(capsOf(next))) {
-    const transport = String(getIn(next, ["models", alias, "transport"]) ?? "");
-    if (vendorOf(transport)?.api !== transport) next = withCostCap(next, alias, null);
+    if (!paidRoute(next, alias)) next = withCostCap(next, alias, null);
   }
   return next === draft || JSON.stringify(next) === JSON.stringify(draft) ? draft : next;
 }
@@ -254,7 +280,9 @@ function withSameRouteProfile(draft: Draft, alias: string, modelId: string): Dra
 }
 
 function withFallbackOn(draft: Draft, alias: string, profile: Draft, endpoint: string): Draft {
-  const fallback = `${FALLBACK_PREFIX}${alias}`;
+  const base = `${FALLBACK_PREFIX}${alias}`;
+  let fallback = base;
+  for (let suffix = 2; Object.hasOwn(record(draft["models"]), fallback); suffix += 1) fallback = `${base}-${suffix}`;
   const next = setIn(setIn(draft, ["models", fallback], profile), [...EXECUTION, "modelEndpoints", fallback], endpoint);
   return setIn(next, [...EXECUTION, "fallbacks", alias], fallback);
 }
