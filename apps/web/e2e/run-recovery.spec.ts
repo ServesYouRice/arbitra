@@ -161,3 +161,34 @@ test("How it ran keeps records and retries failed settings", async ({ page, requ
   await expect(page.getByRole("heading", { name: "What it read and how" })).toBeVisible();
   await expect(page.getByText("The run's settings could not be read.")).toHaveCount(0);
 });
+
+test("the runs list waits for a slow recovery before polling again", async ({ page, request }) => {
+  const runId = await createRun(request, "audit");
+  const items = await (await request.get("/runs")).json() as { runId: string }[];
+  const item = items.find((row) => row.runId === runId);
+  if (item === undefined) throw new Error("Missing fixture run");
+  await page.clock.install();
+  let calls = 0;
+  let release = (): void => {};
+  const recovered = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/runs", async (route) => {
+    calls++;
+    if (calls === 1) return route.fulfill({ json: [{ ...item, state: "DISCOVERY_RUNNING", live: true }] });
+    if (calls === 2) return route.fulfill({ status: 503, json: { message: "offline" } });
+    await recovered;
+    return route.fulfill({ json: [item] });
+  });
+  await page.goto("/");
+  const table = page.getByRole("table", { name: "runs" });
+  await expect(table).toContainText("running");
+  await page.clock.fastForward(4500);
+  await expect(page.getByRole("alert")).toContainText("offline");
+  await page.clock.fastForward(4500);
+  await expect.poll(() => calls).toBe(3);
+  await page.clock.fastForward(10000);
+  await expect(page.getByRole("alert")).toContainText("offline");
+  expect(calls).toBe(3);
+  release();
+  await expect(table).toContainText("done");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../src/app/App.js";
 import { address, json, stubBrowser, stubControlPlane, visit } from "../support.js";
@@ -97,4 +97,38 @@ describe("the run list", () => {
       await waitFor(() => expect(screen.getByText("done")).toBeTruthy());
     } finally { vi.useRealTimers(); }
   });
+});
+
+it.each([false, true])("waits for a slow poll and keeps any previous failure visible (failure %s)", async (fail) => {
+  stubBrowser();
+  let resolvePoll: (value: Response) => void = () => { throw new Error("Missing poll"); };
+  const pending = new Promise<Response>((resolve) => { resolvePoll = resolve; });
+  let calls = 0;
+  stubControlPlane({ "GET /repositories/selected": { repository: "/work/fixture" }, "GET /runs": () => {
+    calls++;
+    if (calls === 1) return [listItem({ state: "DISCOVERY_RUNNING", live: true })];
+    if (fail && calls <= 3) return json({ message: "offline" }, 503);
+    return pending;
+  } });
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const advance = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+  try {
+    render(<App />);
+    await screen.findByRole("table", { name: "runs" });
+    if (fail) {
+      for (let i = 0; i < 2; i++) {
+        await advance(4100);
+        expect(screen.getByRole("alert").textContent).toContain("offline");
+      }
+    }
+    await advance(4100);
+    if (fail) expect(screen.queryByRole("alert")?.textContent).toContain("offline");
+    await advance(9300);
+    expect(calls).toBe(fail ? 4 : 2);
+    await act(async () => { resolvePoll(json([listItem({ repository: "/work/recovered-project" })])); });
+    expect(screen.getByRole("table").textContent).toContain("recovered-project");
+    expect(screen.queryByRole("alert")).toBeNull();
+    await advance(9000);
+    expect(calls).toBe(fail ? 4 : 2);
+  } finally { vi.useRealTimers(); }
 });

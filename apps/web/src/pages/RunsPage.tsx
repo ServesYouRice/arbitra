@@ -36,15 +36,20 @@ export function RunsPage(): ReactElement {
   const [tick, setTick] = useState(0);
   const [filters, setFilters] = useViewState<Filters>("runs:filters", NO_FILTERS);
   const listed = useLoaded("runs", () => runs.list(), tick);
+  const [lastError, setLastError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!listed.loading) setLastError(listed.error);
+  }, [listed.loading, listed.error]);
+  const error = listed.loading ? lastError : listed.error;
   useScrollMemory("runs", listed.value !== null);
   const repository = useLoaded("repository", () => runs.selectedRepository(), null);
   const items = listed.value ?? [];
   const active = items.some(({ state, live, updatedAt }) => isActive(state) && (live || (updatedAt !== null && Date.now() - Date.parse(updatedAt) < QUIET_MS)));
   useEffect(() => {
-    if (!active) return;
-    const timer = setInterval(() => setTick((value) => value + 1), POLL_MS);
-    return () => clearInterval(timer);
-  }, [active]);
+    if (!active || listed.loading) return;
+    const timer = setTimeout(() => setTick((value) => value + 1), POLL_MS);
+    return () => clearTimeout(timer);
+  }, [active, listed.loading, tick]);
   const waiting = items.filter(({ state }) => state === "BLOCKED");
   const empty = listed.value !== null && items.length === 0;
   const repositories = useMemo(() => distinctRepositoryLabels(items.map(({ repository: repo }) => repo)), [items]);
@@ -63,13 +68,13 @@ export function RunsPage(): ReactElement {
         {empty ? null : <Link className="button button--primary run-list__new" to={{ page: "new-run", from: null, graph: null }}>New run</Link>}
       </div>
     </div>
-    {listed.error === null ? null : <div className="state" data-state="degraded" role="alert"><p>The control plane did not answer · {listed.error}</p><p className="note">Start arbitra: open the arbitra app, or <code>arbitra.cmd</code> or <code>arbitra.command</code> from the zip; in a checkout, run <code>node apps/server/dist/src/serve.js</code> after <code>pnpm build</code>. Then refresh.</p></div>}
+    {error === null ? null : <div className="state" data-state="degraded" role="alert"><p>The control plane did not answer · {error}</p><p className="note">Start arbitra: open the arbitra app, or <code>arbitra.cmd</code> or <code>arbitra.command</code> from the zip; in a checkout, run <code>node apps/server/dist/src/serve.js</code> after <code>pnpm build</code>. Then refresh.</p></div>}
     {waiting.length === 0 ? null : <div className="run-list__waiting">
       <p className="state" data-state="attention" role="status">{waiting.length === 1 ? "1 run is" : `${waiting.length} runs are`} waiting for your decision.</p>
       {waiting.length === 1 && waiting[0] !== undefined ? <Link to={{ page: "run", runId: waiting[0].runId, tab: null, item: null }}>Open it</Link>
         : filters.status === "needs you" ? null : <button className="link-button" type="button" onClick={() => filter({ status: "needs you" })}>Show waiting runs</button>}
     </div>}
-    {listed.value === null && listed.error === null ? <p role="status">loading runs</p> : null}
+    {listed.value === null && error === null ? <p role="status">loading runs</p> : null}
     {empty ? <section className="surface empty-state">
       <h2 className="panel-title">no runs yet</h2>
       <p className="prose">A run audits a repository with independent auditors (Audit), plans a feature against a requirements contract (Feature), or plans and optionally writes tests in an isolated sandbox (Testing). The repository itself is never modified.</p>
