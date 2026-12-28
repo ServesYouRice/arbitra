@@ -4,14 +4,17 @@ import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { RunHelper } from "@arbitra/runtime/run-helper.js";
 import { ShortSummaries } from "@arbitra/runtime/short-summaries.js";
 import { ArbitraAlreadyRunningError, serve } from "../src/server-main.js";
 
 const OLD_BUILD = "0b1a25f (2026-10-22), from a download";
 
 /** A build from before 0.3.1 at the port: it names its build only in the environment route. */
-async function olderArbitra(diagnostics?: object): Promise<{ readonly server: Server; readonly port: number }> {
+async function diagnosticServer(diagnostics?: object, hideFirst = false): Promise<{ readonly server: Server; readonly port: number }> {
+  let requests = 0;
   const server = createServer((request, response) => {
+    if (hideFirst && ++requests <= 2) { response.statusCode = 404; response.end(); return; }
     if (diagnostics !== undefined) { response.setHeader("content-type", "application/json"); response.end(JSON.stringify(diagnostics)); return; }
     if (request.url === "/diagnostics/environment") { response.setHeader("content-type", "application/json"); response.end(JSON.stringify({ build: OLD_BUILD, checkedAt: new Date().toISOString(), platform: "linux", node: process.version, clis: [], apiKeys: {} })); return; }
     response.statusCode = 404; response.end();
@@ -32,7 +35,7 @@ afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 describe("serve at an address another arbitra holds", () => {
   it("recognises an older environment but never reuses it, even with the same build", async () => {
-    const { server, port } = await olderArbitra();
+    const { server, port } = await diagnosticServer();
     try {
       vi.stubEnv("ARBITRA_PORT", String(port));
       vi.stubEnv("ARBITRA_BUILD", "0.3.1, single-file app");
@@ -51,7 +54,7 @@ describe("serve at an address another arbitra holds", () => {
     { build: "", app: "arbitra", pid: 123 },
     { build: "test-build", pid: 123 },
   ])("refuses ambiguous server identity %j", async (info) => {
-    const { server, port } = await olderArbitra(info);
+    const { server, port } = await diagnosticServer(info);
     try {
       vi.stubEnv("ARBITRA_PORT", String(port));
       vi.stubEnv("ARBITRA_BUILD", info.build);
@@ -59,16 +62,23 @@ describe("serve at an address another arbitra holds", () => {
     } finally { server.close(); }
   });
 
-  it("leaves a generic build response to the occupied-port error", async () => {
+  it.each(["same", "other", "generic"])("closes after a lost port race and recognises the %s service", async (kind) => {
     const root = await mkdtemp(join(tmpdir(), "arbitra-serve-"));
-    const { server, port } = await olderArbitra({ build: "test-build" });
+    const { server, port } = await diagnosticServer(kind === "generic" ? { build: "test-build" }
+      : { app: "arbitra", build: kind === "same" ? "test-build" : "other-build", pid: 123 }, kind !== "generic");
+    const stopped = vi.spyOn(RunHelper.prototype, "stop");
+    const closed = vi.spyOn(ShortSummaries.prototype, "close");
     try {
       vi.stubEnv("ARBITRA_PORT", String(port));
       vi.stubEnv("ARBITRA_BUILD", "test-build");
       vi.stubEnv("ARBITRA_REPOSITORY", root);
       vi.stubEnv("ARBITRA_WEB_DIST", "");
       for (const cli of ["CLAUDE_CODE", "CODEX", "ANTIGRAVITY", "GEMINI"]) vi.stubEnv(`ARBITRA_${cli}_EXECUTABLE`, join(root, "no-such-cli.exe"));
-      await expect(serve()).rejects.toMatchObject({ code: "EADDRINUSE" });
+      if (kind === "generic") await expect(serve()).rejects.toMatchObject({ code: "EADDRINUSE" });
+      else if (kind === "other") await expect(serve()).rejects.toBeInstanceOf(ArbitraAlreadyRunningError);
+      else await expect(serve()).resolves.toMatchObject({ alreadyRunning: true, url: `http://127.0.0.1:${port}` });
+      expect(stopped).toHaveBeenCalledTimes(1);
+      expect(closed).toHaveBeenCalledTimes(1);
     } finally {
       server.close();
       await rm(root, { recursive: true, force: true });

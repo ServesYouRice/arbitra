@@ -41,11 +41,8 @@ export async function serve(): Promise<Serving> {
   // An arbitra already at this address is this one when it runs the same build; another build is named, never opened in
   // its place (an old one left running showed its own pages to a person who had started the new one). Asked before
   // anything here opens the run store the other may hold.
-  const running = await answeringBuild(url);
-  if (running !== null) {
-    if (running.marked && recorded !== null && recorded.trim() !== "" && recorded.trim() !== "unknown" && running.build === recorded) return { url, alreadyRunning: true, close: () => Promise.resolve() };
-    throw new ArbitraAlreadyRunningError(url, running.build, build);
-  }
+  const existing = await existingServer(url, recorded);
+  if (existing !== null) return existing;
   // The computer is kept awake while a run works, and its sleeps watched (see packages/runtime/src/run-host.ts).
   const orchestrator = new Orchestrator({ repository: process.env["ARBITRA_REPOSITORY"] ?? process.cwd(), host: processHost(), ...(recorded === null ? {} : { build: recorded }) });
   // The run helper resumes the stops a resume helps (a usage limit after its reset, a time-out, a provider failure) and
@@ -97,7 +94,15 @@ export async function serve(): Promise<Serving> {
     return reply.type("text/plain; charset=utf-8").send(text);
   });
 
-  await app.listen({ host, port });
+  try { await app.listen({ host, port }); }
+  catch (error) {
+    try { await app.close(); } catch { /* Preserve the listen error. */ }
+    if (error instanceof Error && "code" in error && error.code === "EADDRINUSE") {
+      const winner = await existingServer(url, recorded);
+      if (winner !== null) return winner;
+    }
+    throw error;
+  }
   process.stdout.write(`arbitra on ${url}${withWeb ? "" : " (control plane only; run pnpm build for the web app)"} · repository ${orchestrator.repository}\n`);
 
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
@@ -119,6 +124,15 @@ export class ArbitraAlreadyRunningError extends Error {
     super(`Another arbitra (${build}) is already running on ${url}, so this one (${ours}) cannot start there.`);
     this.name = "ArbitraAlreadyRunningError";
   }
+}
+
+async function existingServer(url: string, recorded: string | null): Promise<Serving | null> {
+  const running = await answeringBuild(url);
+  if (running === null) return null;
+  if (running.marked && recorded !== null && recorded.trim() !== "" && recorded.trim() !== "unknown" && running.build === recorded) {
+    return { url, alreadyRunning: true, close: () => Promise.resolve() };
+  }
+  throw new ArbitraAlreadyRunningError(url, running.build, recorded ?? "unknown");
 }
 
 /**
