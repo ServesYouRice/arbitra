@@ -29,4 +29,10 @@ function loadElk(): Promise<ElkConstructor> {
 // still far taller than it is wide, and audit-deep is an eight-layer chain: laid out RIGHT
 // it only fits at 0.38 scale, which renders the labels illegible. DOWN fits the same graph
 // at 0.72 and reads in the same order as the stage list beneath it.
-export async function layoutWorkflow(workflow: LayoutShape): Promise<readonly PositionedNode[]> { const ElkConstructor = await loadElk(); const elk = new ElkConstructor(); const graph = await elk.layout({ id: workflow.id, layoutOptions: { "elk.algorithm": "layered", "elk.direction": "DOWN", "elk.spacing.nodeNode": "20", "elk.layered.spacing.nodeNodeBetweenLayers": "52" }, children: workflow.nodes.map(({ id }) => ({ id, width: INITIAL_NODE_SIZE.initialWidth, height: INITIAL_NODE_SIZE.initialHeight })), edges: workflow.edges.map(({ id, from, to }) => ({ id, sources: [from], targets: [to] })) }); return Object.freeze((graph.children ?? []).map(({ id, x, y, width, height }: ElkNode) => Object.freeze({ id, x: x ?? 0, y: y ?? 0, width: width ?? 180, height: height ?? 44 }))); }
+export async function layoutWorkflow(workflow: LayoutShape): Promise<readonly PositionedNode[]> {
+  if (workflow.nodes.length === 0) return Object.freeze([]);
+  const ElkConstructor = await loadElk();
+  const elk = new ElkConstructor();
+  const graph = await elk.layout({ id: workflow.id, layoutOptions: { "elk.algorithm": "layered", "elk.direction": "DOWN", "elk.spacing.nodeNode": "20", "elk.layered.spacing.nodeNodeBetweenLayers": "52" }, children: workflow.nodes.map(({ id }) => ({ id, width: INITIAL_NODE_SIZE.initialWidth, height: INITIAL_NODE_SIZE.initialHeight })), edges: workflow.edges.map(({ id, from, to }) => ({ id, sources: [from], targets: [to] })) });
+  return Object.freeze((graph.children ?? []).map(({ id, x, y, width, height }: ElkNode) => Object.freeze({ id, x: x ?? 0, y: y ?? 0, width: width ?? 180, height: height ?? 44 })));
+}

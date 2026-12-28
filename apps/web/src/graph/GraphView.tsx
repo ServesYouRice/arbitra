@@ -66,15 +66,16 @@ export function GraphView({ workflowJson: sourceWorkflow, runEvents, artifacts =
       selected: item.id === selectedNodeId, className: `graph-node graph-node--${state.runtimeStatus}`, ariaLabel: `${NODE_KIND_LABELS[item.kind]} ${item.label} · ${statusText(state)}` };
   });
   const edges: Edge[] = workflowJson.edges.map(({ id, from, to }) => ({ id, source: from, target: to, animated: live.get(from)?.runtimeStatus === "running" }));
+  const empty = workflowJson.nodes.length === 0;
   const positioned = positions.size > 0;
   return <section className="graph-region" aria-labelledby="graph-title">
     <h2 className="panel-title" id="graph-title">workflow graph{identity === undefined ? "" : ` · saved graph ${identity.id}`}</h2>
     {identity === undefined ? null : <p aria-label="executed graph identity" className="state" data-state={identity.version === identity.executedVersion ? "verified" : "refuted"}>executes {identity.id} @ {identity.version} · {identity.version === identity.executedVersion ? "executed graph matches the saved version" : `executed graph differs: ${identity.executedVersion}`}</p>}
     {warning}
-    <div className="graph-canvas" data-positioned={positioned} ref={canvas}>
+    {empty ? <p className="state">This workflow has no nodes.</p> : <div className="graph-canvas" data-positioned={positioned} ref={canvas}>
       {positioned || warning !== null ? null : <p className="graph-canvas__loading" role="status">laying out the graph</p>}
       <ReactFlow nodes={canvasNodes} edges={edges} fitView minZoom={0.1} nodesDraggable={false} nodesConnectable={false} onInit={setFlow} onNodeClick={(_, item) => select(item.id)}><Background /><Controls showInteractive={false} /></ReactFlow>
-    </div>
+    </div>}
     <p className="graph-legend" aria-label="node kinds">{(Object.keys(NODE_GLYPHS) as NodeKind[]).map((kind) => <span key={kind}><span aria-hidden="true" style={{ color: `var(${NODE_GLYPHS[kind].token})` }}>{NODE_GLYPHS[kind].glyph}</span> {NODE_KIND_LABELS[kind]}</span>)}</p>
     <ol aria-label="live run stages" className="run-stages">{workflowJson.nodes.map((node) => {
       const data = requiredNodeData(live, node.id);

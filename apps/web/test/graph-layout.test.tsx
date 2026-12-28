@@ -61,3 +61,9 @@ it("lays out an edge endpoint change and ignores a late failure of the old layou
   expect(screen.queryByRole("alert")).toBeNull();
   expect(request).toHaveBeenCalledTimes(2);
 });
+
+it("shows an empty workflow without waiting for layout", () => {
+  render(<GraphView workflowJson={{ ...graph, nodes: [], edges: [] }} runEvents={[]} />);
+  expect(screen.queryByText("laying out the graph")).toBeNull();
+  expect(screen.getByText("This workflow has no nodes.")).toBeTruthy();
+});
