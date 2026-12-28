@@ -26,6 +26,19 @@ export function optionsSummary(draft: Draft): string {
   return [kind, typeof limit === "number" ? `stop at ${tokens(limit)} tokens` : null, ask].filter((part) => part !== null).join(" · ");
 }
 
+/** Only the review switch writes zero. Clearing the field is part of replacing a number. */
+function ReviewRounds({ rounds, edit }: { readonly rounds: number; readonly edit: Edit }): ReactElement {
+  const [text, setText] = useState(String(rounds));
+  useEffect(() => { setText(String(rounds)); }, [rounds]);
+  return <label className="field">review rounds<input aria-label="review rounds" max={3} min={1} type="number" value={text}
+    onBlur={() => setText(String(rounds))}
+    onChange={(event) => {
+      setText(event.target.value);
+      const next = event.target.valueAsNumber;
+      if (Number.isInteger(next) && next >= 1 && next <= 3) edit(["maxConsensusRounds"], next);
+    }} /></label>;
+}
+
 /**
  * Everything one level down: what to read when it is not the whole project, the leave-outs as paths, the review
  * round's settings, when to ask, where to stop, the steps as a graph, and the lineup as a file.
@@ -40,7 +53,7 @@ export function MoreOptions({ draft, edit, setDraft, listing, recommendedLimit, 
   return <div className="more-options">
     <ScopeFields draft={draft} edit={edit} setDraft={setDraft} />
     {audit && Number(draft["maxConsensusRounds"] ?? 0) > 0 ? <div className="field-row">
-      <label className="field">review rounds<input aria-label="review rounds" max={3} min={1} type="number" value={Number(draft["maxConsensusRounds"])} onChange={(event) => edit(["maxConsensusRounds"], Number(event.target.value))} /></label>
+      <ReviewRounds rounds={Number(draft["maxConsensusRounds"])} edit={edit} />
       <label className="field">who reviews
         <select aria-label="who reviews" value={String(draft["consensusPolicy"] ?? "risk_weighted")} onChange={(event) => edit(["consensusPolicy"], event.target.value)}>{CONSENSUS.map(([key, words]) => <option key={key} value={key}>{words}</option>)}</select>
       </label>

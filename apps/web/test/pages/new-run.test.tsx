@@ -1572,3 +1572,36 @@ it("refuses the same malformed endpoints in the JSON editor as in a lineup file"
   expect(screen.getByRole("alert").textContent).toContain("workflow.modelExecution.endpoints[0]");
   screen.getByDisplayValue(text);
 });
+
+it("keeps reviews enabled while editing review rounds and restores invalid input on blur", async () => {
+  stubBrowser();
+  stubControlPlane(BASE_ROUTES);
+  visit(FORM);
+  render(<App />);
+  const toggle = await screen.findByRole("checkbox", { name: "Review round" });
+  fireEvent.click(toggle);
+  const rounds = screen.getByLabelText("review rounds") as HTMLInputElement;
+  const json = screen.getByLabelText("lineup JSON") as HTMLTextAreaElement;
+  const change = (value: string) => fireEvent.change(rounds, { target: { value } });
+  change("");
+  expect(screen.queryByLabelText("review rounds")).toBe(rounds);
+  screen.getByLabelText("who reviews");
+  expect(json.value).toContain('"maxConsensusRounds": 1');
+  change("2");
+  expect(json.value).toContain('"maxConsensusRounds": 2');
+  for (const invalid of ["", "0", "1.5", "4"]) {
+    change(invalid);
+    expect(rounds.value).toBe(invalid);
+    expect(json.value).toContain('"maxConsensusRounds": 2');
+    fireEvent.blur(rounds);
+    expect(rounds.value).toBe("2");
+  }
+  change("");
+  fireEvent.change(json, { target: { value: json.value.replace('"maxConsensusRounds": 2', '"maxConsensusRounds": 3') } });
+  fireEvent.click(screen.getByText("apply JSON"));
+  expect(rounds.value).toBe("3");
+  fireEvent.click(toggle);
+  expect(json.value).toContain('"maxConsensusRounds": 0');
+  expect(screen.queryByLabelText("review rounds")).toBeNull();
+  expect(screen.queryByLabelText("who reviews")).toBeNull();
+});
