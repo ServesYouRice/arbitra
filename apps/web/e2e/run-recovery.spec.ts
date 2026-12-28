@@ -1,0 +1,58 @@
+import { expect, test } from "@playwright/test";
+import { createRun, open } from "./support.js";
+
+test("the app opens directly but cannot be framed from another port", async ({ page, baseURL }) => {
+  const app = new URL("/", baseURL);
+  const other = new URL(app);
+  other.port = String(Number(app.port) + 1);
+  const policyErrors: string[] = [];
+  page.on("console", (message) => {
+    if (/content security policy|frame-ancestors/iu.test(message.text())) policyErrors.push(message.text());
+  });
+  const direct = await page.goto(app.href);
+  expect(direct?.status()).toBe(200);
+  expect(direct?.headers()["content-security-policy"]).toBe("frame-ancestors 'none'");
+  await expect(page.getByRole("main")).toBeVisible();
+  expect(policyErrors).toEqual([]);
+
+  await page.route(other.href, (route) => route.fulfill({ contentType: "text/html", body: '<iframe src="' + app.href + '"></iframe>' }));
+  expect(direct?.headers()["x-frame-options"]).toBe("DENY");
+  // Chromium can block a framed document before exposing a response to Playwright.
+  const framed = page.waitForRequest((request) => request.url() === app.href && request.isNavigationRequest());
+  await page.goto(other.href);
+  const attempt = await framed;
+  expect(attempt.frame()).not.toBe(page.mainFrame());
+  const response = await attempt.response();
+  if (response === null) expect(attempt.failure()?.errorText).toMatch(/BLOCKED|ABORTED|cancelled/iu);
+  else expect(response.headers()["x-frame-options"]).toBe("DENY");
+  await expect(page.frameLocator("iframe").getByRole("main")).toHaveCount(0);
+});
+
+for (const tab of ["issues", "plan"]) {
+  test("a failed listing can be retried on " + tab, async ({ page, request }) => {
+    const id = await createRun(request, "audit");
+    const path = "**/runs/" + id + "/artifacts";
+    await page.route(path, (route) => route.fulfill({ status: 503, json: { message: "listing unavailable" } }));
+    await open(page, id, tab);
+    await expect(page.getByText("The run’s records could not be read.")).toBeVisible();
+    await expect(page.getByText(/recorded no issues|wrote no plan/u)).toHaveCount(0);
+    await page.unroute(path);
+    await page.getByRole("button", { name: "Retry", exact: true }).click();
+    const records = tab === "issues" ? page.getByRole("tablist", { name: "verdict" }) : page.locator(".plan-task").first();
+    await expect(records).toBeVisible();
+  });
+}
+
+test("the run page recovers from a lost event connection without reloading", async ({ page, request }) => {
+  const id = await createRun(request, "audit");
+  let connections = 0;
+  await page.route("**/runs/" + id + "/events", (route) => {
+    connections++;
+    return connections === 1 ? route.abort("failed") : route.continue();
+  });
+  await open(page, id, "summary");
+  await expect(page.getByText(/Reconnecting automatically/u)).toBeVisible();
+  await expect.poll(() => connections).toBeGreaterThan(1);
+  await expect(page.getByText(/Reconnecting automatically/u)).toHaveCount(0);
+  await expect(page.getByRole("region", { name: /^Issues · /u })).toBeVisible();
+});
