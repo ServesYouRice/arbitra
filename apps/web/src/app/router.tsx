@@ -89,7 +89,12 @@ export function useNavigation(): Navigation {
 }
 
 /** A leave waiting for the operator: through an in-app link, or a browser back/forward step already undone. */
-export interface PendingLeave { readonly guard: LeaveGuard; readonly target: Route; readonly replace: boolean; readonly via: "link" | "history" }
+export interface PendingLeave { readonly guard: LeaveGuard; readonly target: Route; readonly replace: boolean; readonly via: "link" | "history"; readonly delta?: number }
+
+function historyPosition(state: unknown): number | null {
+  if (typeof state !== "object" || state === null || !("arbitraPosition" in state)) return null;
+  return typeof state.arbitraPosition === "number" && Number.isSafeInteger(state.arbitraPosition) ? state.arbitraPosition : null;
+}
 
 /**
  * History-backed navigation. A guarded page is left only after the operator confirms: an
@@ -100,6 +105,8 @@ export function NavigationProvider({ children, renderLeave }: { readonly childre
   const [route, setRoute] = useState<Route>(() => parseRoute(window.location.search));
   const [pending, setPending] = useState<PendingLeave | null>(null);
   const guard = useRef<LeaveGuard | null>(null);
+  const restoring = useRef<PendingLeave | null>(null);
+  const position = useRef(historyPosition(window.history.state) ?? 0);
   const current = useRef(route);
   current.current = route;
   // Per-provider store so filters, scroll positions and selections survive in-app navigation without leaking between tests.
@@ -107,18 +114,45 @@ export function NavigationProvider({ children, renderLeave }: { readonly childre
 
   const apply = useCallback((target: Route, replace: boolean): void => {
     const href = routeHref(target, window.location.pathname);
-    if (replace) window.history.replaceState(null, "", href);
-    else window.history.pushState(null, "", href);
+    if (replace || routeHref(target) === routeHref(current.current)) {
+      window.history.replaceState({ ...window.history.state, arbitraPosition: position.current }, "", href);
+    } else {
+      window.history.pushState({ arbitraPosition: position.current + 1 }, "", href);
+      position.current += 1;
+    }
+    current.current = target;
     setRoute(target);
   }, []);
 
   useEffect(() => {
-    const onPop = (): void => {
+    if (historyPosition(window.history.state) === null) {
+      window.history.replaceState({ ...window.history.state, arbitraPosition: position.current }, "");
+    }
+    const onPop = (event: PopStateEvent): void => {
+      const destination = historyPosition(event.state);
+      // Present the choice only once the original entry is current again. A quick discard
+      // must travel from that entry, not from the destination we are still undoing.
+      if (destination === position.current) {
+        if (restoring.current !== null) setPending(restoring.current);
+        restoring.current = null;
+        return;
+      }
       const target = parseRoute(window.location.search);
-      if (guard.current === null) { setRoute(target); return; }
-      // Undo the browser's step until the operator has decided.
-      window.history.pushState(null, "", routeHref(current.current, window.location.pathname));
-      setPending({ guard: guard.current, target, replace: false, via: "history" });
+      if (guard.current === null || routeHref(target) === routeHref(current.current)) {
+        if (destination !== null) position.current = destination;
+        current.current = target;
+        setRoute(target);
+        return;
+      }
+      if (destination === null) {
+        // Fragment links and older entries have no known distance. Restore the page as before.
+        window.history.pushState({ arbitraPosition: position.current }, "", routeHref(current.current, window.location.pathname));
+        setPending({ guard: guard.current, target, replace: false, via: "history", delta: -1 });
+        return;
+      }
+      const delta = destination - position.current;
+      restoring.current = { guard: guard.current, target, replace: false, via: "history", delta };
+      window.history.go(-delta);
     };
     const onUnload = (event: BeforeUnloadEvent): void => { if (guard.current !== null) { event.preventDefault(); event.returnValue = ""; } };
     window.addEventListener("popstate", onPop);
@@ -142,9 +176,7 @@ export function NavigationProvider({ children, renderLeave }: { readonly childre
     if (pending === null) return;
     guard.current = null;
     setPending(null);
-    // A back/forward step was undone by re-pushing this page; stepping back again completes
-    // it, so the abandoned page is not left behind as an extra history entry.
-    if (pending.via === "history") window.history.back();
+    if (pending.via === "history") window.history.go(pending.delta ?? -1);
     else apply(pending.target, pending.replace);
   };
   return <NavigationContext.Provider value={navigation}>{children}{renderLeave(pending, keep, discard)}</NavigationContext.Provider>;
