@@ -356,11 +356,52 @@ test("label editing preserves the current canvas zoom", async ({ page }) => {
   const canvas = editor.getByTestId("editor-canvas");
   await nodeButton(editor, "model", "auditor-a").click();
   const viewport = canvas.locator(".react-flow__viewport");
-  await expect(canvas.locator(".react-flow__node").first()).not.toHaveCSS("transform", "matrix(1, 0, 0, 1, 0, 0)");
+  const finder = canvas.getByTestId("rf__node-auditor-a");
+  await expect(finder).toBeVisible();
+  await expect(finder).not.toHaveCSS("transform", "matrix(1, 0, 0, 1, 0, 0)");
+  const initial = await viewport.evaluate((el) => getComputedStyle(el).transform);
   await canvas.locator(".react-flow__controls-zoomin").click();
+  await expect(viewport).not.toHaveCSS("transform", initial);
   const zoom = await viewport.evaluate((el) => getComputedStyle(el).transform);
   await editor.getByLabel("label", { exact: true }).fill("Changed finder");
   await expect(canvas.getByText(/Changed finder/u)).toBeVisible();
   await expect(validation(editor)).toContainText("valid · version");
   expect(await viewport.evaluate((el) => getComputedStyle(el).transform)).toBe(zoom);
+});
+
+test("unsaved dialog captures focus and Escape after clicking text and backdrop", async ({ page }) => {
+  const editor = await openEditor(page);
+  await editor.getByLabel("graph id").fill("draft-graph");
+  const runs = page.getByRole("navigation", { name: "main" }).getByRole("link", { name: "Runs" });
+  const dialog = page.getByRole("alertdialog");
+  for (const target of [dialog.getByRole("heading"), page.locator(".unsaved-backdrop")]) {
+    await runs.click();
+    await target.click({ position: { x: 2, y: 2 } });
+    await page.keyboard.press("Shift+Tab");
+    await expect(dialog.getByRole("button", { name: "discard changes" })).toBeFocused({ timeout: 2000 });
+    await page.keyboard.press("Tab");
+    await expect(dialog.getByRole("button", { name: "keep editing" })).toBeFocused();
+    await target.click({ position: { x: 2, y: 2 } });
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0, { timeout: 2000 });
+    await expect(editor.getByLabel("graph id")).toHaveValue("draft-graph");
+  }
+});
+
+test("unsaved dialog actions are reachable at 320 by 180", async ({ page }) => {
+  const editor = await openEditor(page);
+  await editor.getByLabel("graph id").fill("draft-graph");
+  const runs = page.getByRole("navigation", { name: "main" }).getByRole("link", { name: "Runs" });
+  for (const name of ["keep editing", "discard changes"]) {
+    await page.setViewportSize({ width: 1100, height: 800 });
+    await runs.click();
+    const dialog = page.getByRole("alertdialog");
+    await expect(dialog).toBeVisible();
+    await page.setViewportSize({ width: 320, height: 180 });
+    const button = dialog.getByRole("button", { name });
+    await button.evaluate((element) => element.scrollIntoView({ block: "nearest" }));
+    await expect(button).toBeInViewport({ ratio: 1, timeout: 2000 });
+    await button.click();
+    await expect(dialog).toHaveCount(0);
+  }
 });

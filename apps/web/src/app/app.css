@@ -117,7 +117,7 @@ a.button--primary { background: var(--ink); border-color: var(--ink); color: var
 
 /* ---- the unsaved-changes guard: a modal alert dialog over the page ------------------------ */
 .unsaved-backdrop { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; padding: var(--s4); }
-.unsaved-dialog { display: grid; gap: var(--s3); max-width: var(--measure); padding: var(--s4); border: var(--hairline) solid var(--ink); background: var(--surface); color: var(--body); }
+.unsaved-dialog { display: grid; min-width: 0; max-height: calc(100dvh - 2 * var(--s4)); overflow: auto; scroll-padding-block: var(--s2); overscroll-behavior: contain; gap: var(--s3); max-width: var(--measure); padding: var(--s4); border: var(--hairline) solid var(--ink); background: var(--surface); color: var(--body); }
 .unsaved-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
 
 /* ---- artifacts ----------------------------------------------------------------------------- */
