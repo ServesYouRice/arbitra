@@ -4,7 +4,7 @@ import { withDepth } from "../src/pages/new-run/depth.js";
 import { getIn, type Draft } from "../src/pages/new-run/draft.js";
 import { fallbackChoices, withFallback, withSyncedFallbacks, withUsageLimitFallbacks } from "../src/pages/new-run/fallback.js";
 import { modelAt } from "../src/pages/new-run/lineup.js";
-import { choiceName, latestOf, MODEL_CATALOG, modelSettings, notListed, offeredCatalog, recommendedModel, withRecommendedModels, withStrongestOffered, type OfferedModels } from "../src/pages/new-run/model-catalog.js";
+import { choiceName, latestOf, MODEL_CATALOG, modelSettings, notListed, offeredCatalog, otherLimitModel, recommendedModel, withRecommendedModels, withStrongestOffered, type OfferedModels } from "../src/pages/new-run/model-catalog.js";
 import { withRoute } from "../src/pages/new-run/routes.js";
 import { TEMPLATES } from "../src/pages/new-run/templates.js";
 
@@ -101,5 +101,40 @@ describe("a lineup and the CLIs' lists", () => {
     expect([other(api, {}), other(api, OFFERED), other(api, without("gpt-6.1-sol"))]).toEqual(["codex-cli", "codex-cli", undefined]);
     const set = withFallback(api, "auditor-b", true);
     expect(withSyncedFallbacks(set, without("gpt-6.1-sol"))).toBe(set);
+  });
+});
+
+describe("Antigravity automatic choices", () => {
+  const cli = "antigravity-cli";
+  const neon = "gemini-4-neon-high";
+  const carbon = "gemini-4-carbon-high";
+  const argon = "gemini-4-argon-high";
+  const flash = "gemini-3.8-flash-medium";
+  const high = "gemini-3.8-flash-high";
+  const audit = template("subscription-audit-gemini");
+  const list = (...ids: string[]) => ({ [cli]: ids.map(id => ({ id, name: id })) });
+
+  it.each([
+    { ids: [carbon, neon], choice: neon, backup: neon },
+    { ids: [neon], choice: neon, backup: neon },
+    { ids: [carbon], choice: carbon, backup: undefined },
+    { ids: ["gemini-3.8-flash-low", flash], choice: flash, backup: flash },
+    { ids: ["orchestrator-argon", "claude-opus"], choice: undefined, backup: undefined },
+    { ids: [], choice: undefined, backup: undefined },
+  ])("uses only listed models for $ids", ({ ids, choice, backup }) => {
+    const offered = list(...ids);
+    expect(recommendedModel(cli, offered)?.modelId).toBe(choice);
+    expect(otherLimitModel(cli, argon, offered)?.modelId).toBe(backup);
+    const upgraded = withStrongestOffered(audit, offered);
+    if (choice === undefined) expect(upgraded).toBe(audit);
+    expect(getIn(upgraded, ["models", "auditor-c", "modelId"])).toBe(choice ?? high);
+    expect(offeredCatalog(cli, offered)?.map(model => model.modelId)).toContain(high);
+  });
+
+  it("keeps the static choice before discovery and does not infer an unknown limit group", () => {
+    expect(recommendedModel(cli, {})?.modelId).toBe(high);
+    expect(withStrongestOffered(audit, {})).toBe(audit);
+    expect(otherLimitModel(cli, carbon, list(argon))).toBeUndefined();
+    expect(offeredCatalog(cli, list(neon, carbon))?.map(model => model.modelId)).toContain(carbon);
   });
 });

@@ -76,15 +76,15 @@ const THINKING = ["low", "medium", "high", "xhigh"] as const;
 const thinking = (modelId: string): number => THINKING.indexOf(modelId.slice(modelId.lastIndexOf("-") + 1) as typeof THINKING[number]);
 
 /**
- * Gemini's families through Antigravity, strongest first, each with what it is. Google's Antigravity blog (November
+ * Antigravity recommendations put Neon first as promised by the template. Google's Antigravity blog (November
  * 2026, https://antigravity.google/blog/gemini-4-neon-in-google-antigravity/): Gemini 4 Neon brings frontier-level
  * intelligence and "sits between Gemini 4 Carbon for your deepest long-horizon projects and Gemini 4 Hydrogen for rapid
  * everyday execution"; Gemini 4 Argon (September 30, 2026) is the earlier frontier model. Carbon was first offered to the
  * owner's account on agy 1.5.18 (November 26, 2026), at low, medium and high. A Gemini model of none of these families goes last.
  */
 const GEMINI_FAMILIES: readonly { readonly pattern: RegExp; readonly tier: CatalogModel["tier"]; readonly note: string }[] = [
-  { pattern: /carbon/iu, tier: "frontier", note: "deepest, for long-horizon work" },
   { pattern: /neon/iu, tier: "frontier", note: "frontier, Google's recommended" },
+  { pattern: /carbon/iu, tier: "frontier", note: "deepest, for long-horizon work" },
   { pattern: /argon/iu, tier: "frontier", note: "earlier frontier, its own weekly limit" },
   { pattern: /hydrogen/iu, tier: "balanced", note: "fast" },
   { pattern: /flash/iu, tier: "frontier", note: "fast" },
@@ -155,7 +155,7 @@ export function choiceName({ modelId, name }: Pick<CatalogModel, "modelId" | "na
  * later one of the same line is offered. A known model Codex does not list is left out.
  *
  * Antigravity's: only Gemini models are added, as it also serves other vendors' models, whose findings would not be
- * independent of the Claude and GPT auditors. They are ranked by family (Carbon, Neon, Argon, Hydrogen, Flash) and each
+ * independent of the Claude and GPT auditors. They are ranked by family (Neon, Carbon, Argon, Hydrogen, Flash) and each
  * at its highest thinking first, so the first, Neon where it is offered, is the recommended choice.
  */
 export function offeredCatalog(transport: string, offered: OfferedModels): readonly CatalogModel[] | undefined {
@@ -181,14 +181,19 @@ export function offeredCatalog(transport: string, offered: OfferedModels): reado
  */
 export function recommendedModel(transport: string, offered: OfferedModels): CatalogModel | undefined {
   const choices = offeredCatalog(transport, offered);
-  return transport === "antigravity-cli" ? choices?.[0] : choices?.find(({ modelId }) => modelId === MODEL_CATALOG[transport]?.[0]?.modelId);
+  if (transport === "antigravity-cli") {
+    const listed = offered[transport];
+    // Static entries remain available by hand, but a reported list bounds automatic choices.
+    return listed === undefined ? choices?.[0] : choices?.find(model => listed.some(({ id }) => id === model.modelId));
+  }
+  return choices?.find(({ modelId }) => modelId === MODEL_CATALOG[transport]?.[0]?.modelId);
 }
 
 /**
  * Antigravity's usage limits are per group of models, not per account. Observed live (November 21, 2026, agy 1.5.14):
  * Gemini 4 Argon High met a weekly limit of its own after 34 minutes of a finder ("Individual quota reached ... Resets in
  * 167h"), while the other Gemini models (Neon, Hydrogen, Flash), which share a five-hour and a weekly limit, had all of
- * theirs left. Carbon's group is not known; it is counted with the others.
+ * theirs left. Keep the historical grouping for saved choices. Only known groups qualify for a new fallback.
  */
 export const usageGroup = (modelId: string): "argon" | "gemini" => /argon/iu.test(modelId) ? "argon" : "gemini";
 
@@ -200,13 +205,17 @@ export const usageGroup = (modelId: string): "argon" | "gemini" => /argon/iu.tes
 export function otherLimitModel(transport: string, modelId: string, offered: OfferedModels): CatalogModel | undefined {
   const listed = offered[transport];
   if (transport !== "antigravity-cli" || listed === undefined || !/gemini|argon/iu.test(modelId)) return undefined;
-  return offeredCatalog(transport, offered)?.find((model) => usageGroup(model.modelId) !== usageGroup(modelId) && listed.some(({ id }) => id === model.modelId));
+  const knownGroup = (id: string) => /argon|neon|hydrogen|flash/iu.test(id) ? usageGroup(id) : undefined;
+  const source = knownGroup(modelId);
+  if (source === undefined) return undefined;
+  const other = source === "argon" ? "gemini" : "argon";
+  return offeredCatalog(transport, offered)?.find(model => knownGroup(model.modelId) === other && listed.some(({ id }) => id === model.modelId));
 }
 
 /** A template's Gemini auditor moved from the default to the first model this machine's CLI offers (Neon, where offered). */
 export function withStrongestOffered(config: Draft, offered: OfferedModels): Draft {
   const models = config["models"];
-  const strongest = offeredCatalog("antigravity-cli", offered)?.[0];
+  const strongest = recommendedModel("antigravity-cli", offered);
   const fallback = MODEL_CATALOG["antigravity-cli"]?.[0];
   if (typeof models !== "object" || models === null || strongest === undefined || fallback === undefined || strongest.modelId === fallback.modelId) return config;
   let result = config;
