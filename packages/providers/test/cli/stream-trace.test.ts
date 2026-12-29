@@ -1,3 +1,4 @@
+import { cliFailureDetail } from "../../src/transports/cli/classify.js";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -62,5 +63,35 @@ describe("the trace a failed CLI call keeps", () => {
     expect(redactedTail(`${"x".repeat(3_000)} Authorization: Bearer abcdefghijklmnop sk-ant-api03-abcdefghij`, 60)).toMatch(/Bearer <redacted> sk-ant-api03-<redacted>$/u);
     let now = 0; const recorder = new StreamRecorder(() => now);
     now = 90_000; expect(streamSummary(recorder.trace())).toBe("stream: no event in the 1.5 min it ran");
+  });
+});
+
+describe("CLI diagnostic credentials", () => {
+  const opaque = "invented" + "OpaqueValue";
+  it.each(["access_token", "refresh_token", "id_token", "client_secret", "api_key", "api-key", "accessToken", "password", "token"])("removes %s in both diagnostic paths", (name) => {
+    for (const format of [cliFailureDetail, redactedTail]) {
+      for (const field of [name + "=" + opaque, name + ": " + opaque, JSON.stringify({ [name]: opaque + " with spaces" })]) {
+        const value = format("quota exceeded " + field);
+        expect(value).not.toContain(opaque);
+        expect(value).not.toContain("with spaces");
+        expect(value).toContain("<redacted>");
+      }
+    }
+  });
+  it("removes bearer credentials but preserves ordinary status and reset details", () => {
+    for (const format of [cliFailureDetail, redactedTail]) {
+      const detail = "status code: 503 model-x resets at 2027-01-01T00:00:00Z";
+      expect(format(detail)).toBe(detail);
+      expect(format("authorization: bEaReR " + opaque)).not.toContain(opaque);
+    }
+    expect(redactedTail("client_secret=" + opaque.repeat(500), 30)).not.toContain(opaque);
+  });
+  it("does not retain a detached credential suffix in streamed stderr", () => {
+    const recorder = new StreamRecorder(Date.now);
+    recorder.stderr("access_token=" + opaque.repeat(200));
+    recorder.stderr(opaque.repeat(200) + "\nstatus code: 503");
+    const tail = recorder.trace().stderrTail;
+    expect(tail).not.toContain(opaque);
+    expect(tail).toContain("status code: 503");
   });
 });

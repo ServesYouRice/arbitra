@@ -1145,3 +1145,14 @@ describe("accounting for refused CLI answers", () => {
     expect(await failure(send(limited.transport))).toMatchObject({ code: "OUTPUT_LIMIT", usage: null });
   });
 });
+
+it("removes opaque credentials before writing a CLI quota diagnostic to the ledger", async () => {
+  const opaque = "invented" + "OpaqueValue";
+  const f = await fixture({ vendor: "claude-code", replies: [{ kind: "model_error", text: "Usage limit reached. Retry in 3 hours. client_secret=" + opaque }] });
+  const error = await failure(send(f.transport));
+  expect(error).toMatchObject({ code: "QUOTA", retryAfterMs: 10_800_000 });
+  expect.soft(error.message).not.toContain(opaque);
+  const stored = await f.ledger.current(f.support.transport, Date.now(), "model-x");
+  expect(stored?.message).toContain("<redacted>");
+  expect(stored?.message).not.toContain(opaque);
+});

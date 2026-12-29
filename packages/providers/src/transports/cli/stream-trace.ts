@@ -1,3 +1,4 @@
+import { redactCliDiagnostic } from "./redact.js";
 import type { StreamTrace } from "../../transport-contract.js";
 
 /** How much of a CLI's stderr a failed call's trace keeps, from its end. */
@@ -16,18 +17,25 @@ export class StreamRecorder {
   #lastAt: number | null = null;
   #lastType: string | null = null;
   #stderr = "";
+  #truncated = false;
 
   constructor(now: () => number) { this.#now = now; this.#startedAt = now(); }
 
   line(line: string): void { this.#events += 1; this.#lastAt = this.#now(); this.#lastType = eventType(line); }
 
-  stderr(chunk: string): void { this.#stderr = (this.#stderr + chunk).slice(-2 * STDERR_TAIL_CHARACTERS); }
+  stderr(chunk: string): void {
+    const combined = this.#stderr + chunk;
+    this.#truncated ||= combined.length > 2 * STDERR_TAIL_CHARACTERS;
+    this.#stderr = combined.slice(-2 * STDERR_TAIL_CHARACTERS);
+  }
 
   /** The trace as the call stopped; `stderr` is the process's own capture, for a port that reports none as it comes. */
   trace(stderr = ""): StreamTrace {
     const iso = (at: number): string => new Date(at).toISOString();
+    // A cut line may have lost the credential name that identifies its value.
+    const tail = this.#truncated ? this.#stderr.slice((this.#stderr.indexOf("\n") + 1) || this.#stderr.length) : this.#stderr;
     return Object.freeze({ startedAt: iso(this.#startedAt), stoppedAt: iso(this.#now()), events: this.#events, lastEventAt: this.#lastAt === null ? null : iso(this.#lastAt),
-      lastEventType: this.#lastType, stderrTail: redactedTail(this.#stderr === "" ? stderr : this.#stderr) });
+      lastEventType: this.#lastType, stderrTail: redactedTail(this.#stderr === "" ? stderr : tail) });
   }
 }
 
@@ -39,6 +47,5 @@ export function eventType(line: string): string | null {
 
 /** The end of a CLI's stderr with anything credential-shaped removed, before it is cut, so no secret is cut past recognition. */
 export function redactedTail(text: string, length = STDERR_TAIL_CHARACTERS): string {
-  return text.replace(/(sk-(?:ant-[a-z0-9]+-|proj-)?|AIza|ya29\.|eyJ|gh[pousr]_)[A-Za-z0-9_.*-]{6,}/gu, "$1<redacted>").replace(/\b(Bearer)\s+[A-Za-z0-9._~+/-]{8,}=*/gu, "$1 <redacted>")
-    .replace(/\b(key|token|secret|code|password)=[^\s&]+/giu, "$1=<redacted>").replace(/[\w.+-]+@[\w-]+\.[\w.]+/gu, "<email>").slice(-length);
+  return redactCliDiagnostic(text).slice(-length);
 }

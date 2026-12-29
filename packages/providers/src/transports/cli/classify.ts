@@ -1,3 +1,4 @@
+import { redactCliDiagnostic } from "./redact.js";
 import { noUsage, TransportError, withUsage, type TransportUsage } from "../../transport-contract.js";
 import type { CliTransportSupport } from "./support.js";
 
@@ -70,8 +71,7 @@ function shortThrottle(text: string): boolean {
 export function cliFailureDetail(text: string): string {
   const lines = text.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line !== "" && !/^at\s/u.test(line) && !line.startsWith("{") && !/^Warning: 256-color/u.test(line));
   const relevant = lines.find((line) => MODEL_PATTERN.test(line) || AUTH_PATTERN.test(line) || QUOTA_PATTERN.test(line) || RATE_PATTERN.test(line) || OUTPUT_LIMIT_PATTERN.test(line)) ?? lines[lines.length - 1] ?? "";
-  return relevant.replace(/(sk-(?:ant-[a-z0-9]+-|proj-)?|AIza|ya29\.|eyJ)[A-Za-z0-9_.*-]{6,}/gu, "$1<redacted>")
-    .replace(/\b(key|token|secret|code)=[^\s&]+/giu, "$1=<redacted>").replace(/[\w.+-]+@[\w-]+\.[\w.]+/gu, "<email>").slice(0, 300);
+  return redactCliDiagnostic(relevant).slice(0, 300);
 }
 
 /** "try again in 2 hours 5 minutes", "retry in 23.5s", "retry after 30 seconds". */
