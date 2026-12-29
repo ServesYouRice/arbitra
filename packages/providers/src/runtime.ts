@@ -193,10 +193,12 @@ export class ProviderInvocationRuntime {
           ...(interruption === null ? {} : { suspended: { from: new Date(interruption.from).toISOString(), to: new Date(interruption.to).toISOString() } }), ...(stream === null ? {} : { stream }) });
         // Sent again under the same attempt number, with no backoff: the wait for the computer to be awake is the wait.
         if (resend) { resent += 1; attempt -= 1; continue; }
-        if (!retryable) break;
         const hint = error instanceof TransportError ? error.retryAfterMs : null;
+        const limited = error instanceof TransportError && error.code === "RATE_LIMIT";
+        if (limited && hint !== null) this.options.scheduler.respectRetryAfter(context.providerId, boundedTimerDelay(hint));
+        if (!retryable) break;
         const retryAfter = boundedTimerDelay(hint ?? Math.min(this.maximumBackoffMs, 1_000 * (2 ** (attempt - 1))));
-        if (error instanceof TransportError && error.code === "RATE_LIMIT") this.options.scheduler.respectRetryAfter(context.providerId, retryAfter);
+        if (limited && hint === null) this.options.scheduler.respectRetryAfter(context.providerId, retryAfter);
         retryDelay = retryAfter;
       } finally { lease?.release(); }
       if (retryDelay !== null) {

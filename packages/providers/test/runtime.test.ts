@@ -293,3 +293,33 @@ it.each([false, true])("waits out a sleep during scheduler admission (abort %s)"
   expect(limits.snapshot("provider").active).toBe(0);
   suspends.close();
 });
+
+it.each([0, 2])("shares the last Retry-After with only the affected provider (%i retries)", async (maximumRetries) => {
+  let now = 0;
+  const policy = { rpm: 10, tpm: 10_000, maxConcurrent: 1 };
+  const sleep = async (ms: number) => { now += ms; };
+  const limits = new RateLimitScheduler({ provider: policy, other: policy }, { now: () => now, sleep });
+  const share = vi.spyOn(limits, "respectRetryAfter");
+  let attempts = 0;
+  const runtime = createRuntime({ id: "fixture", async send() {
+    attempts += 1;
+    if (attempts <= maximumRetries + 1) throw new TransportError("RATE_LIMIT", "wait", true, attempts > maximumRetries ? 500 : 10);
+    return successfulResponse();
+  } }, limits, { timeout: () => () => {}, sleep });
+  await expect(runtime.invoke(request(), context({ maximumRetries }))).rejects.toMatchObject({ attempts: maximumRetries + 1 });
+  const ended = maximumRetries * 10;
+  expect(now).toBe(ended);
+  expect(share).toHaveBeenCalledTimes(maximumRetries + 1);
+  await runtime.invoke(request(), context({ providerId: "other" }));
+  expect(now).toBe(ended);
+  limits.respectRetryAfter("provider", 50);
+  await runtime.invoke(request(), context());
+  expect(now).toBe(ended + 500);
+});
+
+it("does not invent a cooldown for a final rate limit without a hint", async () => {
+  const limits = scheduler();
+  const runtime = createRuntime({ id: "fixture", async send() { throw new TransportError("RATE_LIMIT", "wait", true); } }, limits);
+  await expect(runtime.invoke(request(), context())).rejects.toMatchObject({ attempts: 1 });
+  expect(limits.snapshot("provider").blockedUntil).toBe(0);
+});
