@@ -64,6 +64,49 @@ describe("trace index freshness", () => {
     return { root, log: join(root, "run-1", "metrics", "model-activity.jsonl") };
   }
 
+  it("keeps the active database and rollback journal on a busy timeout", async () => {
+    const { root } = await indexed();
+    const path = traceIndexPath(root, "run-1");
+    const writer = new DatabaseSync(path);
+    try {
+      writer.exec("CREATE TABLE marker (n INTEGER); INSERT INTO marker VALUES (17); BEGIN EXCLUSIVE; UPDATE marker SET n = 18");
+      try {
+        const before = await stat(path + "-journal");
+        await expect(queryTraceIndex(root, "run-1", {}, 0, 1)).rejects.toMatchObject({ errcode: 5 });
+        expect((await stat(path + "-journal")).ino).toBe(before.ino);
+      } finally { writer.exec("ROLLBACK"); }
+    } finally { writer.close(); }
+    expect((await queryTraceIndex(root, "run-1", {}, 0, 1)).total).toBe(4);
+    const db = new DatabaseSync(path);
+    try { expect(db.prepare("SELECT n FROM marker").get()).toEqual({ n: 17 }); } finally { db.close(); }
+  }, 15_000);
+
+  it.each([6, 8, 266, 13, 14, undefined])("propagates unrelated failures without resetting the index (%s)", async (errcode) => {
+    const { root } = await indexed();
+    const failure = Object.assign(new Error("read failed"), errcode === undefined ? { code: "EIO" } : { code: "ERR_SQLITE_ERROR", errcode });
+    const resets: string[] = [];
+    const observer = { logBytesRead() { throw failure; }, reset(reason: string) { resets.push(reason); } };
+    await expect(queryTraceIndex(root, "run-1", {}, 0, 1, { observer })).rejects.toBe(failure);
+    expect(resets).toEqual([]);
+  });
+
+  it.each(["DROP TABLE facets", "ALTER TABLE traces RENAME COLUMN record_hash TO obsolete", "UPDATE meta SET format = 'old'"])("rebuilds incompatible schema once: %s", async (change) => {
+    const { root } = await indexed();
+    const db = new DatabaseSync(traceIndexPath(root, "run-1"));
+    try { db.exec(change); } finally { db.close(); }
+    const resets: string[] = [];
+    const page = await queryTraceIndex(root, "run-1", {}, 0, 1, { observer: { reset(reason) { resets.push(reason); } } });
+    expect(page.total).toBe(4);
+    expect(page.facets.modelIds).toEqual(["model-a"]);
+    expect(resets).toHaveLength(1);
+  });
+
+  it("rebuilds a non-database file", async () => {
+    const { root } = await indexed();
+    await writeFile(traceIndexPath(root, "run-1"), "not SQLite");
+    expect((await queryTraceIndex(root, "run-1", {}, 0, 1)).total).toBe(4);
+  });
+
   it.each([false, true])("detects a same-length middle replacement (append %s)", async (append) => {
     const { root, log } = await indexed();
     const lines = [trace(0), { ...trace(1), modelId: "model-b" }, trace(2), trace(3)];

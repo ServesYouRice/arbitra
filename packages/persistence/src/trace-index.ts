@@ -139,7 +139,7 @@ async function withIndex<T>(runsDirectory: string, runId: string, options: Trace
   return exclusive(path, async () => {
     try { return await run(runsDirectory, runId, options, operation); }
     catch (error) {
-      if (isLogError(error)) throw error;
+      if (!isIndexDamage(error)) throw error;
       // The index is a cache: any failure attributable to it is repaired from the log once.
       options.observer?.reset?.(error instanceof Error ? error.message : "UNKNOWN");
       await removeIndex(path);
@@ -199,22 +199,38 @@ async function run<T>(runsDirectory: string, runId: string, options: TraceIndexO
 }
 
 function initialise(database: DatabaseSync, runId: string): void {
-  database.exec(`
-    CREATE TABLE IF NOT EXISTS meta (
-      id INTEGER PRIMARY KEY CHECK (id = 0), format TEXT NOT NULL, run_id TEXT NOT NULL,
-      committed_bytes INTEGER NOT NULL, trace_count INTEGER NOT NULL,
-      identity TEXT NOT NULL
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS traces (
-      trace_id INTEGER PRIMARY KEY, byte_offset INTEGER NOT NULL, byte_length INTEGER NOT NULL, record_hash TEXT NOT NULL,
-      node_id TEXT NOT NULL, model_id TEXT NOT NULL, protocol_id TEXT NOT NULL, outcome TEXT NOT NULL, activity_id TEXT NOT NULL
-    ) STRICT;
-    CREATE INDEX IF NOT EXISTS traces_node ON traces(node_id, trace_id);
-    CREATE INDEX IF NOT EXISTS traces_model ON traces(model_id, trace_id);
-    CREATE INDEX IF NOT EXISTS traces_protocol ON traces(protocol_id, trace_id);
-    CREATE INDEX IF NOT EXISTS traces_outcome ON traces(outcome, trace_id);
-    CREATE TABLE IF NOT EXISTS facets (kind TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (kind, value)) STRICT, WITHOUT ROWID;
-  `);
+  // SQLITE_ERROR also covers unrelated failures. Inspect the schema directly
+  // before CREATE IF NOT EXISTS can hide a missing table in a populated index.
+  const columns = database.prepare("SELECT name FROM pragma_table_info(?) ORDER BY cid");
+  const schema = [
+    ["meta", "id,format,run_id,committed_bytes,trace_count,identity"],
+    ["traces", "trace_id,byte_offset,byte_length,record_hash,node_id,model_id,protocol_id,outcome,activity_id"],
+    ["facets", "kind,value"],
+  ] as const;
+  if (database.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' LIMIT 1").get() !== undefined) {
+    for (const [table, expected] of schema) {
+      if (columns.all(table).map((column) => column["name"]).join(",") !== expected) throw new TraceIndexCorruptError("SCHEMA");
+    }
+  } else {
+    transaction(database, () => {
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS meta (
+          id INTEGER PRIMARY KEY CHECK (id = 0), format TEXT NOT NULL, run_id TEXT NOT NULL,
+          committed_bytes INTEGER NOT NULL, trace_count INTEGER NOT NULL,
+          identity TEXT NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS traces (
+          trace_id INTEGER PRIMARY KEY, byte_offset INTEGER NOT NULL, byte_length INTEGER NOT NULL, record_hash TEXT NOT NULL,
+          node_id TEXT NOT NULL, model_id TEXT NOT NULL, protocol_id TEXT NOT NULL, outcome TEXT NOT NULL, activity_id TEXT NOT NULL
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS traces_node ON traces(node_id, trace_id);
+        CREATE INDEX IF NOT EXISTS traces_model ON traces(model_id, trace_id);
+        CREATE INDEX IF NOT EXISTS traces_protocol ON traces(protocol_id, trace_id);
+        CREATE INDEX IF NOT EXISTS traces_outcome ON traces(outcome, trace_id);
+        CREATE TABLE IF NOT EXISTS facets (kind TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (kind, value)) STRICT, WITHOUT ROWID;
+      `);
+    });
+  }
   const select = database.prepare("SELECT format, run_id FROM meta WHERE id = 0");
   let row = select.get() as { format: string; run_id: string } | undefined;
   if (row === undefined) {
@@ -347,11 +363,16 @@ async function removeIndex(path: string): Promise<void> {
   await Promise.all(["", "-journal", "-wal", "-shm"].map((suffix) => rm(`${path}${suffix}`, { force: true })));
 }
 
-/** Errors that describe the authoritative log itself; rebuilding the index cannot fix them. */
-function isLogError(error: unknown): boolean {
-  return error instanceof SyntaxError || (error instanceof Error && (error.message === "TRACE_RUN_ID_MISMATCH"
-    || error.message.startsWith("INVALID_MODEL_ACTIVITY_TRACE") || error.message === "INVALID_TRACE_RUN_ID"));
+/** node:sqlite exposes the extended SQLite result in errcode. Only damage
+ * warrants deleting a cache that can be in use by another process. */
+function isIndexDamage(error: unknown): boolean {
+  if (error instanceof TraceIndexCorruptError) return true;
+  if (!hasCode(error, "ERR_SQLITE_ERROR") || !error || typeof error !== "object" || !("errcode" in error)
+    || typeof error.errcode !== "number") return false;
+  const primary = error.errcode & 0xff;
+  return primary === 11 || primary === 26; // SQLITE_CORRUPT, SQLITE_NOTADB
 }
+
 function hash(bytes: Uint8Array): string { return createHash("sha256").update(bytes).digest("hex"); }
 function hasCode(error: unknown, code: string): boolean {
   return typeof error === "object" && error !== null && (error as { code?: unknown }).code === code;
