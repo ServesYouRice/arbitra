@@ -23,7 +23,18 @@ export interface FeatureViewProps {
  * and revision never resume the run: resume is the page's own explicit action. Model-authored
  * contract text is untrusted and rendered only as text.
  */
-export function FeatureView({ runId, run, artifacts, api = SHARED_REQUIREMENTS, artifactApi = SHARED_ARTIFACTS, refreshKey = null, onDecided }: FeatureViewProps): ReactElement {
+export function FeatureView(props: FeatureViewProps): ReactElement {
+  return <RunContract key={props.runId} {...props} />;
+}
+
+interface DraftEdit { readonly artifactId: string; readonly original: string; readonly text: string }
+
+function startDraft(resource: RequirementsResource): DraftEdit {
+  const original = JSON.stringify(draftOf(resource), null, 2);
+  return { artifactId: resource.artifactId, original, text: original };
+}
+
+function RunContract({ runId, run, artifacts, api = SHARED_REQUIREMENTS, artifactApi = SHARED_ARTIFACTS, refreshKey = null, onDecided }: FeatureViewProps): ReactElement {
   const feature = run?.workflow?.id === "feature-simple";
   const [reload, setReload] = useState(0);
   const [resource, setResource] = useState<RequirementsResource | null | undefined>(undefined);
@@ -31,8 +42,7 @@ export function FeatureView({ runId, run, artifacts, api = SHARED_REQUIREMENTS, 
   const [actionError, setActionError] = useState<OperatorApiError | Error | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [selected, setSelected] = useState<readonly string[]>([]);
-  const [editing, setEditing] = useState(false);
-  const [draftText, setDraftText] = useState("");
+  const [edit, setEdit] = useState<DraftEdit | null>(null);
   // Why the draft was not sent: the parser's own words, beside the draft they are about.
   const [draftError, setDraftError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -49,7 +59,12 @@ export function FeatureView({ runId, run, artifacts, api = SHARED_REQUIREMENTS, 
   // effect runs after the contract is on screen, so a quick first selection was wiped
   // (seen as a flaky approval under load in CI).
   const [selectionFor, setSelectionFor] = useState<string | undefined>(undefined);
-  if (resource?.artifactId !== selectionFor) { setSelectionFor(resource?.artifactId); setSelected([]); setEditing(false); setDraftError(null); }
+  if (resource?.artifactId !== selectionFor) {
+    setSelectionFor(resource?.artifactId);
+    setSelected([]);
+    if (edit?.text === edit?.original) { setEdit(null); setDraftError(null); }
+  }
+  const changed = edit !== null && edit.artifactId !== resource?.artifactId;
 
   if (runId === null || run === null) return <Frame><p className="state" data-state="unexamined">select a Feature run to inspect its requirements contract</p></Frame>;
   if (!feature) return <Frame><p className="state" data-state="unexamined">not a Feature run · workflow {run.workflow?.id ?? "unavailable"}</p></Frame>;
@@ -80,19 +95,31 @@ export function FeatureView({ runId, run, artifacts, api = SHARED_REQUIREMENTS, 
           <button className="button" type="button" disabled={!blocked || busy || pending.every((id) => selected.includes(id))} onClick={() => setSelected(pending)}>select all pending</button>
           <button className="button" type="button" disabled={!blocked || busy || selected.length === 0} onClick={() => setSelected([])}>clear selection</button>
         </> : null}
-        <button className="button" type="button" aria-expanded={editing} disabled={!blocked || busy} onClick={() => { setEditing((value) => !value); setDraftText(JSON.stringify(draftOf(resource), null, 2)); setDraftError(null); }}>{editing ? "close draft revision" : "revise draft"}</button>
+        <button className="button" type="button" aria-expanded={edit !== null} disabled={!blocked || busy || changed} onClick={() => { setEdit(edit === null ? startDraft(resource) : null); setDraftError(null); }}>{edit === null ? "revise draft" : "close draft revision"}</button>
       </div>
       <p className="operator-note">Approval and revision are recorded against contract {resource.artifactId}. Neither resumes the run; resume it from the decision banner at the top of the page. A revision clears earlier approvals.</p>
-      {!editing ? null : <form className="operator-form" onSubmit={(event) => {
+      {edit === null ? null : <form className="operator-form" onSubmit={(event) => {
         event.preventDefault();
+        if (changed || busy || !blocked) return;
         let draft: unknown;
-        try { draft = JSON.parse(draftText); } catch (cause) { setActionError(null); setNotice(null); setDraftError(cause instanceof Error ? cause.message : String(cause)); return; }
+        try { draft = JSON.parse(edit.text); } catch (cause) { setActionError(null); setNotice(null); setDraftError(cause instanceof Error ? cause.message : String(cause)); return; }
         setDraftError(null);
-        void act("revision recorded · earlier approvals cleared", () => api.revise(runId, resource.artifactId, draft));
+        void act("revision recorded · earlier approvals cleared", async () => {
+          await api.revise(runId, edit.artifactId, draft);
+          // Only the submitted text was saved. Keep anything typed while the request was in flight.
+          setEdit((current) => current === null || current.text === edit.text ? null : { ...current, original: edit.text });
+        });
       }}>
-        <label>draft JSON · assumptions, ambiguities, acceptance, out of scope<textarea aria-label="draft JSON" aria-describedby={draftError === null ? undefined : "feature-draft-error"} aria-invalid={draftError !== null} rows={12} spellCheck={false} value={draftText} onChange={(event) => setDraftText(event.target.value)} /></label>
+        {!changed ? null : <>
+          <p className="state" data-state="degraded" role="status">The requirements contract changed. Your draft is still here. Applying it keeps your text without merging the new contract. Review it before submitting.</p>
+          <div className="actions">
+            <button className="button" type="button" disabled={busy} onClick={() => { setEdit(startDraft(resource)); setDraftError(null); }}>Discard draft and load current contract</button>
+            <button className="button" type="button" disabled={busy} onClick={() => setEdit({ ...startDraft(resource), text: edit.text })}>Apply draft to current contract</button>
+          </div>
+        </>}
+        <label>draft JSON · assumptions, ambiguities, acceptance, out of scope<textarea aria-label="draft JSON" aria-describedby={draftError === null ? undefined : "feature-draft-error"} aria-invalid={draftError !== null} rows={12} spellCheck={false} value={edit.text} onChange={(event) => setEdit({ ...edit, text: event.target.value })} /></label>
         {draftError === null ? null : <p className="state" data-state="refuted" id="feature-draft-error" role="alert">Not sent: the draft is not valid JSON ({draftError}).</p>}
-        <button className="button" type="submit" disabled={busy}>submit revision</button>
+        <button className="button" type="submit" disabled={busy || changed || !blocked}>submit revision</button>
       </form>}
       {resource.revisionProposal === undefined ? null : <Proposal resource={resource} disabled={!blocked || busy} onApply={() => { void act("proposal applied · approve the new defaults before resuming", () => api.applyRevision(runId, resource.revisionProposal?.artifactId ?? "")); }} />}
     </section>}
