@@ -60,6 +60,8 @@ const INPUT_END_GRACE_MS = 2_000;
 const EXIT_GRACE_MS = 2_000;
 /** How long the pipes may then stay open, once the descendants found are ended, before a process out of reach is taken to hold them. */
 const HELD_PIPE_MS = 1_000;
+/** Bound the wait for exit after a stop. Synchronous taskkill can delay this by its own ten-second timeout. */
+const STOP_EXIT_MS = 5_000;
 
 /** What is known of a native process's tree while it is ended. */
 interface ProcessTree { readonly root: number; readonly startedAt: number; exitedAt: number | null; readonly ended: Set<number>; failed: boolean }
@@ -95,7 +97,20 @@ export function runNativeProcess(request: NativeProcessRequest): Promise<NativeP
       return ending;
     };
     const terminate = () => { if (tree !== null) void end(); else child.kill("SIGKILL"); };
-    const stop = (reason: NativeProcessStop) => { if (stopped === null) stopped = reason; terminate(); };
+    let watchdog: NodeJS.Timeout | undefined;
+    let closed = false; let settled = false;
+    const stop = (reason: NativeProcessStop) => {
+      if (stopped === null) {
+        stopped = reason;
+        if (!closed && tree?.exitedAt == null) watchdog = setTimeout(() => {
+          closed = true;
+          child.stdin.destroy(); child.stdout.destroy(); child.stderr.destroy();
+          child.unref();
+          settle(null, null, false);
+        }, STOP_EXIT_MS);
+      }
+      terminate();
+    };
     if (pid !== null) try { request.onSpawn?.(pid); } catch (error) { violation = error; stop("violation"); }
     child.stdin.on("error", () => undefined);
     if (request.keepStdinOpen === true) child.stdin.write(request.stdin); else child.stdin.end(request.stdin);
@@ -120,7 +135,7 @@ export function runNativeProcess(request: NativeProcessRequest): Promise<NativeP
       if (stderr.length < MAXIMUM_STDERR_BYTES) stderr = Buffer.concat([stderr, chunk.subarray(0, MAXIMUM_STDERR_BYTES - stderr.length)]);
       try { request.onStderr?.(chunk.toString("utf8")); } catch { /* a trace that fails to record never stops the call */ }
     });
-    let closed = false; let inputEnded: NodeJS.Timeout | undefined;
+    let inputEnded: NodeJS.Timeout | undefined;
     if (request.keepStdinOpen === true) request.onInput?.({
       write: (text) => { if (inputEnded === undefined) child.stdin.write(text); },
       end: () => { child.stdin.end(); if (!closed) inputEnded ??= setTimeout(() => stop("timeout"), INPUT_END_GRACE_MS); },
@@ -136,7 +151,19 @@ export function runNativeProcess(request: NativeProcessRequest): Promise<NativeP
     // they are closed from this side, and the tree is not reported terminated.
     let grace: NodeJS.Timeout | undefined; let held: NodeJS.Timeout | undefined;
     let heldOpen = false;
+    const clearWaits = () => {
+      clearTimeout(watchdog); clearTimeout(timer); clearTimeout(inputEnded); clearTimeout(grace); clearTimeout(held);
+      request.signal.removeEventListener("abort", cancelled);
+    };
+    function settle(exitCode: number | null, exitSignal: string | null, treeTerminated: boolean): void {
+      if (settled) return;
+      settled = true;
+      clearWaits();
+      resolveResult({ pid, exitCode, exitSignal, stopped, violation, stdout: Buffer.concat(collected).toString("utf8"), stderr: stderr.toString("utf8"), treeTerminated });
+    }
     child.on("exit", () => {
+      if (closed) return;
+      clearTimeout(watchdog);
       if (tree === null) return;
       tree.exitedAt = Date.now();
       if (posix) void end();
@@ -148,15 +175,16 @@ export function runNativeProcess(request: NativeProcessRequest): Promise<NativeP
       }, EXIT_GRACE_MS);
     });
     child.on("close", (exitCode, exitSignal) => {
+      if (closed) return;
       closed = true;
-      clearTimeout(timer); clearTimeout(inputEnded); clearTimeout(grace); clearTimeout(held); request.signal.removeEventListener("abort", cancelled);
+      clearWaits();
       if (pending.length > 0) { deliver(pending); pending = Buffer.alloc(0); }
       // A descendant that holds no pipe does not delay `close`, so the tree is looked for once more. `close` follows the
       // leader's exit.
       if (tree !== null) tree.exitedAt ??= Date.now();
       void end().then(async () => {
         const treeTerminated = tree === null || (!tree.failed && !heldOpen && await terminated(tree).catch(() => false));
-        resolveResult({ pid, exitCode, exitSignal, stopped, violation, stdout: Buffer.concat(collected).toString("utf8"), stderr: stderr.toString("utf8"), treeTerminated });
+        settle(exitCode, exitSignal, treeTerminated);
       });
     });
     if (request.signal.aborted) cancelled();
