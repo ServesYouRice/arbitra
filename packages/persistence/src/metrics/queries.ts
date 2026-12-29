@@ -82,7 +82,17 @@ export class CrossProtocolComparisonError extends Error {
 export function contributionQuery(filter: EvaluationFilter): ContributionResult {
   const rows = queryRows(filter, ["model"]);
   const premise = filter.premise ?? null;
-  const byModel = new Map((premise?.auditors ?? []).map((auditor) => [auditor.modelIdentity, auditor]));
+  const byModel = new Map<string, PremiseAuditorInput>();
+  if (premise !== null && rows.length > 0) {
+    for (const auditor of premise.auditors) {
+      const previous = byModel.get(auditor.modelIdentity);
+      if (previous) throw new IncomparableIdentityError("model", [previous.modelIdentity, auditor.modelIdentity]);
+      if (auditor.protocolIdentity !== premise.protocolIdentity) {
+        throw new IncomparableIdentityError("protocol", [premise.protocolIdentity, auditor.protocolIdentity]);
+      }
+      byModel.set(auditor.modelIdentity, auditor);
+    }
+  }
   const groups = [...new Set((premise?.auditors ?? []).map(({ independenceGroup }) => independenceGroup))].sort();
   const auditorCount = premise?.auditors.length ?? 0;
   return Object.freeze({
@@ -129,7 +139,12 @@ export function protocolComparison(a: ProtocolComparisonSide, b: ProtocolCompari
 export { IncomparableIdentityError };
 
 function queryRows(filter: EvaluationFilter, groupBy: readonly IdentityDimension[]): readonly MetricRow[] {
-  return filter.store.query({ ...(filter.runIds === undefined ? {} : { runIds: filter.runIds }), ...(filter.outcomes === undefined ? {} : { outcomes: filter.outcomes }), groupBy: [...groupBy] });
+  return filter.store.query({
+    ...(filter.runIds === undefined ? {} : { runIds: filter.runIds }),
+    ...(filter.outcomes === undefined ? {} : { outcomes: filter.outcomes }),
+    ...(filter.premise === undefined ? {} : { premiseProtocol: filter.premise.protocolIdentity }),
+    groupBy: [...groupBy],
+  });
 }
 function contributionRow(row: MetricRow, auditor: PremiseAuditorInput | undefined): ContributionRow {
   return Object.freeze({

@@ -8,6 +8,8 @@ export type IdentityDimension = "model" | "harness" | "protocol";
 export interface MetricQuery {
   readonly runIds?: readonly string[];
   readonly outcomes?: readonly TraceOutcome[];
+  /** scorePremiseRun supplies protocolId@protocolVersion, without the trace hash. */
+  readonly premiseProtocol?: string;
   readonly groupBy: readonly IdentityDimension[];
 }
 export interface MetricRow {
@@ -51,6 +53,12 @@ export function queryActivityTraces(traces: readonly ModelActivityTraceRecord[],
   const selected = traces.filter((trace) => (query.runIds === undefined || query.runIds.includes(trace.runId))
     && (query.outcomes === undefined || query.outcomes.includes(trace.outcome)));
   guardAggregation(selected, query.groupBy);
+  if (query.premiseProtocol !== undefined) {
+    for (const trace of selected) {
+      const protocol = `${trace.protocolId}@${trace.protocolVersion}`;
+      if (protocol !== query.premiseProtocol) throw new IncomparableIdentityError("protocol", [protocol, query.premiseProtocol]);
+    }
+  }
   const groups = new Map<string, ModelActivityTraceRecord[]>();
   for (const trace of selected) {
     const key = query.groupBy.map((dimension) => identity(dimension, trace)).join("\u001f");

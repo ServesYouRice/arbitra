@@ -115,3 +115,29 @@ function trace(activityId: string, outcome: TraceOutcome): ModelActivityTraceRec
     advisorTokens: null, outcome,
   };
 }
+
+describe("contribution score identity", () => {
+  const shared = premise.auditors.map((auditor) => ({ ...auditor, modelIdentity: MODEL_A_IDENTITY }));
+
+  it.each([false, true])("rejects a shared model in either order (reverse %s)", async (reverse) => {
+    const store = await storeWith([trace("a", "success")]);
+    const auditors = reverse ? [...shared].reverse() : shared;
+    expect(() => contributionQuery({ store, premise: { ...premise, auditors } })).toThrow("INCOMPARABLE_IDENTITY_MIX:model");
+  });
+
+  it("rejects a different protocol even on homogeneous traces", async () => {
+    const store = await storeWith([{ ...trace("a", "success"), protocolVersion: "1.0.01" }]);
+    expect(() => contributionQuery({ store, premise })).toThrow("INCOMPARABLE_IDENTITY_MIX:protocol");
+  });
+
+  it("requires the individual scores to use the premise protocol", async () => {
+    const store = await storeWith([trace("a", "success")]);
+    const auditors = premise.auditors.map((auditor) => ({ ...auditor, protocolIdentity: "other@1.0.0" }));
+    expect(() => contributionQuery({ store, premise: { ...premise, auditors } })).toThrow("INCOMPARABLE_IDENTITY_MIX:protocol");
+  });
+
+  it("keeps an empty selection empty even if scores are ambiguous", async () => {
+    const store = await storeWith([trace("a", "success")]);
+    expect(contributionQuery({ store, runIds: [], premise: { ...premise, auditors: shared, protocolIdentity: "other" } }).rows).toEqual([]);
+  });
+});
