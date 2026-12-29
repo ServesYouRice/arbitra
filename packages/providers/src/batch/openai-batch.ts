@@ -1,6 +1,6 @@
 import type { TransportConfiguration, TransportRequest, TransportResponse, TransportUsage } from "../transport-contract.js";
 import { openAiResponsesCodec } from "../transports/openai-responses.js";
-import { statedUsage } from "../transports/json-transport.js";
+import { providerErrorDetail, statedUsage } from "../transports/json-transport.js";
 import {
   type BatchCapabilityDeclaration, type BatchDriver, type BatchJobStatus, type BatchLookup,
   type BatchRawItemResult, type BatchSubmitInput,
@@ -111,16 +111,27 @@ export class OpenAiBatchDriver implements BatchDriver {
   }
 }
 
+function diagnosticFields(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function diagnosticMessage(value: unknown): string | null {
+  const message = text(diagnosticFields(value)?.["message"]) ?? text(value);
+  return message === null ? null : providerErrorDetail({ error: { message } })?.slice(0, 240) ?? null;
+}
+
 function outcomeOf(line: Record<string, unknown>): BatchRawItemResult {
   const customId = requiredText(line["custom_id"], "openai custom_id");
   const response = line["response"] === null || line["response"] === undefined ? null : record(line["response"], "openai item response");
-  const error = line["error"] === null || line["error"] === undefined ? null : record(line["error"], "openai item error");
+  const error = line["error"];
   const statusCode = typeof response?.["status_code"] === "number" ? response["status_code"] : null;
-  if (response !== null && error === null && statusCode !== null && statusCode >= 200 && statusCode < 300) {
+  if (response !== null && error == null && statusCode !== null && statusCode >= 200 && statusCode < 300) {
     return { customId, outcome: "succeeded", body: { body: response["body"], requestId: text(response["request_id"]) }, error: null };
   }
-  const code = text(error?.["code"]) ?? (statusCode === null ? "UNKNOWN" : `HTTP_${statusCode}`);
-  const message = text(error?.["message"]) ?? text(record(record(response?.["body"] ?? {}, "body")["error"] ?? {}, "error")["message"]) ?? "OpenAI batch item failed";
+  const code = text(diagnosticFields(error)?.["code"]) ?? (statusCode === null ? "UNKNOWN" : `HTTP_${statusCode}`);
+  const body = response?.["body"];
+  const message = diagnosticMessage(error) ?? diagnosticMessage(diagnosticFields(body)?.["error"])
+    ?? diagnosticMessage(text(body)) ?? "OpenAI batch item failed";
   if (code === "batch_expired") return { customId, outcome: "expired", body: null, error: { code, message } };
   if (code === "batch_cancelled") return { customId, outcome: "cancelled", body: null, error: { code, message } };
   return { customId, outcome: "errored", body: null, error: { code, message } };

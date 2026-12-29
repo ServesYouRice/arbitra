@@ -310,3 +310,38 @@ describe("Gemini operation completion", () => {
       state === "EXPIRED" ? "expired" : "errored", state.toLowerCase(), "errored"]);
   });
 });
+
+describe("OpenAI item diagnostics", () => {
+  const fallback = "OpenAI batch item failed";
+  it.each([
+    { body: "bad gateway", expected: "bad gateway" },
+    { body: { error: "bad request" }, expected: "bad request" },
+    { body: { error: null }, expected: fallback },
+    { body: { error: [] }, expected: fallback },
+    { body: { error: { message: "invalid" } }, expected: "invalid" },
+    { body: [], expected: fallback },
+    { body: null, expected: fallback },
+    { body: "  ", expected: fallback },
+    { body: null, error: "line error", expected: "line error" },
+    { body: null, error: [], expected: fallback },
+    { body: null, error: { message: "line message" }, expected: "line message" },
+    { body: "token=example " + "x".repeat(300), expected: ("token=<redacted> " + "x".repeat(300)).slice(0, 240) },
+  ])("isolates failed item %# between successful lines", async (test) => {
+    const good = { status_code: 200, body: { output_text: "hello" } };
+    const content = [
+      { custom_id: "first", response: good },
+      { custom_id: "bad", error: "error" in test ? test.error : null, response: { status_code: 400, body: test.body } },
+      { custom_id: "last", response: good },
+    ].map((line) => JSON.stringify(line)).join("\n");
+    const { client } = fakeClient({
+      "GET https://batch.example/batches/job": () => ok({ output_file_id: "out" }),
+      "GET https://batch.example/files/out/content": () => ok(content),
+    });
+    const driver = new OpenAiBatchDriver(configuration("https://batch.example/"), options(client));
+    const result = await driver.results("job", signal);
+    expect(result).toMatchObject([{ customId: "first", outcome: "succeeded" },
+      { customId: "bad", outcome: "errored", error: { code: "HTTP_400", message: test.expected } },
+      { customId: "last", outcome: "succeeded" }]);
+    expect(driver.parse(result[2]?.body, request).text).toBe("hello");
+  });
+});
