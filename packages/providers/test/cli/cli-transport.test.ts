@@ -963,3 +963,26 @@ describe("Claude failure diagnostics", () => {
     expect(error.message).not.toContain("abc123");
   });
 });
+
+describe("Antigravity terminal outcome after a malformed function call", () => {
+  const step = { kind: "model_error", text: "Malformed function call", answered: '{"old":true}' } as const;
+  it.each([
+    ["CANCELED", "", 0, "HTTP", true],
+    ["INTERRUPTED", "", 0, "HTTP", true],
+    ["INVALID", "bad request", 1, "INVALID_REQUEST", false],
+    ["ERROR", "usage limit reached", 1, "QUOTA", false],
+    ["ERROR", "not signed in", 1, "AUTH", false],
+    ["SUCCESS", "", 1, "HTTP", false],
+  ] as const)("honours %s %s despite earlier JSON", async (status, error, exitCode, code, retryable) => {
+    const f = await fixture({ vendor: "antigravity", replies: [{ ...step, terminal: { status, error }, exitCode }] });
+    expect(await failure(send(f.transport))).toMatchObject({ code, retryable });
+  });
+  it("uses structured output from a successful retry", async () => {
+    const f = await fixture({ vendor: "antigravity", replies: [{ ...step, answered: "Done.", terminal: { status: "SUCCESS", structured_output: { ok: true } } }] });
+    expect(await send(f.transport, request({ responseSchema: { type: "object" } }))).toMatchObject({ text: '{"ok":true}' });
+  });
+  it("recovers complete streamed JSON without a final result", async () => {
+    const f = await fixture({ vendor: "antigravity", replies: [{ ...step, terminal: null }] });
+    expect(await send(f.transport)).toMatchObject({ text: step.answered });
+  });
+});

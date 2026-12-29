@@ -539,7 +539,7 @@ function malformedFunctionCall(failure: TransportError): TransportError {
  * short by the failure still fails the call as before.
  */
 function answeredBeforeFunctionCallFailure(envelope: Record<string, unknown>, streamed: string, conversation: string | null, failure: TransportError): CliOutcome {
-  const reply = (text(envelope["response"]) ?? streamed).trim();
+  const reply = text(envelope["response"])?.trim() || streamed.trim();
   try { JSON.parse(reply); } catch { throw failure; }
   const usage = record(envelope["usage"]);
   const input = count(usage?.["input_tokens"]); const output = count(usage?.["output_tokens"]); const read = count(usage?.["cache_read_tokens"]);
@@ -623,14 +623,26 @@ export const antigravityDialect: CliDialect = {
       },
       finish(exitCode, stderr) {
         if (ANTIGRAVITY_DENIAL.test(stderr)) throw forbiddenToolUse(ANTIGRAVITY, `a tool call that was soft-denied (${stderr.split(/\r?\n/u).find((line) => ANTIGRAVITY_DENIAL.test(line))?.trim().slice(0, 80) ?? "stderr notice"})`, true);
-        if (envelope === null) throw functionCallFailure ?? incomplete(ANTIGRAVITY, exitCode, stderr, { outputSeen: streamed !== "", usage: null });
-        if (functionCallFailure !== null) return answeredBeforeFunctionCallFailure(envelope, streamed, conversation, functionCallFailure);
+        if (envelope === null) {
+          if (functionCallFailure !== null && exitCode === 0 && stderr.trim() === "") {
+            return answeredBeforeFunctionCallFailure({}, streamed, conversation, functionCallFailure);
+          }
+          throw functionCallFailure ?? incomplete(ANTIGRAVITY, exitCode, stderr, { outputSeen: streamed !== "", usage: null });
+        }
         const status = String(envelope["status"]).toUpperCase();
         const failure = `${text(envelope["error"]) ?? text(record(envelope["error"])?.["message"]) ?? ""}\n${stderr}`;
         if (status === "CANCELED" || status === "INTERRUPTED") throw new TransportError("HTTP", `CLI_INTERRUPTED: the Antigravity CLI reported ${status}`, true);
         if (status === "INVALID") throw new TransportError("INVALID_REQUEST", `CLI_REQUEST_INVALID: the Antigravity CLI refused the request: ${failure.trim().slice(0, 240)}`, false);
-        if (status !== "SUCCESS" || exitCode !== 0) throw classifyCliFailure(ANTIGRAVITY, failure, exitCode === 0 ? 1 : exitCode, undefined,
-          { outputSeen: streamed !== "" || Boolean(envelope["response"]) || envelope["structured_output"] != null, usage: failureUsage("antigravity", envelope["usage"]) });
+        if (status !== "SUCCESS" || exitCode !== 0) {
+          const error = classifyCliFailure(ANTIGRAVITY, failure, exitCode === 0 ? 1 : exitCode, undefined,
+            { outputSeen: streamed !== "" || Boolean(envelope["response"]) || envelope["structured_output"] != null, usage: failureUsage("antigravity", envelope["usage"]) });
+          // An ERROR with no other cause is how the CLI ends a malformed call.
+          if (functionCallFailure !== null && status === "ERROR" && error.message.startsWith("CLI_FAILED")
+            && (failure.trim() === "" || MALFORMED_FUNCTION_CALL.test(failure))) {
+            return answeredBeforeFunctionCallFailure(envelope, streamed, conversation, functionCallFailure);
+          }
+          throw error;
+        }
         const structured = envelope["structured_output"];
         const present = structured !== undefined && structured !== null;
         // With a schema the answer is `structured_output`; `response` then carries narration and
@@ -638,6 +650,9 @@ export const antigravityDialect: CliDialect = {
         // SUCCESS with no structured output, which is never a success. An empty SUCCESS is the CLI's slip, not the
         // model's answer, so the call is tried again in a fresh process within the usual bounds. Observed live (P20
         // pilot): one empty SUCCESS in the last critic call failed a panel run after 117 minutes.
+        if (functionCallFailure !== null && (context.nativeSchema ? !present : !(text(envelope["response"]) ?? streamed).trim())) {
+          return answeredBeforeFunctionCallFailure(envelope, streamed, conversation, functionCallFailure);
+        }
         if (context.nativeSchema && !present) throw new TransportError("MALFORMED_RESPONSE", "CLI_EMPTY_SUCCESS: the Antigravity CLI reported SUCCESS without structured output", true);
         const reply = context.nativeSchema ? JSON.stringify(structured) : (text(envelope["response"]) ?? streamed).replace(/\n$/u, "");
         if (reply.trim() === "") throw new TransportError("MALFORMED_RESPONSE", "CLI_EMPTY_SUCCESS: the Antigravity CLI reported SUCCESS with an empty response", true);

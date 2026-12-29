@@ -21,7 +21,7 @@ export type CliStandInReply =
   | { readonly kind: "output_limit" }
   | { readonly kind: "hang" }
   /** Claude Code or Antigravity: the CLI error for a failed model call. Its text, when given, is stored where the real CLI keeps it. */
-  | { readonly kind: "model_error"; readonly text?: string; /** Antigravity: the reply the model streamed before the failure; the CLI then ends with an ERROR result holding it (agy 1.5.4). */ readonly answered?: string }
+  | { readonly kind: "model_error"; readonly text?: string; /** Antigravity: the reply the model streamed before the failure; the CLI then ends with an ERROR result holding it (agy 1.5.4). */ readonly answered?: string; readonly terminal?: { readonly status: string; readonly error?: string; readonly structured_output?: unknown } | null; readonly exitCode?: number }
   /** Antigravity only: a step of type `unknown` that names a tool, unlike the bare one agy 1.4.7 sends before every answer. */
   | { readonly kind: "unknown_tool_step" }
   /** Antigravity only: a tool call soft-denied on stderr, a SUCCESS with an empty response, or a run waiting for approval. */
@@ -193,6 +193,8 @@ function run() {
         }
         if (typeof reply.answered === "string") step({ step_index: 1, step_type: "agent_response", text_delta: reply.answered });
         step({ step_index: 1, step_type: "error_message", duration_seconds: 0 });
+        if (reply.terminal === null) process.exit(reply.exitCode ?? 0);
+        if (reply.terminal) { result({ response: reply.answered, ...reply.terminal }); process.exit(reply.exitCode ?? 0); }
         if (typeof reply.answered === "string") { result({ status: "ERROR", response: reply.answered, usage: { input_tokens: 30, output_tokens: 8, cache_read_tokens: 10 } }); process.exit(0); }
         return hang();
       }
