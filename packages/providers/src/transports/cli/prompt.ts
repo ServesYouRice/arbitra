@@ -136,26 +136,59 @@ function unframed(reply: string, boundary: string): string {
   return inner.endsWith(end) ? inner.slice(0, -end.length).trim() : inner;
 }
 
-/** The first complete `{"toolCalls": ...}` object in the reply, if any. */
-function firstEnvelope(text: string): { toolCalls: unknown } | undefined {
+interface ReplyWork { scanned: number; parsed: number }
+
+/** @internal Deterministic work counts for regression tests, independent of host speed. */
+export function measureReplyWork(text: string): ReplyWork {
+  const work = { scanned: 0, parsed: 0 };
+  trailingJson(text, work);
+  firstEnvelope(text, work);
+  return work;
+}
+
+/**
+ * For every suffix, find the first unmatched closing bracket (one past its
+ * position, zero if absent). A backwards scan can jump over an entire nested
+ * value using the answer at the next position. Keep the string state separate:
+ * a candidate inside malformed prose must start outside a string of its own.
+ */
+function closingBrackets(text: string, work?: ReplyWork): Uint32Array {
+  const close = new Uint32Array(text.length + 1);
+  let quote = 0; let afterNext = 0;
+  for (let i = text.length - 1; i >= 0; i--) {
+    if (work) work.scanned++;
+    const char = text[i];
+    const next = close[i + 1] ?? 0;
+    if (char === "}" || char === "]") close[i] = i + 1;
+    else if (char === '"') close[i] = quote === 0 ? 0 : close[quote] ?? 0;
+    else if (char === "{" || char === "[") {
+      if (next && text[next - 1] === (char === "{" ? "}" : "]")) close[i] = close[next] ?? 0;
+    } else close[i] = next;
+    // Inside a string a backslash consumes the character immediately after it.
+    const previous = quote;
+    if (char === '"') quote = i + 1;
+    else if (char === "\\") quote = afterNext;
+    afterNext = previous;
+  }
+  return close;
+}
+
+/** The first complete tool request. Cap overlapping parses of nested invalid objects. */
+function firstEnvelope(text: string, work?: ReplyWork): { toolCalls: unknown } | undefined {
+  let close: Uint32Array | undefined;
+  let remaining = 4 * text.length;
+  if (work) work.scanned += text.length;
   for (const match of text.matchAll(/\{\s*"toolCalls"\s*:/gu)) {
-    const end = balancedObjectEnd(text, match.index);
-    if (end === null) continue;
+    close ??= closingBrackets(text, work);
+    const end = close[match.index + 1];
+    if (!end || text[end - 1] !== "}") continue;
+    const size = end - match.index;
+    if (size > remaining) return undefined;
+    remaining -= size;
+    if (work) work.parsed += size;
     try { const value = JSON.parse(text.slice(match.index, end)) as unknown; if (isEnvelope(value)) return value; } catch { /* not a complete envelope */ }
   }
   return undefined;
-}
-
-function balancedObjectEnd(text: string, start: number): number | null {
-  let depth = 0; let inString = false;
-  for (let index = start; index < text.length; index += 1) {
-    const character = text[index];
-    if (inString) { if (character === "\\") index += 1; else if (character === "\"") inString = false; continue; }
-    if (character === "\"") inString = true;
-    else if (character === "{") depth += 1;
-    else if (character === "}") { depth -= 1; if (depth === 0) return index + 1; }
-  }
-  return null;
 }
 
 function isEnvelope(value: unknown): value is { toolCalls: unknown } {
@@ -178,15 +211,31 @@ function toolCall(value: unknown, index: number, boundary: string): TransportToo
 }
 
 /** The JSON document that ends a reply: the whole reply, a closing fenced block, or an object starting on its own line. */
-export function trailingJson(text: string): unknown {
-  const attempt = (candidate: string): { value: unknown } | null => { try { return { value: JSON.parse(candidate) as unknown }; } catch { return null; } };
+export function trailingJson(text: string, work?: ReplyWork): unknown {
   const trimmed = text.trim();
+  const attempt = (candidate: string): { value: unknown } | null => {
+    if (work) work.parsed += candidate.length;
+    try { return { value: JSON.parse(candidate) as unknown }; } catch { return null; }
+  };
   const whole = attempt(trimmed);
   if (whole !== null) return whole.value;
-  const fenced = /```(?:json)?[ \t]*\n([\s\S]*?)\n[ \t]*```$/u.exec(trimmed);
-  if (fenced?.[1] !== undefined) { const parsed = attempt(fenced[1]); if (parsed !== null) return parsed.value; }
-  for (const match of trimmed.matchAll(/(?:^|\n)[ \t]*(?=[{[])/gu)) {
-    const parsed = attempt(trimmed.slice(match.index + match[0].length));
+  if (work) work.scanned += trimmed.length * 2;
+  const open = /```(?:json)?[ \t]*\n/u.exec(trimmed);
+  const lastLine = trimmed.lastIndexOf("\n");
+  if (open && lastLine >= open.index + open[0].length && /^[ \t]*```$/u.test(trimmed.slice(lastLine + 1))) {
+    const parsed = attempt(trimmed.slice(open.index + open[0].length, lastLine));
+    if (parsed !== null) return parsed.value;
+  }
+  if (!/[}\]]$/u.test(trimmed)) return undefined;
+  let close: Uint32Array | undefined;
+  let remaining = 4 * trimmed.length;
+  for (const match of trimmed.matchAll(/\n[ \t]*(?=[{[])/gu)) {
+    const start = match.index + match[0].length;
+    close ??= closingBrackets(trimmed, work);
+    if (close[start + 1] !== trimmed.length) continue;
+    remaining -= trimmed.length - start;
+    if (remaining < 0) break;
+    const parsed = attempt(trimmed.slice(start));
     if (parsed !== null) return parsed.value;
   }
   return undefined;
