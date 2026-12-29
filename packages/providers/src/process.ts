@@ -87,7 +87,7 @@ export function runNativeProcess(request: NativeProcessRequest): Promise<NativeP
       resolveResult({ pid, exitCode: null, exitSignal: null, stopped: "spawn_error", violation: null, stdout: "", stderr: "", treeTerminated: true });
       return;
     }
-    let stdoutBytes = 0; let pending = Buffer.alloc(0); const collected: Buffer[] = [];
+    let stdoutBytes = 0; let pending: Buffer[] = []; const collected: Buffer[] = [];
     let stderr = Buffer.alloc(0);
     const tree: ProcessTree | null = pid === null ? null : { root: pid, startedAt, exitedAt: null, ended: new Set(), failed: false };
     // One pass at a time, each against the process table as it is when the pass runs.
@@ -125,10 +125,18 @@ export function runNativeProcess(request: NativeProcessRequest): Promise<NativeP
       stdoutBytes += chunk.length;
       if (stdoutBytes > request.maximumOutputBytes) { stop("output_limit"); return; }
       if (request.onLine === undefined) { collected.push(chunk); return; }
-      pending = Buffer.concat([pending, chunk]);
-      let index = pending.indexOf(10);
-      while (index >= 0 && stopped === null) {
-        deliver(pending.subarray(0, index)); pending = pending.subarray(index + 1); index = pending.indexOf(10);
+      let start = 0;
+      while (start < chunk.length && stopped === null) {
+        const newline = chunk.indexOf(10, start);
+        if (newline < 0) { pending.push(chunk.subarray(start)); break; }
+        const part = chunk.subarray(start, newline);
+        if (pending.length === 0) deliver(part);
+        else {
+          pending.push(part);
+          deliver(Buffer.concat(pending));
+          pending = [];
+        }
+        start = newline + 1;
       }
     });
     child.stderr.on("data", (chunk: Buffer) => {
@@ -178,7 +186,7 @@ export function runNativeProcess(request: NativeProcessRequest): Promise<NativeP
       if (closed) return;
       closed = true;
       clearWaits();
-      if (pending.length > 0) { deliver(pending); pending = Buffer.alloc(0); }
+      if (pending.length > 0 && stopped === null) deliver(Buffer.concat(pending));
       // A descendant that holds no pipe does not delay `close`, so the tree is looked for once more. `close` follows the
       // leader's exit.
       if (tree !== null) tree.exitedAt ??= Date.now();

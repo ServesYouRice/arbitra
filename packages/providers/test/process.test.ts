@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { runNativeProcess, type NativeProcessInput } from "../src/process.js";
 
 const LONG_LIVED = "setTimeout(() => {}, 60000)";
@@ -117,5 +117,38 @@ describe("native process input", () => {
     const stays = await converse(`${echo} ${LONG_LIVED};`);
     expect(stays.result).toMatchObject({ stopped: "timeout", treeTerminated: true });
     expect(stays.elapsed).toBeLessThan(15_000);
+  });
+});
+
+describe("native stdout lines", () => {
+  const read = (source: string, onLine: (line: string) => void) => runNativeProcess({
+    executable: process.execPath, arguments: ["-e", source], cwd: process.cwd(), environment: {}, stdin: "",
+    timeoutMs: 10_000, maximumOutputBytes: 4 * 1024 * 1024, signal: new AbortController().signal, onLine,
+  });
+
+  it("copies a multi-megabyte unfinished line only linearly", async () => {
+    const concat = vi.spyOn(Buffer, "concat");
+    const lines: string[] = [];
+    try {
+      const result = await read("for(let i=0;i<48;i++) process.stdout.write(Buffer.alloc(65536, 97))", (line) => lines.push(line));
+      expect(result.stopped).toBeNull();
+      expect(lines).toEqual(["a".repeat(48 * 65536)]);
+      const copied = concat.mock.calls.reduce((sum, [chunks]) => sum + chunks.reduce((bytes, part) => bytes + part.length, 0), 0);
+      expect(copied).toBeLessThanOrEqual(2 * 48 * 65536);
+    } finally { concat.mockRestore(); }
+  });
+
+  it("keeps split UTF-8, CRLF, adjacent lines and an unterminated tail", async () => {
+    const lines: string[] = [];
+    await read('process.stdout.write(Buffer.from([0xe2])); setTimeout(() => { process.stdout.write(Buffer.from([0x82,0xac,13])); setTimeout(() => process.stdout.write("\\n\\nfoo\\nbar\\ntail"), 20); }, 20)', (line) => lines.push(line));
+    expect(lines).toEqual(["€", "foo", "bar", "tail"]);
+  });
+
+  it("stops within a chunk on a line violation", async () => {
+    const lines: string[] = [];
+    const violation = new Error("stop");
+    const result = await read('process.stdout.write("first\\nsecond\\nthird")', (line) => { lines.push(line); throw violation; });
+    expect(result).toMatchObject({ stopped: "violation", violation });
+    expect(lines).toEqual(["first"]);
   });
 });
