@@ -137,6 +137,56 @@ describe("the run page", () => {
     expect(calls.filter((call) => call === "POST /handoff/runs/run-1")).toHaveLength(1);
   });
 
+  it.each(["delayed", "failed", "empty"])("does not save twice when confirmation is %s", async (state) => {
+    stubBrowser();
+    const folder = { directory: "/work/fixture/plan", relative: "plan", savedAt: "2026-10-25T09:30:00.000Z" };
+    let reads = 0;
+    let finish = (): void => undefined;
+    const held = new Promise<void>((resolve) => { finish = resolve; });
+    const calls = stubControlPlane({ "GET /runs/run-1": resource(), "GET /runs/run-1/overview": overview(), "GET /runs/run-1/metrics": metrics(), ...artifactRoutes("run-1"),
+      "GET /handoff/runs/run-1": async () => {
+        reads++;
+        if (reads === 1 || (reads === 2 && state === "empty")) return { saved: [] };
+        if (reads === 2 && state === "failed") throw new Error("list offline");
+        if (reads === 2) await held;
+        return { saved: [folder] };
+      },
+      "POST /handoff/runs/run-1": { directory: folder.directory, files: ["README.md"] } });
+    visit("?run=run-1");
+    render(<App />);
+    const plan = await screen.findByRole("region", { name: "Draft plan · 1 task for 1 issue" });
+    const save = "Save the plan into the project";
+    fireEvent.click(await pressable(plan, save));
+    await waitFor(() => expect(reads).toBe(2));
+    const again = within(plan).queryByRole("button", { name: save });
+    if (again !== null) fireEvent.click(again);
+    expect(calls.filter((call) => call === "POST /handoff/runs/run-1")).toHaveLength(1);
+    expect(plan.textContent).not.toContain("Not saved yet");
+    if (state === "delayed") {
+      expect(plan.textContent).toContain("Plan saved. Confirming");
+      await act(async () => { finish(); await held; });
+    } else {
+      if (state === "failed") expect(plan.textContent).toContain("the list could not be read");
+      fireEvent.click(await pressable(plan, "Check saved plans again"));
+    }
+    expect(await within(plan).findByText(folder.directory)).toBeTruthy();
+    expect(calls.filter((call) => call === "POST /handoff/runs/run-1")).toHaveLength(1);
+  });
+
+  it("offers another save when the write itself failed", async () => {
+    stubBrowser();
+    const calls = stubControlPlane({ "GET /runs/run-1": resource(), "GET /runs/run-1/overview": overview(), "GET /runs/run-1/metrics": metrics(), ...artifactRoutes("run-1"),
+      "GET /handoff/runs/run-1": { saved: [] }, "POST /handoff/runs/run-1": () => { throw new Error("write failed"); } });
+    visit("?run=run-1");
+    render(<App />);
+    const plan = await screen.findByRole("region", { name: "Draft plan · 1 task for 1 issue" });
+    for (let n = 0; n < 2; n++) {
+      fireEvent.click(await pressable(plan, "Save the plan into the project"));
+      expect(await within(plan).findByText(/The plan was not saved: write failed/)).toBeTruthy();
+    }
+    expect(calls.filter((call) => call === "POST /handoff/runs/run-1")).toHaveLength(2);
+  });
+
   it("shows a plan saved before as saved, after a reload", async () => {
     stubBrowser();
     stubControlPlane({ "GET /runs/run-1": resource(), "GET /runs/run-1/overview": overview(), "GET /runs/run-1/metrics": metrics(), ...artifactRoutes("run-1"),

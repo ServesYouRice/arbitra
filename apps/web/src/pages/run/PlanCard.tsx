@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactElement } from "react";
+import { useEffect, useMemo, useState, type ReactElement } from "react";
 import { useLoaded, type PremiseSummary } from "../../api/runs.js";
 import { useApis } from "../../app/apis.js";
 import { formatTime } from "../../app/format.js";
@@ -36,7 +36,13 @@ export function PlanCard({ runId, plan, questions, onPlanTab = false, draft = fa
   const whole = saved.value?.saved.filter(({ state }) => state !== "incomplete") ?? [];
   const newest = whole[0];
   const latest = whole.find(({ currency }) => currency === "current") ?? (newest?.currency === "earlier" ? null : newest ?? null);
-  const revised = latest === null && newest?.currency === "earlier" ? <p className="state" data-state="degraded">
+  // A completed write is authoritative even while the listing still shows the old folders.
+  const [writtenKey, setWrittenKey] = useState<string | null>(null);
+  const confirming = writtenKey === key && latest === null;
+  useEffect(() => {
+    if (latest !== null) setWrittenKey(null);
+  }, [latest]);
+  const revised = !confirming && latest === null && newest?.currency === "earlier" ? <p className="state" data-state="degraded">
     The plan has changed since it was saved. The earlier plan is in <code>{newest.directory}</code>. Save again to keep the revised plan in a new folder.
   </p> : null;
   const broken = saved.value?.saved.find(({ state }) => state === "incomplete") ?? null;
@@ -44,8 +50,10 @@ export function PlanCard({ runId, plan, questions, onPlanTab = false, draft = fa
   const looking = saved.loading && saved.value === null;
   const failed = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
   const save = (): void => {
+    if (saving.busy || confirming) return;
     setSaving({ busy: true, failure: null });
     void runs.savePlan(runId).then(() => {
+      setWrittenKey(key);
       setSaving({ busy: false, failure: null });
       setVersion((value) => value + 1);
     }, (cause: unknown) => setSaving({ busy: false, failure: failed(cause) }));
@@ -53,11 +61,17 @@ export function PlanCard({ runId, plan, questions, onPlanTab = false, draft = fa
   const request = latest === null ? "" : `Work through ${latest.relative}/README.md in this project, one task at a time, as its AGENTS.md says.${questions > 0 ? " Ask me its questions first." : ""}`;
   const read = onPlanTab ? null : <Link className="more-link" to={{ page: "run", runId, tab: "plan", item: null }}>{latest === null ? "Read it first" : "Read the plan"}</Link>;
   const title = `${draft ? "Draft plan" : "The plan is ready"} · ${counted(plan.tasks.length, "task")} for ${counted(plan.acceptedIssueIds.length, "issue")}`;
-  const saveButton = <button className="button button--primary" disabled={saving.busy || looking} type="button" onClick={save}>{saving.busy ? "Saving the plan" : "Save the plan into the project"}</button>;
+  const saveButton = confirming ? <>
+    {saved.loading ? <p className="state" role="status">Plan saved. Confirming the folder.</p> : <>
+      {saved.error === null ? <p className="state" role="status">Plan saved. Its folder is not listed yet.</p>
+        : <p className="state" data-state="degraded" role="alert">Plan saved, but the list could not be read. {saved.error}</p>}
+      <button className="button" type="button" onClick={() => setVersion((value) => value + 1)}>Check saved plans again</button>
+    </>}
+  </> : <button className="button button--primary" disabled={saving.busy || looking} type="button" onClick={save}>{saving.busy ? "Saving the plan" : "Save the plan into the project"}</button>;
   const notSaved = saving.failure === null ? null : <p className="state" data-state="degraded" role="alert">The plan was not saved: {saving.failure}. Nothing in the project changed.</p>;
   // Its tasks rest on detectors' matches: the saved files say the same.
   const example = scripted ? <p className="state" data-state="degraded">Scripted example · no model verification</p> : null;
-  const incomplete = broken === null ? null : <p className="state" data-state="degraded">An earlier save is incomplete: {broken.relative} lacks {listWords([...broken.missing ?? []].slice(0, 4))}. It is not a plan to carry out; save again for a whole one.</p>;
+  const incomplete = confirming || broken === null ? null : <p className="state" data-state="degraded">An earlier save is incomplete: {broken.relative} lacks {listWords([...broken.missing ?? []].slice(0, 4))}. It is not a plan to carry out; save again for a whole one.</p>;
   const next = latest === null ? null : <>
     <p className="prose">Next: open the project in Claude Code or Codex and ask it to work through <code>{latest.relative}/README.md</code>.{questions > 0 ? ` Answer the ${counted(questions, "question")} it asks first: they are decisions only you can make.` : ""}</p>
     {latest.premises == null ? null : <p className="prose">{premiseWords(latest.premises)}</p>}
@@ -82,13 +96,13 @@ export function PlanCard({ runId, plan, questions, onPlanTab = false, draft = fa
     {example}
     {draft && latest === null ? <p className="note">Review is incomplete: resolve blocking decisions and check coverage limits above before carrying this plan out.</p> : null}
     {latest === null ? <>
-      <p className="prose">Save it into the project: a folder with one prompt per task, sorted by the model each needs, and a README your coding agent follows.</p>
+      {confirming ? null : <p className="prose">Save it into the project: a folder with one prompt per task, sorted by the model each needs, and a README your coding agent follows.</p>}
       <div className="actions">
         {saveButton}
         {read}
       </div>
       {revised}
-      {saving.failure === null ? revised !== null ? null : <p className="note">{looking ? "Checking whether it was saved before." : "Not saved yet. Nothing in the project changes until you save."}</p> : notSaved}
+      {saving.failure === null ? confirming || revised !== null ? null : <p className="note">{looking ? "Checking whether it was saved before." : "Not saved yet. Nothing in the project changes until you save."}</p> : notSaved}
       {incomplete}
       <p className="note">{PUBLIC_REPOSITORY}</p>
     </> : <>
