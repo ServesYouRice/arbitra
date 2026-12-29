@@ -89,6 +89,54 @@ function routes(extra: Record<string, unknown> = {}): Record<string, unknown> {
 const row = (title: string): HTMLElement => screen.getByRole("button", { name: title }).closest("li") as HTMLElement;
 
 describe("the Issues tab", () => {
+  for (const [kind, label, candidate, negative] of [
+    ["source-findings", "the places and evidence", "C-crit", /No evidence was recorded|none recorded|no place recorded/],
+    ["plan-ir", "the plan's tasks", "C-crit", /no task in the plan/],
+    ["verification-operations", "who checked each issue", "C-low", /not checked: /i],
+    ["verification-below-plan-scope", "the plan's scope", "C-low", /left open\./i],
+    ["verification-second-opinion-C-rej", "the second opinion", "C-rej", /Asked a second model/],
+  ] as const) {
+    it.each(["loading", "failed", "invalid JSON"])("reports %s for " + kind + " without claiming absence", async (state) => {
+      stubBrowser();
+      stubControlPlane(routes({ ["GET /runs/run-1/artifacts/artifact%3A" + kind]: () => {
+        if (state === "loading") return new Promise(() => undefined);
+        if (state === "failed") throw new Error("record unavailable");
+        return { content: "{" };
+      } }));
+      visit("?run=run-1&view=issues&item=issue:" + candidate);
+      render(<App />);
+      const panel = await screen.findByRole("complementary", { name: "details · issue " + candidate });
+      await within(panel).findByText("What was found");
+      expect(panel.textContent).not.toMatch(negative);
+      expect(tab().querySelector(".issue-row[data-selected=true]")?.textContent ?? "").not.toMatch(negative);
+      const message = state === "loading" ? "reading " + label : label + " could not be read";
+      await waitFor(() => expect(panel.textContent).toContain(message), { timeout: 1000 });
+      if (state !== "loading") expect(panel.querySelector('[data-state="degraded"]')?.textContent).toContain(state === "failed" ? "record unavailable" : "JSON");
+      if (candidate === "C-rej") expect(panel.textContent).toContain("REJECTED");
+    });
+  }
+
+  it("keeps the recorded outcome visible when the checker cannot be read", async () => {
+    stubBrowser();
+    stubControlPlane(routes({ "GET /runs/run-1/artifacts/artifact%3Averification-operations": { content: "{" } }));
+    visit("?run=run-1&view=issues&item=issue:C-crit");
+    render(<App />);
+    const check = await screen.findByRole("region", { name: "the check" });
+    expect(await within(check).findByText(/who checked each issue could not be read/)).toBeTruthy();
+    expect(check.textContent).toContain("Recorded outcome: confirmed.");
+    expect(check.textContent).not.toContain("Checked by");
+  });
+
+  it("keeps empty records distinct from unreadable records and an unpublished second opinion", async () => {
+    stubBrowser();
+    stubControlPlane(routes(artifactRoutes("run-1", { "canonical-issues": ISSUE_SET, "source-findings": [], "plan-ir": { tasks: [] }, "verification-operations": [], "verification-below-plan-scope": { candidateIds: [] } })));
+    visit("?run=run-1&view=issues&item=issue:C-low");
+    render(<App />);
+    const panel = await screen.findByRole("complementary", { name: "details · issue C-low" });
+    for (const text of ["No evidence was recorded with it.", "none recorded", "no task in the plan", "Not checked: left open."]) expect(await within(panel).findByText(text)).toBeTruthy();
+    expect(panel.textContent).not.toMatch(/reading |could not be read|second opinion/);
+  });
+
   it("says an issue no model checked is in a task, not that it is fixed or unplanned", async () => {
     // Review of December 12, 2026 (finding 9): a scripted run's unchecked issues, all in tasks, read "not planned", and
     // the details said "fixed by" before anything was carried out.

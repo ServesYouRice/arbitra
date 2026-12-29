@@ -6,7 +6,7 @@ import { Link, useNavigation, useScrollMemory, useViewState } from "../../app/ro
 import { counted, SEVERITIES, severityWord, VERDICTS, type Verdict } from "../../app/words.js";
 import { describeSuppressionCandidate, describeUnexaminedSurface, type PersistedIssueSet, type PersistedVote } from "../../views/issue-board/model.js";
 import { stepModels } from "./facts.js";
-import { bySeverity, findText, narrows, NO_FILTER, placeText, shownIssues, useIssues, type IssueFilter, type IssueView } from "./issues.js";
+import { bySeverity, findText, narrows, NO_FILTER, placeText, shownIssues, useIssues, type IssuesData, type IssueFilter, type IssueView } from "./issues.js";
 import { listWords } from "./models.js";
 
 /** How many issues a group shows before "Show N more". */
@@ -37,7 +37,7 @@ export function IssuesTab({ runId, overview, artifacts, refreshKey, eventCount, 
   /** Told the candidate IDs the open group lists, in its order, whenever they change: the details panel steps through them. */
   readonly onOrder?: (candidateIds: readonly string[]) => void;
 }): ReactElement {
-  const { issueSet, views, pending } = useIssues(runId, overview, artifacts, refreshKey, eventCount);
+  const { issueSet, views, notices } = useIssues(runId, overview, artifacts, refreshKey, eventCount);
   const { route, navigate } = useNavigation();
   const groups = useMemo(() => VERDICTS.map((verdict) => ({ verdict, views: bySeverity(views.filter((view) => view.verdict === verdict)) })), [views]);
   const [filter, setFilter] = useViewState<IssueFilter>(`run:${runId}:issues:filter`, NO_FILTER);
@@ -69,12 +69,12 @@ export function IssuesTab({ runId, overview, artifacts, refreshKey, eventCount, 
   };
   return <section aria-label="issues" className="issues">
     <p className="issues__counts">{counted(views.length, "issue")} · {groups.map(({ verdict, views: members }) => `${members.length.toLocaleString("en")} ${verdict}`).join(" · ")}</p>
-    {pending.length === 0 ? null : <p className="note" role="status">{pending.join(" · ")}; places, checkers and tasks may show as missing until then.</p>}
+    {Object.entries(notices).map(([source, note]) => note === null ? null : <p key={source} className="state" data-state={note.degraded ? "degraded" : "unexamined"} role="status">{note.text}</p>)}
     {/* Only the open group's panel exists, so only its tab names a panel it controls. */}
     <div aria-label="verdict" className="verdict-tabs" role="tablist">{groups.map(({ verdict, views: members }, index) => <button aria-controls={verdict === current ? panelId(verdict) : undefined} aria-selected={verdict === current} className="verdict-tab" data-verdict={verdict}
       id={tabId(verdict)} key={verdict} role="tab" tabIndex={verdict === current ? 0 : -1} type="button" onClick={() => choose(verdict)} onKeyDown={(event) => keys(event, index)}>
       {verdict.charAt(0).toUpperCase()}{verdict.slice(1)} · {members.length.toLocaleString("en")}</button>)}</div>
-    {group === undefined ? null : <IssueGroup key={group.verdict} runId={runId} verdict={group.verdict} views={group.views} listed={listed} filter={filter} onFilter={setFilter} finders={finders} selectedId={selectedId} onSelect={onSelect} models={stepModels(overview)} />}
+    {group === undefined ? null : <IssueGroup notices={notices} key={group.verdict} runId={runId} verdict={group.verdict} views={group.views} listed={listed} filter={filter} onFilter={setFilter} finders={finders} selectedId={selectedId} onSelect={onSelect} models={stepModels(overview)} />}
     <Unseen issueSet={issueSet.value} models={stepModels(overview)} />
   </section>;
 }
@@ -87,8 +87,8 @@ const panelId = (verdict: Verdict): string => `verdict-panel-${slug(verdict)}`;
  * One verdict's issues. Its severity counts narrow the list to those severities; Disputed only, Found by and Find narrow
  * it further, and By file orders it by place. It shows a page, then fifty more, or all of them, on request.
  */
-function IssueGroup({ runId, verdict, views, listed, filter, onFilter, finders, selectedId, onSelect, models }: {
-  readonly runId: string; readonly verdict: Verdict; readonly views: readonly IssueView[]; readonly listed: readonly IssueView[]; readonly filter: IssueFilter; readonly onFilter: (filter: IssueFilter) => void;
+function IssueGroup({ notices, runId, verdict, views, listed, filter, onFilter, finders, selectedId, onSelect, models }: {
+  readonly notices: IssuesData["notices"]; readonly runId: string; readonly verdict: Verdict; readonly views: readonly IssueView[]; readonly listed: readonly IssueView[]; readonly filter: IssueFilter; readonly onFilter: (filter: IssueFilter) => void;
   readonly finders: readonly string[]; readonly selectedId: string | null; readonly onSelect: (candidateId: string) => void; readonly models: ReadonlyMap<string, string>;
 }): ReactElement {
   const [limit, setLimit] = useViewState<number>(`run:${runId}:issues:limit:${verdict}`, ISSUE_PAGE);
@@ -124,11 +124,11 @@ function IssueGroup({ runId, verdict, views, listed, filter, onFilter, finders, 
         <label className="find">Find<input placeholder="file or words" type="search" value={filter.query} onChange={(event) => onFilter({ ...filter, query: event.target.value })} /></label>
       </div>
     </div>
-    <p className="note">{verdict === "rejected" && views.length > 0 && !reasoned ? `The check found these are not problems. ${NO_REASONS}`
-      : `${GROUP_NOTES[verdict]}${verdict === "unsettled" && views.length > 0 && !reasoned ? ` ${NO_REASONS}` : ""}`}</p>
+    {verdict === "not checked" && (notices.operations !== null || notices.below !== null) ? null : <p className="note">{verdict === "rejected" && views.length > 0 && !reasoned ? `The check found these are not problems. ${NO_REASONS}`
+      : `${GROUP_NOTES[verdict]}${verdict === "unsettled" && views.length > 0 && !reasoned ? ` ${NO_REASONS}` : ""}`}</p>}
     {narrows(filter) ? <p className="data" role="status">{listed.length.toLocaleString("en")} of {views.length.toLocaleString("en")} match</p> : null}
     {shown.length === 0 ? <p className="state" data-state="unexamined">{views.length === 0 ? `No issue is ${verdict}.` : "No issue here matches."}</p>
-      : <ol aria-label={`${verdict} issues, ${filter.order === "file" ? "by file" : "most severe first"}`} className="issue-rows">{shown.map((view) => <IssueRow key={view.issue.candidateId} runId={runId} view={view} reasoned={reasoned} selected={view.issue.candidateId === selectedId} onSelect={onSelect} models={models} />)}</ol>}
+      : <ol aria-label={`${verdict} issues, ${filter.order === "file" ? "by file" : "most severe first"}`} className="issue-rows">{shown.map((view) => <IssueRow notices={notices} key={view.issue.candidateId} runId={runId} view={view} reasoned={reasoned} selected={view.issue.candidateId === selectedId} onSelect={onSelect} models={models} />)}</ol>}
     {rest === 0 ? null : <div className="issue-more">
       <button className="link-button more-link" type="button" onClick={() => setLimit(shown.length + ISSUE_STEP)}>Show {Math.min(rest, ISSUE_STEP).toLocaleString("en")} more</button>
       {rest > ISSUE_STEP ? <button className="link-button more-link" type="button" onClick={() => setLimit(Number.POSITIVE_INFINITY)}>Show all</button> : null}
@@ -142,7 +142,7 @@ export function dissentText({ authorId, disposition, reason }: PersistedVote, mo
   return `${models.get(authorId) ?? authorId} ${did}: ${reason}`;
 }
 
-function IssueRow({ runId, view, reasoned, selected, onSelect, models }: { readonly runId: string; readonly view: IssueView; readonly reasoned: boolean; readonly selected: boolean; readonly onSelect: (candidateId: string) => void; readonly models: ReadonlyMap<string, string> }): ReactElement {
+function IssueRow({ notices, runId, view, reasoned, selected, onSelect, models }: { readonly notices: IssuesData["notices"]; readonly runId: string; readonly view: IssueView; readonly reasoned: boolean; readonly selected: boolean; readonly onSelect: (candidateId: string) => void; readonly models: ReadonlyMap<string, string> }): ReactElement {
   const { issue, verdict, places, groupedPlaces, foundBy, checkedBy } = view;
   const first = places[0];
   const firstReports = groupedPlaces[0]?.reports.length ?? 1;
@@ -157,14 +157,14 @@ function IssueRow({ runId, view, reasoned, selected, onSelect, models }: { reado
       <span className="issue-row__severity">{severityWord(issue.severity)}</span>
     </div>
     <p className="issue-row__facts">
-      <span className="issue-row__place">{placeSummary}</span>
+      {notices.findings === null ? <span className="issue-row__place">{placeSummary}</span> : null}
       {foundBy.length === 0 ? null : <span>found by {listWords(foundBy)}</span>}
-      {checkedBy === null ? null : <span>checked by {checkedBy}</span>}
+      {notices.operations !== null || checkedBy === null ? null : <span>checked by {checkedBy}</span>}
       <button aria-label={`Review evidence: ${issue.claim.title}`} aria-pressed={selected} className="link-button issue-row__action" type="button" onClick={() => onSelect(issue.candidateId)}>Review evidence</button>
     </p>
     {issue.dissent.length === 0 ? null : <p className="issue-row__dissent state" data-state="dissent">disputed · {issue.dissent.map((vote) => dissentText(vote, models)).join(" · ")}</p>}
     {reason === null ? null : <p className="issue-row__reason">{reason}</p>}
-    {verdict === "not checked" ? <p className="issue-row__reason">not checked: {view.belowBar ? "below the plan's bar" : "left open"}</p> : null}
+    {verdict === "not checked" && notices.operations === null && notices.below === null ? <p className="issue-row__reason">not checked: {view.belowBar ? "below the plan's bar" : "left open"}</p> : null}
     {issue.variantOf === undefined ? null : <p className="issue-row__variant">variant of <Link to={{ page: "run", runId, tab: "issues", item: `issue:${issue.variantOf}` }}>{issue.variantOf}</Link></p>}
   </li>;
 }

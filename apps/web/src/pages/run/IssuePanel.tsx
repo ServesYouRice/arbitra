@@ -7,7 +7,7 @@ import { counted, severityWord } from "../../app/words.js";
 import { CopyButton } from "../../controls/CopyButton.js";
 import { useRunArtifact } from "../../views/issue-board/run-artifacts.js";
 import { stepModels } from "./facts.js";
-import { placeRange, placeText, useCheckAttempts, useIssues, type IssueView } from "./issues.js";
+import { placeRange, placeText, recordNotice, type RecordNotice, type IssuesData, useCheckAttempts, useIssues, type IssueView } from "./issues.js";
 import { dissentText, NO_REASONS } from "./IssuesTab.js";
 import { attemptLabel, listWords, profileLabel } from "./models.js";
 
@@ -27,20 +27,25 @@ const OUTCOME_WORDS: Readonly<Record<string, string>> = Object.freeze({ CONFIRME
 export function IssuePanel({ runId, candidateId, overview, artifacts, refreshKey, eventCount }: {
   readonly runId: string; readonly candidateId: string; readonly overview: RunOverview | null; readonly artifacts: readonly ArtifactDescriptor[]; readonly refreshKey: unknown; readonly eventCount: number;
 }): ReactElement {
-  const { issueSet, views } = useIssues(runId, overview, artifacts, refreshKey, eventCount);
+  const { issueSet, views, notices } = useIssues(runId, overview, artifacts, refreshKey, eventCount);
   if (issueSet.value === null) return <p className="state" data-state={issueSet.state === "error" ? "degraded" : "unexamined"} role={issueSet.state === "loading" ? "status" : undefined}>{issueSet.state === "loading" ? "reading the issue" : "The issues could not be read."}</p>;
   const view = views.find(({ issue }) => issue.candidateId === candidateId);
   if (view === undefined) return <p className="state" data-state="unexamined">This run recorded no issue {candidateId}.</p>;
-  return <IssueRecord eventCount={eventCount} runId={runId} view={view} reasoned={views.some(({ issue }) => issue.verificationReason !== undefined)} overview={overview} artifacts={artifacts} refreshKey={refreshKey} />;
+  return <IssueRecord notices={notices} eventCount={eventCount} runId={runId} view={view} reasoned={views.some(({ issue }) => issue.verificationReason !== undefined)} overview={overview} artifacts={artifacts} refreshKey={refreshKey} />;
 }
 
-function IssueRecord({ runId, view, reasoned, overview, artifacts, refreshKey, eventCount }: {
-  readonly runId: string; readonly view: IssueView; readonly reasoned: boolean; readonly overview: RunOverview | null; readonly artifacts: readonly ArtifactDescriptor[]; readonly refreshKey: unknown; readonly eventCount: number;
+function notice(record: RecordNotice | null): ReactElement | null {
+  return record === null ? null : <span className="state" data-state={record.degraded ? "degraded" : "unexamined"} role="status">{record.text}</span>;
+}
+
+function IssueRecord({ notices, runId, view, reasoned, overview, artifacts, refreshKey, eventCount }: {
+  readonly notices: IssuesData["notices"]; readonly runId: string; readonly view: IssueView; readonly reasoned: boolean; readonly overview: RunOverview | null; readonly artifacts: readonly ArtifactDescriptor[]; readonly refreshKey: unknown; readonly eventCount: number;
 }): ReactElement {
   const { artifacts: api, traces } = useApis();
   const { issue, verdict, places, groupedPlaces, evidence, foundBy, checkedBy, tasks } = view;
   const kind = `verification-second-opinion-${issue.candidateId}`;
-  const second = useRunArtifact<SecondOpinion>(api, artifacts.some((artifact) => artifact.kind === kind) ? runId : null, kind, refreshKey).value;
+  const opinion = useRunArtifact<SecondOpinion>(api, artifacts.some((artifact) => artifact.kind === kind) ? runId : null, kind, refreshKey);
+  const second = opinion.value;
   const attempts = useCheckAttempts(traces, second === null || overview?.executor !== "models" ? null : runId, eventCount).value;
   const models = stepModels(overview);
   const configuration = overview?.configuration ?? null;
@@ -64,7 +69,7 @@ function IssueRecord({ runId, view, reasoned, overview, artifacts, refreshKey, e
     </section>
     <section aria-label="evidence" className="details-section">
       <h4 className="panel-title">Evidence</h4>
-      {evidence.length === 0 ? <p className="state" data-state="unexamined">No evidence was recorded with it.</p>
+      {notices.findings !== null ? notice(notices.findings) : evidence.length === 0 ? <p className="state" data-state="unexamined">No evidence was recorded with it.</p>
         : <ul className="plain-list issue-panel__evidence">{evidence.map(({ id, text, place, reports }) => <li key={id}>
           {place === null && reports.length <= 1 ? null : <span className="data">{[place, ...(reports.length > 1 ? [`1 location · ${counted(reports.length, "report")}`] : [])].filter((part) => part !== null).join(" · ")}</span>}
           <pre className="issue-panel__quote">{text}</pre>
@@ -76,21 +81,25 @@ function IssueRecord({ runId, view, reasoned, overview, artifacts, refreshKey, e
     </section>
     <section aria-label="the check" className="details-section">
       <h4 className="panel-title">The check</h4>
-      <p>{checked}</p>
+      {notice(notices.operations)}
+      {notices.operations !== null && issue.verificationOutcome !== null ? <p>Recorded outcome: {OUTCOME_WORDS[issue.verificationOutcome] ?? issue.verificationOutcome}.</p> : null}
+      {notice(notices.below)}
+      {notices.operations === null && (checkedBy !== null || notices.below === null) ? <p>{checked}</p> : null}
       {issue.verificationReason === undefined ? checkedBy === null ? null : <p className="note">{reasoned ? "The check recorded no reason for it." : NO_REASONS}</p> : <p className="prose">{issue.verificationReason}</p>}
+      {notice(recordNotice("the second opinion", opinion))}
       {second === null ? null : second.unavailable !== undefined ? <p>No second model could be asked before rejecting it, so it stays open: {second.unavailable}.</p>
         : <p>Asked a second model before rejecting it: {secondModel} {secondSaid}.{second.askedFor === undefined ? null : ` It stood in for ${profileLabel(configuration, second.askedFor, "secondOpinion") ?? second.askedFor}, whose allowance was out.`}</p>}
     </section>
     <dl className="facts">
       <div><dt>found by</dt><dd>{listWords(foundBy) || "not recorded"}</dd></div>
-      <div><dt>places</dt><dd>{groupedPlaces.length === 0 ? "none recorded" : <ul className="plain-list">{groupedPlaces.map(({ location, reports }) => <li key={`${location.path}:${location.startLine}:${location.endLine}`}>
+      <div><dt>places</dt><dd>{notices.findings !== null ? notice(notices.findings) : groupedPlaces.length === 0 ? "none recorded" : <ul className="plain-list">{groupedPlaces.map(({ location, reports }) => <li key={`${location.path}:${location.startLine}:${location.endLine}`}>
         <code>{placeRange(location)}</code>{reports.length > 1 ? <span className="note"> · {groupedPlaces.length === 1 ? `1 location · ${counted(reports.length, "report")}` : counted(reports.length, "report")}</span> : null}
         {reports.length <= 1 ? null : <details className="disclosure">
           <summary>Provenance</summary>
           <ul className="plain-list data">{reports.map((report) => <li key={`${report.findingId}:${report.locationId}`}>{report.finder} · <code>{report.findingId}</code> · <code>{report.locationId}</code></li>)}</ul>
         </details>}
       </li>)}</ul>}</dd></div>
-      <div><dt>included in task</dt><dd>{tasks.length > 0 ? <ul className="plain-list">{tasks.map(({ id, title }) => <li key={id}><Link to={{ page: "run", runId, tab: "plan", item: `trace:task:${id}` }}>{id} {title}</Link></li>)}</ul>
+      <div><dt>included in task</dt><dd>{notices.plan !== null ? notice(notices.plan) : tasks.length > 0 ? <ul className="plain-list">{tasks.map(({ id, title }) => <li key={id}><Link to={{ page: "run", runId, tab: "plan", item: `trace:task:${id}` }}>{id} {title}</Link></li>)}</ul>
         : verdict === "unsettled" ? "a check after the plan's tasks, when it is in the plan's scope" : "no task in the plan"}</dd></div>
       {issue.variantOf === undefined ? null : <div><dt>variant of</dt><dd><Link to={{ page: "run", runId, tab: "issues", item: `issue:${issue.variantOf}` }}>{issue.variantOf}</Link></dd></div>}
     </dl>

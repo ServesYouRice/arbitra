@@ -177,11 +177,18 @@ export function byPlace<T extends { readonly places: readonly PersistedLocation[
   });
 }
 
+export interface RecordNotice { readonly text: string; readonly degraded: boolean }
+
+export function recordNotice(label: string, artifact: RunArtifact<unknown>): RecordNotice | null {
+  if (artifact.state === "loading") return { text: `reading ${label}`, degraded: false };
+  if (artifact.state === "error") return { text: `${label} could not be read${artifact.error === null ? "" : " · " + artifact.error}`, degraded: true };
+  return null;
+}
+
 export interface IssuesData {
   readonly issueSet: RunArtifact<PersistedIssueSet>;
   readonly views: readonly IssueView[];
-  /** The records still loading or unreadable, in words: places, checkers and tasks may show as missing until they load. */
-  readonly pending: readonly string[];
+  readonly notices: Readonly<Record<"findings" | "operations" | "below" | "plan", RecordNotice | null>>;
 }
 
 /**
@@ -230,9 +237,13 @@ export function useIssues(runId: string, overview: RunOverview | null, artifacts
       };
     });
   }, [issueSet.value, findings.value, operations.value, below.value, plan.value, attempts.value, overview, configuration]);
-  const pending = ([["the places and evidence", findings], ["who checked each issue", operations], ["the plan's tasks", plan]] as const)
-    .flatMap(([label, artifact]) => artifact.state === "loading" ? [`reading ${label}`] : artifact.state === "error" ? [`${label} could not be read`] : []);
-  return { issueSet, views, pending };
+  const notices = {
+    findings: recordNotice("the places and evidence", findings),
+    operations: recordNotice("who checked each issue", operations),
+    below: recordNotice("the plan's scope", below),
+    plan: recordNotice("the plan's tasks", plan),
+  };
+  return { issueSet, views, notices };
 }
 
 export type CheckAttempts = ReadonlyMap<string, { readonly modelId: string; readonly level: string | null; readonly attempt: number }>;
