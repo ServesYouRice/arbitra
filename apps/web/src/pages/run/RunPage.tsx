@@ -24,6 +24,7 @@ import { DetailsPanel, type DetailsNavigation } from "./DetailsPanel.js";
 import { stepModels, type PreflightRecord } from "./facts.js";
 import { HowItRanTab } from "./HowItRanTab.js";
 import { IssuePanel } from "./IssuePanel.js";
+import { useIssues } from "./issues.js";
 import { IssuesTab } from "./IssuesTab.js";
 import { NodeDetails } from "./NodeDetails.js";
 import { useNoticeOnStop } from "./notify.js";
@@ -99,6 +100,9 @@ export function RunPage({ runId, tab, item }: { readonly runId: string; readonly
   const issueOrder = useCallback((ids: readonly string[]) => setOrder({ tab: "issues", ids }), []);
   const taskOrder = useCallback((ids: readonly string[]) => setOrder({ tab: "plan", ids }), []);
 
+  const needsIssues = settled && (current === "issues" || selection?.kind === "issue");
+  const issues = useIssues(needsIssues ? runId : null, overview.value, artifacts, refreshKey, eventCount);
+
   if (!known && error !== null) return <section className="surface run-missing">
     <h1 className="page-title">This run could not be opened</h1>
     <p className="prose">{/RUN_ABSENT|_404\b/u.test(error) ? "No run with this ID is recorded by this arbitra. It may have been started by another copy of arbitra, or its folder was removed." : "arbitra could not read this run's records just now. Reload the page to try again."}</p>
@@ -116,7 +120,7 @@ export function RunPage({ runId, tab, item }: { readonly runId: string; readonly
     </section>
     : current === "summary" ? <SummaryTab runId={runId} mode={mode} run={resource} overview={overview.value} artifacts={artifacts} progress={progress} events={events} reason={reason} refreshKey={refreshKey} selectedNode={selectedNode} onSelectNode={selectNode} onSelectIssue={(id) => select({ kind: "issue", id })} onChanged={refresh} />
     : current === "issues" ? listing.loaded && !has(RUN_ARTIFACT_KINDS.canonicalIssues) ? <NotYet runId={runId} state={state ?? overview.value?.state ?? null} what="issues" />
-      : <IssuesTab eventCount={eventCount} runId={runId} overview={overview.value} artifacts={artifacts} refreshKey={refreshKey} selectedId={selection?.kind === "issue" ? selection.id : null} onSelect={(id) => select({ kind: "issue", id })} onOrder={issueOrder} />
+      : <IssuesTab issues={issues} runId={runId} overview={overview.value} selectedId={selection?.kind === "issue" ? selection.id : null} onSelect={(id) => select({ kind: "issue", id })} onOrder={issueOrder} />
     : current === "plan" ? listing.loaded && !has(RUN_ARTIFACT_KINDS.plan) ? <NotYet runId={runId} state={state ?? overview.value?.state ?? null} what="plan" />
       : mode === "audit" ? <PlanTab runId={runId} overview={overview.value} artifacts={artifacts} refreshKey={refreshKey} selectedTask={selection?.kind === "trace" && selection.level === "task" ? selection.id : null} onSelectTask={(id) => select({ kind: "trace", level: "task", id })} onOrder={taskOrder} />
       : <RecordedPlan runId={runId} refreshKey={refreshKey} selected={selection?.kind === "trace" ? selection : null} onSelect={(level, id) => select({ kind: "trace", level, id })} />
@@ -143,7 +147,7 @@ export function RunPage({ runId, tab, item }: { readonly runId: string; readonly
         {node === null ? <p className="state" data-state="unexamined">node {selection.id} is not in this run's graph</p> : <NodeDetails key={node.id} runId={runId} node={node} overview={overview.value} events={events} artifacts={artifacts} onSelect={select} />}
       </DetailsPanel>;
     }
-    if (selection.kind === "issue") return <DetailsPanel resetKey={resetKey} title={`issue ${selection.id}`} onClose={close} navigation={steps("issues", (id) => ({ kind: "issue", id }))}><IssuePanel eventCount={eventCount} key={selection.id} runId={runId} candidateId={selection.id} overview={overview.value} artifacts={artifacts} refreshKey={refreshKey} /></DetailsPanel>;
+    if (selection.kind === "issue") return <DetailsPanel resetKey={resetKey} title={`issue ${selection.id}`} onClose={close} navigation={steps("issues", (id) => ({ kind: "issue", id }))}><IssuePanel issues={issues} eventCount={eventCount} key={selection.id} runId={runId} candidateId={selection.id} overview={overview.value} artifacts={artifacts} refreshKey={refreshKey} /></DetailsPanel>;
     // An Audit's task opens in plain words; the traceability chain stays for Feature and Testing plans, and old links.
     if (selection.kind === "trace" && selection.level === "task" && mode === "audit") return <DetailsPanel resetKey={resetKey} title={`task ${selection.id}`} onClose={close} navigation={steps("plan", (id) => ({ kind: "trace", level: "task", id }))}><TaskPanel key={selection.id} runId={runId} taskId={selection.id} refreshKey={refreshKey} /></DetailsPanel>;
     if (selection.kind === "trace") return <DetailsPanel resetKey={resetKey} title={`${selection.level} ${selection.id}`} onClose={close}><TraceDetails api={apis.artifacts} runId={runId} level={selection.level} id={selection.id} refreshKey={refreshKey} onSelect={(level, id) => select({ kind: "trace", level, id })} /></DetailsPanel>;

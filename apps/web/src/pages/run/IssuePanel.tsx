@@ -7,7 +7,7 @@ import { counted, severityWord } from "../../app/words.js";
 import { CopyButton } from "../../controls/CopyButton.js";
 import { useRunArtifact } from "../../views/issue-board/run-artifacts.js";
 import { stepModels } from "./facts.js";
-import { placeRange, placeText, REVIEW_REJECTION, UNNAMED_CHECK, recordNotice, type RecordNotice, type IssuesData, useCheckAttempts, useIssues, type IssueView } from "./issues.js";
+import { placeRange, placeText, REVIEW_REJECTION, UNNAMED_CHECK, recordNotice, type RecordNotice, type IssuesData, useCheckAttempts, type IssueView } from "./issues.js";
 import { dissentText, NO_REASONS } from "./IssuesTab.js";
 import { attemptLabel, listWords, profileLabel } from "./models.js";
 
@@ -24,10 +24,10 @@ const OUTCOME_WORDS: Readonly<Record<string, string>> = Object.freeze({ CONFIRME
  * reported in its own words (untrusted, shown as text), its evidence, who checked it and why, a second opinion asked
  * before rejecting it, who found it, the task that fixes it, and the recorded codes last.
  */
-export function IssuePanel({ runId, candidateId, overview, artifacts, refreshKey, eventCount }: {
-  readonly runId: string; readonly candidateId: string; readonly overview: RunOverview | null; readonly artifacts: readonly ArtifactDescriptor[]; readonly refreshKey: unknown; readonly eventCount: number;
+export function IssuePanel({ issues, runId, candidateId, overview, artifacts, refreshKey, eventCount }: {
+  readonly issues: IssuesData; readonly runId: string; readonly candidateId: string; readonly overview: RunOverview | null; readonly artifacts: readonly ArtifactDescriptor[]; readonly refreshKey: unknown; readonly eventCount: number;
 }): ReactElement {
-  const { issueSet, views, notices } = useIssues(runId, overview, artifacts, refreshKey, eventCount);
+  const { issueSet, views, notices } = issues;
   if (issueSet.value === null) return <p className="state" data-state={issueSet.state === "error" ? "degraded" : "unexamined"} role={issueSet.state === "loading" ? "status" : undefined}>{issueSet.state === "loading" ? "reading the issue" : "The issues could not be read."}</p>;
   const view = views.find(({ issue }) => issue.candidateId === candidateId);
   if (view === undefined) return <p className="state" data-state="unexamined">This run recorded no issue {candidateId}.</p>;

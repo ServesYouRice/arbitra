@@ -193,14 +193,23 @@ export interface IssuesData {
   readonly notices: Readonly<Record<"findings" | "operations" | "below" | "plan", RecordNotice | null>>;
 }
 
+// The join runs above the tab and panel boundaries. Keep malformed records local to those views.
+function joinIssues(build: () => readonly IssueView[]): { views: readonly IssueView[]; error: string | null } {
+  try {
+    return { views: build(), error: null };
+  } catch (cause) {
+    return { views: [], error: cause instanceof Error ? cause.message : String(cause) };
+  }
+}
+
 /**
  * The records the Issues tab joins: the issue set, the findings with their places and evidence, the verification
  * operations (which attempt checked each issue), the issues below the plan's bar, the plan's tasks, and the
  * verification stage's model attempts, whose model and effort name the checker each issue actually had.
  */
-export function useIssues(runId: string, overview: RunOverview | null, artifacts: readonly ArtifactDescriptor[], refreshKey: unknown, eventCount: number): IssuesData {
+export function useIssues(runId: string | null, overview: RunOverview | null, artifacts: readonly ArtifactDescriptor[], refreshKey: unknown, eventCount: number): IssuesData {
   const { artifacts: api, traces } = useApis();
-  const has = (kind: string) => artifacts.some((artifact) => artifact.kind === kind) ? runId : null;
+  const has = (kind: string) => runId !== null && artifacts.some((artifact) => artifact.kind === kind) ? runId : null;
   const issueSet = useRunArtifact<PersistedIssueSet>(api, runId, RUN_ARTIFACT_KINDS.canonicalIssues, refreshKey);
   const findings = useRunArtifact<readonly PersistedFinding[]>(api, has(RUN_ARTIFACT_KINDS.sourceFindings), RUN_ARTIFACT_KINDS.sourceFindings, refreshKey);
   const operations = useRunArtifact<readonly VerificationOperation[]>(api, has("verification-operations"), "verification-operations", refreshKey);
@@ -208,11 +217,19 @@ export function useIssues(runId: string, overview: RunOverview | null, artifacts
   const plan = useRunArtifact<PersistedPlan>(api, has(RUN_ARTIFACT_KINDS.plan), RUN_ARTIFACT_KINDS.plan, refreshKey);
   const attempts = useCheckAttempts(traces, overview?.executor === "models" ? runId : null, eventCount);
   const configuration = overview?.configuration ?? null;
-  const views = useMemo(() => {
+  const { views, error } = useMemo(() => joinIssues(() => {
     if (issueSet.value === null) return [];
     const byFinding = new Map((findings.value ?? []).map((finding) => [finding.sourceFindingId, finding]));
     const activities = new Map((operations.value ?? []).map(({ candidateId, verification }) => [candidateId, verification]));
     const belowBar = new Set(below.value?.candidateIds ?? []);
+    const tasksByIssue = new Map<string, { id: string; title: string }[]>();
+    for (const { id, title, addresses } of plan.value?.tasks ?? []) {
+      for (const candidateId of new Set(addresses.issues)) {
+        const tasks = tasksByIssue.get(candidateId);
+        if (tasks === undefined) tasksByIssue.set(candidateId, [{ id, title }]);
+        else tasks.push({ id, title });
+      }
+    }
     const models = stepModels(overview);
     const scripted = overview?.executor === "scripted";
     return issueSet.value.issues.map((issue): IssueView => {
@@ -234,7 +251,7 @@ export function useIssues(runId: string, overview: RunOverview | null, artifacts
         issue, verdict, places, groupedPlaces, evidence,
         foundBy: scripted ? ["scripted detectors"] : [...new Set(findersOf(issue.sourceFindingIds).map((finder) => models.get(finder) ?? finder))],
         checkedBy, method: method === "single_model_question" ? null : method,
-        tasks: (plan.value?.tasks ?? []).filter(({ addresses }) => addresses.issues.includes(issue.candidateId)).map(({ id, title }) => ({ id, title })),
+        tasks: tasksByIssue.get(issue.candidateId) ?? [],
         checkStatus: issue.verificationOutcome !== null || checkedBy !== null ? "checked"
           : operations.state === "loading" || operations.state === "error" ? "unknown"
           : issue.disposition === "rejected" ? "reviewers"
@@ -242,14 +259,14 @@ export function useIssues(runId: string, overview: RunOverview | null, artifacts
           : belowBar.has(issue.candidateId) ? "below" : "open",
       };
     });
-  }, [issueSet.value, findings.value, operations.value, operations.state, below.value, below.state, plan.value, attempts.value, overview, configuration]);
+  }), [issueSet.value, findings.value, operations.value, operations.state, below.value, below.state, plan.value, attempts.value, overview, configuration]);
   const notices = {
     findings: recordNotice("the places and evidence", findings),
     operations: recordNotice("who checked each issue", operations),
     below: recordNotice("the plan's scope", below),
     plan: recordNotice("the plan's tasks", plan),
   };
-  return { issueSet, views, notices };
+  return { issueSet: error === null ? issueSet : { value: null, state: "error", error }, views, notices };
 }
 
 export type CheckAttempts = ReadonlyMap<string, { readonly modelId: string; readonly level: string | null; readonly attempt: number }>;

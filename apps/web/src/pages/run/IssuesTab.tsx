@@ -1,12 +1,11 @@
 import "./issues.css";
 import { Fragment, useEffect, useMemo, type KeyboardEvent, type ReactElement } from "react";
-import type { ArtifactDescriptor } from "../../api/artifacts.js";
 import type { RunOverview } from "../../api/runs.js";
 import { Link, useNavigation, useScrollMemory, useViewState } from "../../app/router.js";
 import { counted, SEVERITIES, severityWord, VERDICTS, type Verdict } from "../../app/words.js";
 import { describeSuppressionCandidate, describeUnexaminedSurface, type PersistedIssueSet, type PersistedVote } from "../../views/issue-board/model.js";
 import { stepModels } from "./facts.js";
-import { REVIEW_REJECTION, UNNAMED_CHECK, bySeverity, findText, narrows, NO_FILTER, placeText, shownIssues, useIssues, type IssuesData, type IssueFilter, type IssueView } from "./issues.js";
+import { REVIEW_REJECTION, UNNAMED_CHECK, bySeverity, findText, narrows, NO_FILTER, placeText, shownIssues, type IssuesData, type IssueFilter, type IssueView } from "./issues.js";
 import { listWords } from "./models.js";
 
 /** How many issues a group shows before "Show N more". */
@@ -31,13 +30,13 @@ const GROUP_NOTES: Readonly<Record<Verdict, string>> = Object.freeze({
  * verdict open is part of the address; what the list is narrowed to (severity, disputed, who found it, words) and its
  * order stay as chosen from one verdict to the next.
  */
-export function IssuesTab({ runId, overview, artifacts, refreshKey, eventCount, selectedId, onSelect, onOrder }: {
-  readonly runId: string; readonly overview: RunOverview | null; readonly artifacts: readonly ArtifactDescriptor[]; readonly refreshKey: unknown; readonly eventCount: number;
+export function IssuesTab({ runId, overview, issues, selectedId, onSelect, onOrder }: {
+  readonly runId: string; readonly overview: RunOverview | null; readonly issues: IssuesData;
   readonly selectedId: string | null; readonly onSelect: (candidateId: string) => void;
   /** Told the candidate IDs the open group lists, in its order, whenever they change: the details panel steps through them. */
   readonly onOrder?: (candidateIds: readonly string[]) => void;
 }): ReactElement {
-  const { issueSet, views, notices } = useIssues(runId, overview, artifacts, refreshKey, eventCount);
+  const { issueSet, views, notices } = issues;
   const { route, navigate } = useNavigation();
   const groups = useMemo(() => VERDICTS.map((verdict) => ({ verdict, views: bySeverity(views.filter((view) => view.verdict === verdict)) })), [views]);
   const [filter, setFilter] = useViewState<IssueFilter>(`run:${runId}:issues:filter`, NO_FILTER);

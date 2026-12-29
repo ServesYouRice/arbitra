@@ -173,6 +173,53 @@ describe("the Issues tab", () => {
     expect(screen.getByRole("tabpanel").textContent).not.toContain("left open");
   });
 
+  it("shares parsed issue records while stepping through the list and resets local disclosures", async () => {
+    stubBrowser();
+    stubControlPlane(routes());
+    visit("?run=run-1&view=issues");
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      const records = new Set([ISSUE_SET, FINDINGS, PLAN, CONTENT["verification-operations"], CONTENT["verification-below-plan-scope"]].map((record) => JSON.stringify(record)));
+      const reads = (): number => parse.mock.calls.filter(([text]) => records.has(text)).length;
+      render(<App />);
+      await screen.findByText(/src\/roles.ts:40/, { selector: ".issue-row__place" });
+      await screen.findByText(/all in the plan/);
+      const initial = reads();
+      expect(initial).toBeGreaterThan(0);
+      fireEvent.click(screen.getByRole("button", { name: "Role check missing on update" }));
+      const first = await screen.findByRole("complementary", { name: "details · issue C-crit" });
+      await within(first).findByText(/TASK-001 Enforce the role guard/);
+      fireEvent.click(within(first).getByText("Recorded codes"));
+      for (const id of ["C-med", "C-var"]) {
+        fireEvent.click(screen.getByRole("button", { name: "Next →" }));
+        const panel = await screen.findByRole("complementary", { name: "details · issue " + id });
+        await within(panel).findByText(/TASK-002 Bound the retry loop/);
+        expect(within(panel).getByText("Recorded codes").closest("details")?.open).toBe(false);
+      }
+      expect(reads()).toBe(initial);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it("keeps run navigation available if the shared issue join fails", async () => {
+    stubBrowser();
+    stubControlPlane(routes(artifactRoutes("run-1", { ...CONTENT, "canonical-issues": { issues: {} } })));
+    visit("?run=run-1&view=issues");
+    render(<App />);
+    await screen.findByText(/could not be shown|The issues could not be read/);
+    expect(screen.getByRole("navigation", { name: "run views" })).toBeTruthy();
+  });
+
+  it("does not load issue records on Activity until an issue is selected", async () => {
+    stubBrowser();
+    const calls = stubControlPlane(routes());
+    visit("?run=run-1&view=activity");
+    render(<App />);
+    await screen.findByRole("heading", { name: /recorded artifacts/ });
+    expect(calls.filter((call) => /artifacts\/artifact%3A(canonical-issues|source-findings|verification-operations|verification-below-plan-scope)/.test(call))).toEqual([]);
+  });
+
   it("says an issue no model checked is in a task, not that it is fixed or unplanned", async () => {
     // Review of December 12, 2026 (finding 9): a scripted run's unchecked issues, all in tasks, read "not planned", and
     // the details said "fixed by" before anything was carried out.
