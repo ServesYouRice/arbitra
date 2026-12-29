@@ -123,7 +123,7 @@ export function RunPage({ runId, tab, item }: { readonly runId: string; readonly
       : <IssuesTab issues={issues} runId={runId} overview={overview.value} selectedId={selection?.kind === "issue" ? selection.id : null} onSelect={(id) => select({ kind: "issue", id })} onOrder={issueOrder} />
     : current === "plan" ? listing.loaded && !has(RUN_ARTIFACT_KINDS.plan) ? <NotYet runId={runId} state={state ?? overview.value?.state ?? null} what="plan" />
       : mode === "audit" ? <PlanTab runId={runId} overview={overview.value} artifacts={artifacts} refreshKey={refreshKey} selectedTask={selection?.kind === "trace" && selection.level === "task" ? selection.id : null} onSelectTask={(id) => select({ kind: "trace", level: "task", id })} onOrder={taskOrder} />
-      : <RecordedPlan runId={runId} refreshKey={refreshKey} selected={selection?.kind === "trace" ? selection : null} onSelect={(level, id) => select({ kind: "trace", level, id })} />
+      : <RecordedPlan runId={runId} overview={overview.value} refreshKey={refreshKey} selected={selection?.kind === "trace" ? selection : null} onSelect={(level, id) => select({ kind: "trace", level, id })} />
     : current === "results" ? <ResultsTab runId={runId} planned={has(RUN_ARTIFACT_KINDS.plan)} />
     : current === "how-it-ran" ? <HowItRanTab runId={runId} mode={mode} run={resource} overviewRead={overview} onRetry={refresh} progress={progress} events={events} artifacts={artifacts} refreshKey={refreshKey} selectedNode={selectedNode} onSelectNode={selectNode} />
     : current === "requirements" ? <FeatureView api={apis.requirements} artifactApi={apis.artifacts} runId={runId} run={resource} artifacts={artifacts} refreshKey={refreshKey} onDecided={refresh} />

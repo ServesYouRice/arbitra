@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OWNER_ASKED_MS, type HumanCheckpointResource, type PlanQuestionsCheckpointResource, type RunOwner } from "../../src/api/runs.js";
 import { App } from "../../src/app/App.js";
-import { ARTIFACT_CONTENT } from "../views/fixtures.js";
+import { ARTIFACT_CONTENT, plan as recordedPlan } from "../views/fixtures.js";
 import { address, json, pressable, stubBrowser, stubControlPlane, visit } from "../support.js";
 import { artifactRoutes, BALANCED_WORKFLOW, discoveryProgress, EMPTY_TRACES, FEATURE_WORKFLOW, finishedProgress, metrics, MODEL_CONFIGURATION, modelOverview, overview, resource } from "./fixtures.js";
 
@@ -185,6 +185,29 @@ describe("the run page", () => {
       expect(await within(plan).findByText(/The plan was not saved: write failed/)).toBeTruthy();
     }
     expect(calls.filter((call) => call === "POST /handoff/runs/run-1")).toHaveLength(2);
+  });
+
+  it.each([
+    ["feature", "question", "Draft plan"], ["testing", "question", "Draft plan"],
+    ["feature", "blocked", "Draft plan"], ["testing", "review", "Draft plan"],
+    ["feature", "scripted", "The plan is ready"], ["testing", "ready", "The plan is ready"],
+    ["feature", "overview unavailable", "Draft plan"],
+  ] as const)("labels the %s plan for %s", async (mode, condition, title) => {
+    stubBrowser();
+    const workflow = mode === "feature" ? FEATURE_WORKFLOW : { id: "testing-plan", nodes: [], edges: [] };
+    const state = condition === "blocked" ? "BLOCKED" : "COMPLETED";
+    const plan = condition === "question" || condition === "overview unavailable" ? recordedPlan : { ...recordedPlan, unresolvedQuestions: [] };
+    stubControlPlane({
+      "GET /runs/run-1": resource({ workflow, state }),
+      "GET /runs/run-1/overview": condition === "overview unavailable" ? json({}, 503) : overview({ mode, state, workflowId: workflow.id, executor: condition === "scripted" ? "scripted" : "models",
+        gate: condition === "review" ? { status: "failed", reasons: ["blocking_critic_feedback"] } : { status: "passed", reasons: [] } }),
+      "GET /handoff/runs/run-1": { saved: [] }, ...artifactRoutes("run-1", { ...ARTIFACT_CONTENT, "plan-ir": plan }),
+    });
+    visit("?run=run-1&view=plan");
+    render(<App />);
+    const card = await screen.findByRole("region", { name: /plan .*1 task for 1 issue/i });
+    expect(card.textContent).toContain(title);
+    expect(card.textContent?.includes("Scripted example · no model verification")).toBe(condition === "scripted");
   });
 
   it("shows a plan saved before as saved, after a reload", async () => {

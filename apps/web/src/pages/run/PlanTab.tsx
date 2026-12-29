@@ -53,10 +53,8 @@ export function PlanTab({ runId, overview, artifacts, refreshKey, selectedTask, 
   const asking = blocked.value?.checkpoints.some((checkpoint) => checkpoint.kind === "plan-questions" && checkpoint.status === "pending") === true;
   useScrollMemory(`run:${runId}:plan`, plan.value !== null && outline.value !== null);
   if (plan.value === null) return <p className="state" data-state={plan.state === "error" ? "degraded" : "unexamined"} role={plan.state === "loading" ? "status" : undefined}>{plan.state === "loading" ? "reading the plan" : `The plan could not be read${plan.error === null ? "" : ` (${plan.error})`}.`}</p>;
-  const questions = plan.value.unresolvedQuestions.filter(({ blocking }) => blocking).length;
-  const draft = isDraftPlan({ state: overview?.state ?? null, questions, reasons: overview?.gate?.reasons ?? [] });
   return <div className="summary plan-tab">
-    <PlanCard runId={runId} plan={plan.value} questions={questions} draft={draft} onPlanTab scripted={overview?.executor === "scripted"} />
+    <TabPlanCard runId={runId} plan={plan.value} overview={overview} />
     {results.error === null ? null : <p className="state" data-state="degraded" role="alert">
       The results could not be read. {results.value === null ? "Progress is unknown." : "Progress below is from the last successful read."} ({results.error})
     </p>}
@@ -70,12 +68,18 @@ export function PlanTab({ runId, overview, artifacts, refreshKey, selectedTask, 
   </div>;
 }
 
+function TabPlanCard({ runId, plan, overview }: { readonly runId: string; readonly plan: PersistedPlan; readonly overview: RunOverview | null }): ReactElement {
+  const questions = plan.unresolvedQuestions.filter(({ blocking }) => blocking).length;
+  const draft = isDraftPlan({ state: overview?.state ?? null, questions, reasons: overview?.gate?.reasons ?? [] });
+  return <PlanCard runId={runId} plan={plan} questions={questions} draft={draft} onPlanTab scripted={overview?.executor === "scripted"} />;
+}
+
 /** A Feature or Testing run's plan: the same hand-over card, then the plan as recorded, with its traceability. */
-export function RecordedPlan({ runId, refreshKey, selected, onSelect }: { readonly runId: string; readonly refreshKey: unknown; readonly selected: { readonly level: TraceLevel; readonly id: string } | null; readonly onSelect: (level: TraceLevel, id: string) => void }): ReactElement {
+export function RecordedPlan({ runId, overview, refreshKey, selected, onSelect }: { readonly runId: string; readonly overview: RunOverview | null; readonly refreshKey: unknown; readonly selected: { readonly level: TraceLevel; readonly id: string } | null; readonly onSelect: (level: TraceLevel, id: string) => void }): ReactElement {
   const { artifacts: api } = useApis();
   const plan = useRunArtifact<PersistedPlan>(api, runId, RUN_ARTIFACT_KINDS.plan, refreshKey).value;
   return <div className="summary plan-tab">
-    {plan === null ? null : <PlanCard runId={runId} plan={plan} questions={plan.unresolvedQuestions.filter(({ blocking }) => blocking).length} onPlanTab />}
+    {plan === null ? null : <TabPlanCard runId={runId} plan={plan} overview={overview} />}
     <PlanView api={api} runId={runId} refreshKey={refreshKey} selected={selected} onSelect={onSelect} />
   </div>;
 }

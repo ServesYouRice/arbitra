@@ -25,7 +25,7 @@ export function isDraftPlan({ state, questions, reasons }: { readonly state: str
  * find in the code, and the request to copy. On the Plan tab it renders as a compact action row so the first task stays
  * above the fold. Saved, the save button is gone, so a second click cannot write a second folder.
  */
-export function PlanCard({ runId, plan, questions, onPlanTab = false, draft = false, scripted = false }: { readonly runId: string; readonly plan: PersistedPlan; readonly questions: number; readonly onPlanTab?: boolean; readonly draft?: boolean; readonly scripted?: boolean }): ReactElement {
+export function PlanCard({ runId, plan, questions, onPlanTab = false, draft, scripted }: { readonly runId: string; readonly plan: PersistedPlan; readonly questions: number; readonly onPlanTab?: boolean; readonly draft: boolean; readonly scripted: boolean }): ReactElement {
   const { runs } = useApis();
   const [version, setVersion] = useState(0);
   // An event may reload the same plan as a fresh object. Only a content change invalidates the folder choice.
