@@ -40,7 +40,7 @@ function openPanel(record: ShortSummaryRecord | null, events: readonly RunEvent[
   stubControlPlane({ ...artifactRoutes("run-1", contents), "GET /settings": SETTINGS, "POST /helper/runs/run-1/short-summary": { status: "writing" } });
   const artifacts = Object.keys(contents).map((kind) => ({ artifactId: `artifact:${kind}`, kind, mediaType: "application/json", bytes: 256, redacted: true as const }));
   const panel = (next: readonly RunEvent[]) => <ApiProvider><NavigationProvider renderLeave={() => null}>
-    <ShortSummary runId="run-1" overview={overview()} artifacts={artifacts} events={next} refreshKey={0} onSelectIssue={() => undefined} onChanged={onChanged} />
+    <ShortSummary recordsReady runId="run-1" overview={overview()} artifacts={artifacts} events={next} refreshKey={0} onSelectIssue={() => undefined} onChanged={onChanged} />
   </NavigationProvider></ApiProvider>;
   const view = render(panel(events));
   return { replay: (next: readonly RunEvent[]) => view.rerender(panel(next)), onChanged };
@@ -150,4 +150,31 @@ it("disables summary requests when settings cannot identify the recipient", asyn
   const button = await screen.findByRole("button", { name: "Write two sentences for each" });
   await screen.findByText(/could not load the helper model/iu);
   expect(button).toHaveProperty("disabled", true);
+});
+
+it.each(["loading", "failed"])("reads a %s short summary without requesting a new one", async (state) => {
+  const route = "GET /runs/run-1/artifacts/artifact%3Ashort-summary";
+  const resource = artifactRoutes("run-1", { "short-summary": written })[route];
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  let reads = 0;
+  const calls = open(written, { [route]: async () => {
+    if (++reads === 1) {
+      if (state === "failed") return json({ message: "offline" }, 503);
+      await pending;
+    }
+    return resource;
+  } });
+  const worry = within(await screen.findByRole("region", { name: "Worry about first" }));
+  expect(worry.queryByRole("button", { name: /^Write/u })).toBeNull();
+  if (state === "loading") {
+    await worry.findByText("Reading the short summary…");
+    release();
+  } else {
+    await worry.findByText(/The short summary could not be read/u);
+    fireEvent.click(worry.getByRole("button", { name: "Read it again" }));
+  }
+  await worry.findByText(/GPT-6\.2 Sol through Codex's reading/u);
+  expect(calls).not.toContain("POST /helper/runs/run-1/short-summary");
+  expect(reads).toBe(state === "failed" ? 2 : 1);
 });

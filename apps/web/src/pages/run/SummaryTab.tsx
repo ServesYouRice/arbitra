@@ -386,7 +386,7 @@ function AuditDone(props: SummaryProps): ReactElement {
   </>;
   const needsSection = <NeedsYou runId={runId} questions={questions} confirmed={confirmed} reasons={reasons} />;
   return <>
-    <ShortSummary runId={runId} overview={overview} artifacts={artifacts} events={props.events} refreshKey={refreshKey} onSelectIssue={props.onSelectIssue} onChanged={props.onChanged} />
+    <ShortSummary recordsReady={props.recordsLoaded && props.recordsError === null} runId={runId} overview={overview} artifacts={artifacts} events={props.events} refreshKey={refreshKey} onSelectIssue={props.onSelectIssue} onChanged={props.onChanged} />
     {attentionFirst ? <>{needsSection}{planSection}</> : <>{planSection}{needsSection}</>}
     <IssueCounts runId={runId} />
     <Missed confirmed={confirmed} />
