@@ -1,3 +1,4 @@
+import { windowsProgram } from "@arbitra/providers/windows-programs.js";
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { delimiter, join } from "node:path";
@@ -61,7 +62,7 @@ export function keepAwakeCommand(platform: NodeJS.Platform, pid: number, find: (
       "Add-Type -Namespace Arbitra -Name Power -MemberDefinition '[System.Runtime.InteropServices.DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint flags);'",
       `if ([Arbitra.Power]::SetThreadExecutionState([uint32]${ES_CONTINUOUS_SYSTEM_REQUIRED}) -eq 0) { exit 3 }`,
       `Wait-Process -Id ${pid}`].join("\n");
-    return { command: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], tool: "SetThreadExecutionState", stdin: false };
+    return { command: windowsProgram("powershell.exe"), args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], tool: "SetThreadExecutionState", stdin: false };
   }
   return { unavailable: `arbitra cannot keep a ${platform} computer from sleeping during a run` };
 }

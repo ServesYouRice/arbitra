@@ -9,7 +9,7 @@ vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   const spawnSync = (...input: Parameters<typeof actual.spawnSync>) => {
     const result = actual.spawnSync(...input);
-    return input[0] === "taskkill" && taskkill.reported !== null ? { ...result, ...taskkill.reported } : result;
+    return input[0].endsWith("\\System32\\taskkill.exe") && taskkill.reported !== null ? { ...result, ...taskkill.reported } : result;
   };
   return { ...actual, spawnSync };
 });

@@ -48,7 +48,7 @@ describe("keeping the computer awake while a run is live", () => {
     expect(keepAwakeCommand("linux", 4321, () => "/usr/bin/systemd-inhibit")).toEqual({ command: "/usr/bin/systemd-inhibit",
       args: ["--what=idle:sleep", "--who=arbitra", "--why=an arbitra run is live", "--mode=block", "sh", "-c", "read -r _ || true"], tool: "systemd-inhibit", stdin: true });
     const windows = keepAwakeCommand("win32", 4321, () => null);
-    expect(windows).toMatchObject({ command: "powershell.exe", tool: "SetThreadExecutionState", stdin: false });
+    expect(windows).toMatchObject({ command: expect.stringMatching(/^[a-z]:\\.*\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/iu), tool: "SetThreadExecutionState", stdin: false });
     const script = "args" in windows ? windows.args.at(-1) ?? "" : "";
     expect(script).toContain("SetThreadExecutionState([uint32]2147483649)");
     expect(script).toContain("Wait-Process -Id 4321");
@@ -171,4 +171,15 @@ describe("a run on a host", () => {
     await expect(answered).resolves.toEqual({ answer: "ok" });
     expect(sleptSpans([])).toEqual([]);
   });
+});
+
+it.each([undefined, "", "relative", "C:relative", "\\rooted", "D:\\System Root"])("spawns only system PowerShell with SystemRoot %s", (root) => {
+  vi.stubEnv("SystemRoot", root);
+  try {
+    const fake = fakeHost("win32");
+    const release = new ProcessKeepAwake(fake.host).hold();
+    release();
+    const base = root === "D:\\System Root" ? root : "C:\\Windows";
+    expect(fake.spawned.map(({ command }) => command)).toEqual([base + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"]);
+  } finally { vi.unstubAllEnvs(); }
 });

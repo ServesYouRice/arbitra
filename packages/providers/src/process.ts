@@ -1,3 +1,4 @@
+import { windowsProgram } from "./windows-programs.js";
 import { execFile, spawn, spawnSync, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import type { Socket } from "node:net";
@@ -170,7 +171,7 @@ async function endTree(tree: ProcessTree): Promise<void> {
   if (process.platform === "win32") {
     if (tree.exitedAt === null) {
       // Bounded: this blocks the event loop, and a taskkill that hangs would otherwise stop every timer, cancellation and run in the process.
-      const result = spawnSync("taskkill", ["/pid", String(tree.root), "/T", "/F"], { windowsHide: true, stdio: "ignore", timeout: 10_000 });
+      const result = spawnSync(windowsProgram("taskkill.exe"), ["/pid", String(tree.root), "/T", "/F"], { windowsHide: true, stdio: "ignore", timeout: 10_000 });
       // 128: a process it named was gone by then, the leader having exited since or a descendant while the tree was
       // walked (seen on Windows 11, October 2026). On any other failure the leader at least is ended.
       if (result.error !== undefined || (result.status !== 0 && result.status !== 128)) { tree.failed = true; signal(tree.root, "SIGKILL"); }
@@ -288,7 +289,7 @@ function windowsProcessTable(): Promise<string[] | null> {
   const look = "try { Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) $(if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } else { '-' })\" } } catch { '!' }; '.'";
   let reader = windowsTableReader;
   if (reader === null) {
-    const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "-"], { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+    const child = spawn(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", "-"], { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
     const started: WindowsTableReader = { child, waiting: [], lines: [], partial: "", close: () => {
       if (windowsTableReader === started) windowsTableReader = null;
       clearTimeout(started.idle); child.kill();

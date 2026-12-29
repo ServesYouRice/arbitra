@@ -1,3 +1,4 @@
+import { windowsProgram } from "@arbitra/providers/windows-programs.js";
 import { linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { homedir, hostname, uptime } from "node:os";
@@ -347,7 +348,6 @@ const HASHED = "sha256:";
 function hashed(machine: string): string { return `${HASHED}${createHmac("sha256", machine).update("arbitra run lease").digest("hex")}`; }
 
 const ASK_AGAIN_SECONDS = 60;
-const windowsProgram = (name: string): string => `${process.env["SystemRoot"] ?? "C:\\Windows"}\\System32\\${name}`;
 
 /** The computer this process runs on. */
 const HERE = new LeaseComputer();
