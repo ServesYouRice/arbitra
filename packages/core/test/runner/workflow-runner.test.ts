@@ -301,3 +301,31 @@ it.each([0, 1, 2])("records actual discovery execution on resume with %i missing
     expect(events).toMatchObject([{ t: "node_dispatched" }, { t: "node_completed", replayed: !removed.includes(id) }]);
   }
 });
+
+it("keeps traversal and fan-in activity IDs independent of locale and edge listing order", async () => {
+  const graph = stagedGraph();
+  const edges = graph.edges.map((edge) => ({ ...edge, id: ({ "r-a": "ch-out", "r-b": "d-out", "a-m": "ch", "b-m": "d" } as Record<string, string>)[edge.id] ?? edge.id }));
+  const plan = async (listed: RunnerGraph["edges"]) => {
+    const storage = new MemoryRuntimeStorage();
+    await storage.save("ordered", { graph: { ...graph, edges: listed }, config: { runId: "ordered", concurrencyLimit: 1 } });
+    return createRunner(storage, async () => null).planResume("ordered");
+  };
+  const original = String.prototype.localeCompare;
+  const collate = (reverse: boolean) => function (this: string, other: string): number {
+    const a = String(this);
+    return (a < other ? -1 : a > other ? 1 : 0) * (reverse ? -1 : 1);
+  };
+  try {
+    String.prototype.localeCompare = collate(false);
+    const baseline = await plan(edges);
+    String.prototype.localeCompare = collate(true);
+    const alternate = await plan(edges);
+    const reordered = await plan([...edges].reverse());
+    String.prototype.localeCompare = original;
+    expect(baseline.map(({ nodeId }) => nodeId)).toEqual(["read", "find-a", "find-b", "merge", "plan"]);
+    expect(alternate).toEqual(baseline);
+    expect(reordered).toEqual(baseline);
+  } finally {
+    String.prototype.localeCompare = original;
+  }
+});

@@ -1,3 +1,4 @@
+import { WorkflowRunner } from "@arbitra/core/runner/workflow-runner.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -169,4 +170,15 @@ describe("saved graph dispatch", () => {
     await rm(join(state, "workflows", "versions", "tamper-audit"), { recursive: true });
     await expect(orchestrator().resume(run.runId)).rejects.toThrow("WORKFLOW_GRAPH_VERSION_ABSENT");
   });
+});
+
+it("preserves the three-finder consensus activity ID with incoming edges a-c, b-c, c-c", async () => {
+  const graph = { ...AUDIT_THREE_FINDERS_GRAPH, edges: [...AUDIT_THREE_FINDERS_GRAPH.edges].reverse() };
+  const unexpected = async (): Promise<never> => { throw new Error("Planning must not execute activities"); };
+  const runner = new WorkflowRunner({
+    definitions: { load: async () => ({ graph, config: { runId: "preset", concurrencyLimit: 1 } }), save: unexpected },
+    journal: { append: unexpected }, artifacts: { put: unexpected, get: unexpected }, executors: {}, loadRecords: async () => [],
+  });
+  const plan = await runner.planResume("preset");
+  expect(plan.find(({ nodeId }) => nodeId === "consensus")?.activityId).toBe("21fa5bc506e5e5028b30944f9fa63c06881083c86a07516ffd2dc63bc0f6cc6c");
 });

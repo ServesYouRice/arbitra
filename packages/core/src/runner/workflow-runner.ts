@@ -236,6 +236,11 @@ function normaliseDefinition(graph: RunnerGraph, config: RunnerConfig): StoredRu
   return { graph, config: { runId: config.runId, concurrencyLimit } };
 }
 
+// Both traversal and the incoming array in activity identity must use the same fixed order.
+function compareEdges(left: RunnerEdge, right: RunnerEdge): number {
+  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+}
+
 function buildGraphPlan(graph: RunnerGraph, runId: string): {
   order: string[];
   nodes: ReadonlyMap<string, RunnerNode>;
@@ -259,7 +264,7 @@ function buildGraphPlan(graph: RunnerGraph, runId: string): {
     if (!nodes.has(nodeId)) throw new Error(`Edge targets unknown node ${nodeId}`);
     reachable.add(nodeId);
     order.push(nodeId);
-    for (const edge of [...(outgoing.get(nodeId) ?? [])].sort((a, b) => a.id.localeCompare(b.id))) queue.push(edge.to);
+    for (const edge of [...(outgoing.get(nodeId) ?? [])].sort(compareEdges)) queue.push(edge.to);
   }
   const predecessors = new Map(order.map((nodeId) => [nodeId, [] as string[]]));
   const incomingEdges = new Map(order.map((nodeId) => [nodeId, [] as RunnerEdge[]]));
@@ -277,7 +282,7 @@ function buildGraphPlan(graph: RunnerGraph, runId: string): {
     if (visiting.has(nodeId)) throw new Error("Reachable workflow graph contains a cycle");
     visiting.add(nodeId);
     const node = required(nodes.get(nodeId), `Unknown node ${nodeId}`);
-    const edges = [...required(incomingEdges.get(nodeId), "Missing incoming edges")].sort((a, b) => a.id.localeCompare(b.id));
+    const edges = [...required(incomingEdges.get(nodeId), "Missing incoming edges")].sort(compareEdges);
     const id = activityId(runId, nodeId, "workflow_node", {
       graphSchemaVersion: graph.schemaVersion,
       node,
