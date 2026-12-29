@@ -316,6 +316,38 @@ describe("the run page", () => {
     expect(screen.getByRole("heading", { level: 1, name: "fixture · audit" })).toBeTruthy();
   });
 
+  it.each([
+    ["RUNNING", true, "Cancel"], ["RUNNING", false, "Resume"],
+    ["SUSPENDED_BUDGET", false, "raise"], ["SUSPENDED_BUDGET", false, "Resume"],
+  ] as const)("waits for settings on %s (live %s) before offering %s", async (state, live, action) => {
+    stubBrowser();
+    let finish: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { finish = resolve; });
+    let recovered = false;
+    const calls = stubControlPlane({
+      "GET /runs/run-1": resource({ state, resumable: true }),
+      "GET /runs/run-1/overview": async () => {
+        if (!recovered) { await held; return json({}, 503); }
+        return overview({ state, live, configuration: action === "raise" ? { workflow: { modelExecution: { maximumTokens: 2000000 } } } : null });
+      },
+      ...artifactRoutes("run-1", {}),
+    });
+    visit("?run=run-1&view=activity");
+    render(<App />);
+    const header = (await screen.findByText("reading the run's settings")).closest("header") as HTMLElement;
+    await waitFor(() => expect(header.querySelector(".chip")?.textContent).toBe(state === "RUNNING" ? "running" : "paused at its token limit"));
+    const actions = () => within(header).queryAllByRole("button", { name: /^(Cancel|Resume|Raise .* and resume)$/ });
+    expect.soft(actions()).toHaveLength(0);
+    await act(async () => { finish(); await held; });
+    await within(header).findByText(/^The run's settings could not be read/);
+    expect.soft(actions()).toHaveLength(0);
+    recovered = true;
+    fireEvent.click(within(header).getByText("Retry settings"));
+    expect(await within(header).findByRole("button", { name: action === "raise" ? /^Raise .* and resume$/ : action })).toBeTruthy();
+    expect(actions()).toHaveLength(1);
+    expect(calls.some((call) => call.startsWith("POST"))).toBe(false);
+  });
+
   it("opens the tab without the run's settings when they cannot be read, and says so in words", async () => {
     stubBrowser();
     stubControlPlane({ "GET /runs/run-1": resource(), "GET /runs/run-1/overview": () => new Response("{}", { status: 503 }), ...artifactRoutes("run-1") });

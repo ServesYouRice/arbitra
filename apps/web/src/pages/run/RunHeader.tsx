@@ -53,8 +53,9 @@ export function RunHeader({ runId, mode, resource, overview, overviewError = nul
   };
   // A working state that this arbitra is not executing: run elsewhere (such as the CLI) or interrupted when its
   // process stopped. Cancel cannot reach it; resume is the way on, and the Summary says why.
-  const elsewhere = isActive(state) && overview !== null && !overview.live;
-  const cancellable = isActive(state) && !elsewhere;
+  const live = overview?.live ?? null;
+  const elsewhere = isActive(state) && live === false;
+  const cancellable = isActive(state) && live === true;
   const [confirming, setConfirming] = useState(false);
   const keep = useRef<HTMLButtonElement>(null);
   // A cancel asked for and not confirmed does not outlive the working state it was asked in.
@@ -72,7 +73,8 @@ export function RunHeader({ runId, mode, resource, overview, overviewError = nul
   useEffect(() => { if (taking) leave.current?.focus(); }, [taking]);
   // The server says `resumable` of every run that is not done; whether resuming a failed one can help is in its reason.
   const helps = state !== "FAILED" || failureWords(reason ?? overview?.reason ?? null, mode).resumable;
-  const resumable = resource?.resumable === true && state !== null && helps && (elsewhere || ["CANCELLED", "FAILED", "SUSPENDED_BUDGET", "SUSPENDED_RATE_LIMIT"].includes(state));
+  const resumable = resource?.resumable === true && state !== null && helps &&
+    (elsewhere || (state === "SUSPENDED_BUDGET" && overview !== null) || ["CANCELLED", "FAILED", "SUSPENDED_RATE_LIMIT"].includes(state));
   // A finished run, or a failed one that a resume would only repeat, goes on as a new run with its settings.
   const again = state === "COMPLETED" || (state === "FAILED" && !helps);
   // A run paused on its token budget goes on only with a higher limit; everything it has charged stays charged.
@@ -110,7 +112,10 @@ export function RunHeader({ runId, mode, resource, overview, overviewError = nul
         <button className="button" disabled={busy} ref={leave} type="button" onClick={() => setTakingFrom(null)}>Leave it</button>
       </div>
     </div>}
-    {!errorInTab && overview === null && overviewError !== null ? <Problem detail={overviewError}>The run's settings could not be read, so its project, models and times are missing here. Reload the page to try again.</Problem> : null}
+    {!errorInTab && overview === null && overviewError !== null ? <div>
+      <Problem detail={overviewError}>The run's settings could not be read, so its project, models and times are missing here.</Problem>
+      <button className="button" type="button" onClick={onChanged}>Retry settings</button>
+    </div> : null}
     {streamError === null ? null : <Problem detail={streamError}>{streamError === "RUN_EVENT_STREAM_UNAVAILABLE"
       ? "Live updates stopped. Reconnecting automatically…"
       : "Live updates stopped, so this page may be behind the run. Reload it to see where the run stands."}</Problem>}
