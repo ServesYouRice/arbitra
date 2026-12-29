@@ -125,3 +125,17 @@ function file(path: string, content: string, modifiedAt?: string) {
     ...(modifiedAt === undefined ? {} : { modifiedAt }),
   };
 }
+
+it("counts only included hotspot paths while preserving historical rankings", () => {
+  const gitLog = fixtureSnapshot.gitLog + "\ndeleted.ts\nold-name.ts\ndist/ignored.js";
+  const files = [file("apps/api/src/auth.ts", ""), file("new-name.ts", ""), { ...file("dist/ignored.js", ""), ignored: true }];
+  const config = { configuredExclusions: [], gate: {
+    riskCategory: "low" as const, securitySensitiveSurfaceCount: 0, migrationInvolvement: false, architectureBreadth: 1,
+    testingComplexity: 1, instructionRiskDensity: 0, userSelectedThoroughness: null, configuredModelCount: 2, budget: null,
+  } };
+  const result = preflight({ ...fixtureSnapshot, gitLog, files }, config);
+  expect(result.intensity.inputs.hotspotDensity).toBe(0.5);
+  expect(result.hotspots).toEqual(rankHotspots(gitLog));
+  expect(preflight({ ...fixtureSnapshot, gitLog, files: [] }, config).intensity.inputs.hotspotDensity).toBe(0);
+  expect(() => complexityGate({ ...result.intensity.inputs, hotspotDensity: 1.1 })).toThrow("INVALID_COMPLEXITY_DENSITY");
+});

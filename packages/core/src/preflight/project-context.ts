@@ -85,13 +85,15 @@ export function preflight(snapshot: PreflightSnapshot, config: PreflightConfig):
   const hotspots = rankHotspots(snapshot.gitLog);
   const modules = approximateModules(snapshot.files);
   const includedFiles = snapshot.files.filter(({ ignored }) => ignored !== true);
+  const includedPaths = new Set(includedFiles.map(({ path }) => path));
+  const includedHotspots = hotspots.filter(({ path }) => includedPaths.has(path));
   const intensity = complexityGate({
     ...config.gate,
     scopeSize: includedFiles.reduce((total, file) => total + file.size, 0),
     fileCount: includedFiles.length,
     languageCount: Object.keys(projectContext.languages).length,
     serviceCount: projectContext.likelyServices.length,
-    hotspotDensity: includedFiles.length === 0 ? 0 : hotspots.length / includedFiles.length,
+    hotspotDensity: includedFiles.length === 0 ? 0 : includedHotspots.length / includedFiles.length,
   });
   return Object.freeze({ projectContext, hotspots, modules, intensity });
 }
