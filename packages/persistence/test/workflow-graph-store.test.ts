@@ -1,7 +1,8 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as durability from "../src/fsync.js";
 import { WorkflowGraphStore } from "../src/workflow-graph-store.js";
 
 const roots: string[] = [];
@@ -43,4 +44,40 @@ describe("workflow graph store", () => {
     await writeFile(recordPath, JSON.stringify({ ...stored, graphId: "other" }));
     await expect(graphs.versions("g")).rejects.toThrow("INVALID_WORKFLOW_GRAPH_RECORD");
   });
+});
+
+it("syncs the body before publishing the version and finishes syncing its directories on retry", async () => {
+  const { root, store: graphs } = await store();
+  const input = { graphId: "reviewed", graph: { id: "reviewed" }, parentVersion: null, authorizations: [] };
+  const versions = join(root, "versions");
+  const directory = join(versions, input.graphId);
+  const path = join(directory, WorkflowGraphStore.versionOf(input.graph) + ".json");
+  const events: string[] = [];
+  const sync = durability.syncDirectory;
+  let first = true;
+  const spy = vi.spyOn(durability, "syncDirectory").mockImplementation(async (dir, opener) => {
+    if (dir === join(root, "artifacts") && first) await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+    if (dir === directory) {
+      expect(await readFile(path, "utf8")).toContain(input.graphId);
+      if (first) {
+        first = false;
+        throw Object.assign(new Error("directory sync failed"), { code: "EIO" });
+      }
+    }
+    await sync(dir, opener);
+    events.push(dir);
+  });
+  try {
+    await expect(graphs.save(input)).rejects.toMatchObject({ code: "EIO" });
+    expect(events[0]).toBe(join(root, "artifacts"));
+    events.length = 0;
+    const retry = await graphs.save(input);
+    expect(retry.created).toBe(false);
+    expect(retry.record.savedAt).toBe("2026-01-01T00:00:00.000Z");
+    expect(events).toEqual([join(root, "artifacts"), directory, versions, root]);
+    events.length = 0;
+    const other = await graphs.save({ ...input, graphId: "other" });
+    expect(other.created).toBe(true);
+    expect(events.slice(0, 3)).toEqual([join(root, "artifacts"), join(versions, "other"), versions]);
+  } finally { spy.mockRestore(); }
 });

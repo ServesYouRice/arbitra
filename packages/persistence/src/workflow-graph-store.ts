@@ -1,5 +1,6 @@
 import { link, mkdir, open, readdir, readFile, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { syncDirectory } from "./fsync.js";
 import { ArtifactStore, contentAddress, type ArtifactRef } from "./artifact-store.js";
 
 /**
@@ -54,7 +55,13 @@ export class WorkflowGraphStore {
       schemaVersion: 1, graphId: input.graphId, version: ref.hash, parentVersion: input.parentVersion,
       savedAt: this.#now(), authorizations: Object.freeze([...new Set(input.authorizations)].sort()), ref,
     });
-    const created = await createOnce(this.#recordPath(input.graphId, ref.hash), stored);
+    const path = this.#recordPath(input.graphId, ref.hash);
+    const created = await createOnce(path, stored);
+    // Sync the fixed version hierarchy even on EEXIST. A previous save may have
+    // published the record but stopped before syncing any of its parent names.
+    await syncDirectory(dirname(path));
+    await syncDirectory(join(this.#root, "versions"));
+    await syncDirectory(this.#root);
     const record = await this.get(input.graphId, ref.hash);
     if (record === null) throw new Error(`WORKFLOW_GRAPH_VERSION_ABSENT:${input.graphId}:${ref.hash}`);
     return { record, created };
