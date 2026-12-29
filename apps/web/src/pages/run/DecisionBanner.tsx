@@ -1,11 +1,24 @@
 import { NODE_GLYPHS } from "@arbitra/schemas/glyphs";
-import { useEffect, useRef, useState, type ReactElement } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import type { HumanCheckpointResource, PlanQuestion, PlanQuestionAnswer, PlanQuestionsCheckpointResource, RequirementsCheckpointResource, RunOverview, RunResource } from "../../api/runs.js";
 import { useApis } from "../../app/apis.js";
 import { Link } from "../../app/router.js";
 import { counted, resumeRefusalWords, type Mode } from "../../app/words.js";
 import { Problem } from "./RunHeader.js";
 import { RepositoryChanged, reusesFinishedWork } from "./RepositoryChanged.js";
+
+function undecided(run: RunResource): Set<string> {
+  const keys = new Set<string>();
+  for (const checkpoint of run.checkpoints) {
+    if (checkpoint.kind === "requirements") {
+      for (const id of checkpoint.pendingAmbiguityIds) keys.add(`approval:${id}`);
+      if (checkpoint.revisionProposalArtifactId !== undefined) keys.add(`proposal:${checkpoint.revisionProposalArtifactId}`);
+    } else if (checkpoint.status === "pending") {
+      keys.add(JSON.stringify([checkpoint.kind, checkpoint.checkpointId, checkpoint.version]));
+    }
+  }
+  return keys;
+}
 
 /**
  * A blocked run does nothing until the operator acts, so its decisions sit above every tab.
@@ -18,6 +31,21 @@ export function DecisionBanner({ runId, run, mode, overview, onChanged }: { read
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<{ readonly detail: string; readonly resume: boolean } | null>(null);
   const [recorded, setRecorded] = useState<string | null>(null);
+  const last = useRef<{ runId: string; state: string; pending: Set<string> } | null>(null);
+  const block = useRef(0);
+  useLayoutEffect(() => {
+    // A transient missing resource is not evidence that the run left this block.
+    if (run === null) return;
+    const previous = last.current;
+    const pending = undecided(run);
+    last.current = { runId, state: run.state, pending };
+    if (previous === null || (previous.runId === runId && previous.state === run.state && [...pending].every((key) => previous.pending.has(key)))) return;
+    // A new pending decision can arrive between refreshes without an observed running state.
+    block.current += 1;
+    setFailure(null);
+    setRecorded(null);
+    setBusy(false);
+  }, [runId, run]);
   if (run === null || run.state !== "BLOCKED") return null;
   const human = run.checkpoints.filter((checkpoint): checkpoint is HumanCheckpointResource => checkpoint.kind === "human");
   const pending = human.filter(({ status }) => status === "pending");
@@ -29,10 +57,18 @@ export function DecisionBanner({ runId, run, mode, overview, onChanged }: { read
   const words = failure?.resume === true ? resumeRefusalWords(failure.detail, mode) : null;
   /** Whether the server took it. */
   const act = async (label: string, operation: () => Promise<unknown>, resume = false): Promise<boolean> => {
+    const started = block.current;
     setBusy(true); setFailure(null); setRecorded(null);
-    try { await operation(); setRecorded(label); onChanged(); return true; }
-    catch (cause) { setFailure({ detail: cause instanceof Error ? cause.message : String(cause), resume }); return false; }
-    finally { setBusy(false); }
+    try {
+      await operation();
+      if (started === block.current) setRecorded(label);
+      onChanged();
+      return true;
+    }
+    catch (cause) {
+      if (started === block.current) setFailure({ detail: cause instanceof Error ? cause.message : String(cause), resume });
+      return false;
+    } finally { if (started === block.current) setBusy(false); }
   };
   return <section aria-labelledby="decision-title" className="decision">
     <h2 className="decision__title" id="decision-title"><span aria-hidden="true">{NODE_GLYPHS.human.glyph}</span> This run is waiting for your decision</h2>
@@ -44,7 +80,7 @@ export function DecisionBanner({ runId, run, mode, overview, onChanged }: { read
         {checkpoint.decisions.includes("reject") ? <button className="button" disabled={busy} type="button" onClick={() => { void act(`rejected ${checkpoint.checkpointId}`, () => runs.respondCheckpoint(runId, checkpoint.checkpointId, checkpoint.version, "reject")); }}>reject</button> : null}
       </div>
     </div>)}
-    {unanswered === undefined ? null : <PlanQuestionsForm busy={busy} checkpoint={unanswered} key={unanswered.version} runId={runId} onSubmit={(answers, acceptSuggested) => act("answers recorded", () => runs.answerPlanQuestions(runId, unanswered.version, answers, acceptSuggested))} />}
+    {unanswered === undefined ? null : <PlanQuestionsForm busy={busy} checkpoint={unanswered} key={JSON.stringify([runId, unanswered.version])} runId={runId} onSubmit={(answers, acceptSuggested) => act("answers recorded", () => runs.answerPlanQuestions(runId, unanswered.version, answers, acceptSuggested))} />}
     {requirements === undefined ? null : <div className="decision__item">
       <p className="prose">{approvals.length === 0 ? "No proposed default is waiting for approval." : `${approvals.length === 1 ? "1 proposed default needs" : `${approvals.length} proposed defaults need`} your approval: ${approvals.join(", ")}.`}{requirements.revisionProposalArtifactId === undefined ? "" : " A model revision proposal is waiting to be applied or set aside."}</p>
       <p><Link to={{ page: "run", runId, tab: "requirements", item: null }}>review the requirements</Link></p>
