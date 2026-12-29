@@ -65,12 +65,41 @@ export function resolvedImports(files: readonly ModuleSourceFile[]): ReadonlyMap
 
 function extractEdges(content: string): readonly string[] {
   const values: string[] = [];
-  const pattern = /(?:import|export)\s+(?:[^"']*?\s+from\s+)?["']([^"']+)["']|require\(\s*["']([^"']+)["']\s*\)|(?:route|register|use)\(\s*["']([^"']+)["']/gu;
-  for (const match of content.matchAll(pattern)) {
-    const value = match[1] ?? match[2] ?? match[3];
-    if (value !== undefined) values.push(value);
+  // A quote ends every pending import/export prefix. Scan the gap once, even
+  // when a file contains thousands of exports before its first quoted string.
+  const token = /(?:import|export)\s+|require\(\s*["']([^"']+)["']\s*\)|(?:route|register|use)\(\s*["']([^"']+)["']|["']/gu;
+  const quoted = /["']([^"']+)["']/uy;
+  let firstKeywordEnd: number | undefined;
+  let whitespaceEnd = -1;
+  for (let match = token.exec(content); match !== null; match = token.exec(content)) {
+    const argument = match[1] ?? match[2];
+    if (argument !== undefined) {
+      values.push(argument);
+    } else if (match[0].length > 1) {
+      firstKeywordEnd ??= match.index + 6; // Both keywords have six letters.
+      whitespaceEnd = token.lastIndex;
+      continue;
+    } else if (firstKeywordEnd !== undefined) {
+      if (match.index === whitespaceEnd || endsWithFrom(content, firstKeywordEnd, match.index)) {
+        quoted.lastIndex = match.index;
+        const specifier = quoted.exec(content)?.[1];
+        if (specifier !== undefined) {
+          values.push(specifier);
+          token.lastIndex = quoted.lastIndex;
+        }
+      }
+    }
+    firstKeywordEnd = undefined;
   }
   return values;
+}
+
+function endsWithFrom(content: string, keywordEnd: number, quote: number): boolean {
+  let end = quote;
+  while (end > keywordEnd && /\s/u.test(content.charAt(end - 1))) end -= 1;
+  // The keyword and "from" each require their own preceding/following gap.
+  return end < quote && end - 5 > keywordEnd && content.endsWith("from", end)
+    && /\s/u.test(content.charAt(end - 5));
 }
 
 function resolveSpecifier(from: string, specifier: string, paths: ReadonlySet<string>): string | null {
