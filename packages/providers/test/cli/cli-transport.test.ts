@@ -879,3 +879,17 @@ it("retains reported usage when adding the executable version to a model error",
   expect(error).toMatchObject({ code: "INVALID_REQUEST", evidence: { consumption: "unknown" }, usage: { inputTokens: 2, outputTokens: 3 } });
   expect(error.message).toContain(f.executable);
 });
+
+describe("Gemini event loss", () => {
+  it.each(['   {"type":"message","content":"private-line', 'truncated "type": "private-line"'])("rejects a damaged event between reply fragments (%s)", async (betweenMessages) => {
+    const f = await fixture({ vendor: "gemini", replies: [{ kind: "text", text: "first last", betweenMessages }] });
+    const error = await failure(send(f.transport));
+    expect(error).toMatchObject({ code: "MALFORMED_RESPONSE", retryable: true, usage: { inputTokens: 20, outputTokens: 7 } });
+    expect(error.message).not.toContain("private-line");
+  });
+
+  it.each(["", "   ", "diagnostic text"])("keeps messages around a diagnostic (%s)", async (betweenMessages) => {
+    const f = await fixture({ vendor: "gemini", replies: [{ kind: "text", text: "first last", betweenMessages }] });
+    await expect(send(f.transport)).resolves.toMatchObject({ text: "first last" });
+  });
+});

@@ -12,7 +12,7 @@ import type { CliVendor } from "./support.js";
  * runs prove the real CLIs emit this format.
  */
 export type CliStandInReply =
-  | { readonly kind: "text"; readonly text: string; readonly usage?: false | "thinking_in_output"; /** Antigravity only: a line the CLI writes to stderr first. */ readonly stderr?: string }
+  | { readonly kind: "text"; readonly text: string; readonly betweenMessages?: string; readonly usage?: false | "thinking_in_output"; /** Antigravity only: a line the CLI writes to stderr first. */ readonly stderr?: string }
   | { readonly kind: "tool_use" }
   | { readonly kind: "not_logged_in" }
   | { readonly kind: "usage_limit" }
@@ -20,7 +20,7 @@ export type CliStandInReply =
   | { readonly kind: "malformed" }
   | { readonly kind: "output_limit" }
   | { readonly kind: "hang" }
-  /** Antigravity only: the CLI's own error step for a failed model call. Its text, when given, is stored where the real CLI keeps it. */
+  /** Claude Code or Antigravity: the CLI error for a failed model call. Its text, when given, is stored where the real CLI keeps it. */
   | { readonly kind: "model_error"; readonly text?: string; /** Antigravity: the reply the model streamed before the failure; the CLI then ends with an ERROR result holding it (agy 1.5.4). */ readonly answered?: string }
   /** Antigravity only: a step of type `unknown` that names a tool, unlike the bare one agy 1.4.7 sends before every answer. */
   | { readonly kind: "unknown_tool_step" }
@@ -213,7 +213,9 @@ function run() {
     out({ type: "init", session_id: "stand-in-gemini-" + index, model: args[args.indexOf("--model") + 1] });
     switch (reply.kind) {
       case "text": { const half = Math.floor(reply.text.length / 2);
-        out({ type: "message", role: "assistant", content: reply.text.slice(0, half), delta: true }); out({ type: "message", role: "assistant", content: reply.text.slice(half), delta: true });
+        out({ type: "message", role: "assistant", content: reply.text.slice(0, half), delta: true });
+        if (reply.betweenMessages !== undefined) out(reply.betweenMessages);
+        out({ type: "message", role: "assistant", content: reply.text.slice(half), delta: true });
         out({ type: "result", status: "success", stats: reply.usage === false ? {} : { input_tokens: 20, output_tokens: 7, cached: 5, total_tokens: 27 } }); process.exit(0); }
       case "tool_use": out({ type: "tool_use", tool_name: "run_shell_command", tool_id: "t1", parameters: { command: "ls" } }); return hang();
       case "not_logged_in": process.stderr.write("Please set an Auth method in your ~/.gemini/settings.json or specify one of the following environment variables before running: GEMINI_API_KEY\n"); process.exit(41);

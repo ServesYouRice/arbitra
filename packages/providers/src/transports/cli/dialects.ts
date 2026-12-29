@@ -372,11 +372,15 @@ export const geminiDialect: CliDialect = {
     };
   },
   reader() {
+    let lostEvent = false;
     let sessionId: string | null = null; let reply = ""; let result: Record<string, unknown> | null = null; const failures: string[] = [];
     return {
       line(line) {
         const event = parseLine(line);
-        if (event === null) return;
+        if (event === null) {
+          if (line.trimStart().startsWith("{") || /"type"\s*:/u.test(line)) lostEvent = true;
+          return;
+        }
         if (event["type"] === "init") sessionId = text(event["session_id"]);
         if (event["type"] === "tool_use" || event["type"] === "tool_result") throw forbiddenToolUse(GEMINI, `tool ${String(event["tool_name"] ?? event["tool_id"] ?? "unknown")}`, true);
         if (event["type"] === "message" && event["role"] === "assistant") reply += text(event["content"]) ?? "";
@@ -387,6 +391,9 @@ export const geminiDialect: CliDialect = {
         if (result === null || result["status"] !== "success" || exitCode !== 0) {
           throw incomplete(GEMINI, exitCode, `${failures.join("\n")}\n${text(record(result?.["error"])?.["message"]) ?? ""}\n${stderr}`, { outputSeen: reply !== "", usage: failureUsage("gemini", result?.["stats"]) });
         }
+        // The result has no authoritative copy of the answer to repair a missing delta.
+        if (lostEvent) throw new TransportError("MALFORMED_RESPONSE", "CLI_EVENT_STREAM_INVALID: Gemini CLI lost a response event", true,
+          null, undefined, null, failureUsage("gemini", result["stats"]));
         const stats = record(result["stats"]);
         return { text: reply, sessionId, usage: { inputTokens: count(stats?.["input_tokens"]), outputTokens: count(stats?.["output_tokens"]), cacheReadTokens: count(stats?.["cached"]), cacheWriteTokens: null } };
       },
