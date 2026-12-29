@@ -196,7 +196,7 @@ export class CliTransport implements ProviderTransport {
       // Which CLI refused which model: a copy older than the model is refused like a plan without it.
       const refused = `CLI_MODEL_UNAVAILABLE: ${this.#support.displayName} refused the configured model`;
       const error = caught instanceof TransportError && caught.message.startsWith(refused)
-        ? new TransportError(caught.code, `CLI_MODEL_UNAVAILABLE: ${this.#support.displayName} ${version} (${executable.path}) refused ${request.modelId}${caught.message.slice(refused.length)}`, caught.retryable, caught.retryAfterMs, caught.evidence, caught.stream) : caught;
+        ? new TransportError(caught.code, `CLI_MODEL_UNAVAILABLE: ${this.#support.displayName} ${version} (${executable.path}) refused ${request.modelId}${caught.message.slice(refused.length)}`, caught.retryable, caught.retryAfterMs, caught.evidence, caught.stream, caught.usage) : caught;
       if (error instanceof TransportError && error.code === "QUOTA") {
         const now = this.#now();
         await this.#limits?.record({ transport: this.id, ...(this.#support.limitsPerModel === true ? { modelId: request.modelId } : {}), observedAt: now,

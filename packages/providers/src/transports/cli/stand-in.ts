@@ -121,6 +121,7 @@ function run() {
       case "text": out({ type: "assistant", message: { content: [{ type: "text", text: reply.text }] }, session_id: session });
         return result(false, reply.text, reply.usage === false ? {} : { usage: { input_tokens: 10, cache_read_input_tokens: 3, cache_creation_input_tokens: 2, output_tokens: 5 }, total_cost_usd: 0.01 });
       case "tool_use": out({ type: "assistant", message: { content: [{ type: "tool_use", id: "toolu_1", name: "Bash", input: { command: "ls" } }] }, session_id: session }); return hang();
+      case "model_error": return result(true, reply.text, { usage: { input_tokens: 2, output_tokens: 3 } });
       case "not_logged_in": return result(true, "Not logged in · Please run /login");
       case "usage_limit": out({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: reset, rateLimitType: "five_hour" } }); return result(true, "Claude AI usage limit reached|" + reset);
       case "rate_limit": return result(true, "API Error: 429 rate_limit_error: Too many requests, retry in 30 seconds");

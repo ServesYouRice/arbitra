@@ -1,3 +1,5 @@
+import { claudeCodeDialect } from "../src/transports/cli/dialects.js";
+import { classifyCliFailure } from "../src/transports/cli/classify.js";
 import { describe, expect, it, vi } from "vitest";
 
 import { ContinuationStateStore } from "../src/continuation/store.js";
@@ -218,3 +220,38 @@ function stageTimer(): RuntimeTimer {
 function request() { return { modelId: "model", messages: [{ role: "user" as const, content: "hello" }], maximumOutputTokens: 10 }; }
 function context(overrides: Partial<Parameters<ProviderInvocationRuntime["invoke"]>[1]> = {}) { return { activityId: "activity", providerId: "provider", transportId: "fixture", modelId: "model", estimatedTokens: 10, maximumRetries: 0, timeoutMs: 1_000, signal: new AbortController().signal, ...overrides }; }
 function successfulResponse(): TransportResponse { return { text: "ok", structured: null, toolCalls: [], refusal: null, usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }, continuation: null, structuredOutputTier: "prompt_json", providerRequestId: null }; }
+
+describe("failed CLI usage", () => {
+  it("does not infer zero from error text alone", () => {
+    expect(classifyCliFailure(claudeCodeDialect.support, "unknown model", 1).evidence.consumption).toBe("unknown");
+  });
+  it.each([
+    ["not logged in", true, { input_tokens: 2, output_tokens: 3 }, 5],
+    ["unknown model", true, { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 4 }, 4],
+    ["unknown model", false, { input_tokens: 2, output_tokens: 3, cache_read_input_tokens: 1 }, 6],
+    ["unknown model", true, undefined, 10],
+    ["not logged in", false, { input_tokens: 0 }, 10],
+    ["not logged in", false, undefined, 0],
+    ["unknown model", false, undefined, 0],
+    ["unknown model", true, { input_tokens: 0, output_tokens: 0 }, 0],
+  ] as const)("charges %s with output %s and usage %j at %i tokens", async (message, output, usage, charged) => {
+    const budget = new DurableTokenBudget(11, { async load() { return null; }, async save() {} });
+    const send = async (): Promise<never> => {
+      const reader = claudeCodeDialect.reader({ request: request(), prompt: { system: "", body: "", boundary: "", callIds: "" },
+        work: ".", control: ".", isolatedHome: ".", auth: "subscription_login", base: {}, hostHome: undefined,
+        lookup: () => undefined, oauthToken: null, nativeSchema: false, timeoutMs: 1000, platform: process.platform });
+      if (output) reader.line(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: message }] } }));
+      reader.line(JSON.stringify({ type: "result", is_error: true, result: message, usage }));
+      reader.finish(1, "");
+      throw new Error("Expected a CLI refusal");
+    };
+    const runtime = new ProviderInvocationRuntime({
+      transports: { fixture: { id: "fixture", send } }, scheduler: scheduler(), budget,
+      continuation: new ContinuationStateStore({ async load() { return null; }, async save() {} }, { enabled: false, now: () => 0 }),
+      traces: { record() {} },
+    });
+    await expect(runtime.invoke(request(), context())).rejects.toBeInstanceOf(ProviderInvocationFailure);
+    expect((await budget.reserve("next", 11 - charged)).allowed).toBe(true);
+    expect((await budget.reserve("over", 1)).allowed).toBe(false);
+  });
+});

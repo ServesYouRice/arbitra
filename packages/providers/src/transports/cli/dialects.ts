@@ -1,9 +1,9 @@
 import { writeFile, mkdir, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { noUsage, TransportError, withUsageEvidence, type TransportRequest, type TransportUsage } from "../../transport-contract.js";
+import { TransportError, type TransportRequest, type TransportUsage } from "../../transport-contract.js";
 import type { CliPrompt } from "./prompt.js";
-import { classifyCliFailure, cliFailureDetail } from "./classify.js";
+import { classifyCliFailure, cliFailureDetail, type CliFailureContext } from "./classify.js";
 import { requireCliTransportSupport, type CliAuthMode, type CliTransportSupport } from "./support.js";
 
 /**
@@ -91,10 +91,28 @@ export function forbiddenToolUse(support: CliTransportSupport, what: string, dur
   return new TransportError("MALFORMED_RESPONSE", `CLI_AGENT_TOOL_USE_FORBIDDEN: ${support.displayName} attempted ${what.slice(0, 120)}; the CLI's own agent tools are disabled and nothing it did is trusted`, duringReply);
 }
 
+/** Keep incomplete usage distinct from absence. Only complete counts can establish zero. */
+function failureUsage(vendor: "claude" | "codex" | "gemini" | "antigravity", raw: unknown): TransportUsage | null {
+  if (raw == null) return null;
+  const usage = record(raw);
+  const readKey = { claude: "cache_read_input_tokens", codex: "cached_input_tokens", gemini: "cached", antigravity: "cache_read_tokens" }[vendor];
+  const writeKey = vendor === "claude" ? "cache_creation_input_tokens" : "cache_write_input_tokens";
+  const read = count(usage?.[readKey]); const write = count(usage?.[writeKey]);
+  const input = count(usage?.["input_tokens"]); const output = count(usage?.["output_tokens"]);
+  const total = count(usage?.["total_tokens"]);
+  const thinking = vendor === "antigravity" ? count(usage?.["thinking_tokens"]) : null;
+  const extraInput = vendor === "claude" || vendor === "antigravity" ? (read ?? 0) + (write ?? 0) : 0;
+  const extraOutput = input !== null && output !== null && total === input + output ? 0 : thinking ?? 0;
+  const incomplete = (usage?.[readKey] !== undefined && read === null) || (usage?.[writeKey] !== undefined && write === null);
+  const inconsistent = input === 0 && output === 0 && extraInput === 0 && extraOutput === 0 && [read, write, total, thinking].some((value) => value !== null && value > 0);
+  return { inputTokens: input === null || incomplete || inconsistent ? null : input + extraInput,
+    outputTokens: output === null ? null : output + extraOutput, cacheReadTokens: read, cacheWriteTokens: write };
+}
+
 /** A clean exit without the CLI's completion event is unreadable output, not a service failure. */
-function incomplete(support: CliTransportSupport, exitCode: number | null, failureText: string): TransportError {
+function incomplete(support: CliTransportSupport, exitCode: number | null, failureText: string, context: CliFailureContext): TransportError {
   if (exitCode === 0 && failureText.trim() === "") return new TransportError("MALFORMED_RESPONSE", `CLI_EVENT_STREAM_INVALID: ${support.displayName} exited without a completion event`, false);
-  return classifyCliFailure(support, failureText, exitCode);
+  return classifyCliFailure(support, failureText, exitCode, undefined, context);
 }
 
 function record(value: unknown): Record<string, unknown> | null { return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null; }
@@ -170,7 +188,7 @@ export const claudeCodeDialect: CliDialect = {
   reader(context) {
     const allowedTools = context.nativeSchema ? ["StructuredOutput"] : [];
     let result: Record<string, unknown> | null = null; let rejected: string | null = null; let sessionId: string | null = null;
-    let lastText: string | null = null;
+    let lastText: string | null = null; let outputSeen = false;
     return {
       line(line) {
         const event = parseLine(line);
@@ -187,6 +205,7 @@ export const claudeCodeDialect: CliDialect = {
           }
         }
         if (event["type"] === "assistant") {
+          outputSeen = true;
           const message = record(event["message"]);
           if (event["error"] === "max_output_tokens" || event["api_error"] === "max_output_tokens") throw new TransportError("OUTPUT_LIMIT", "MODEL_OUTPUT_LIMIT_REACHED: Claude Code stopped at maximumOutputTokens", false);
           for (const part of Array.isArray(message?.["content"]) ? message["content"] as unknown[] : []) {
@@ -207,13 +226,11 @@ export const claudeCodeDialect: CliDialect = {
         if (event["type"] === "result") result = event;
       },
       finish(exitCode, stderr) {
-        if (result === null) throw incomplete(CLAUDE, exitCode, `${rejected ?? ""}\n${stderr}`);
+        if (result === null) throw incomplete(CLAUDE, exitCode, `${rejected ?? ""}\n${stderr}`, { outputSeen, usage: null });
         const reply = text(result["result"]) ?? lastText ?? "";
         if (result["is_error"] === true || exitCode !== 0) {
-          const failure = classifyCliFailure(CLAUDE, `${rejected ?? ""}\n${reply}\n${String(result["api_error_status"] ?? "")}\n${stderr}`, exitCode);
-          // A usage-limit refusal before any assistant output, with no usage reported, consumed nothing.
-          const refusedUnprocessed = failure.code === "QUOTA" && rejected !== null && lastText === null && [record(result["usage"])?.["input_tokens"], record(result["usage"])?.["output_tokens"]].every((value) => value === undefined || value === 0);
-          throw refusedUnprocessed ? withUsageEvidence(failure, noUsage("cli_usage_limit_refused")) : failure;
+          throw classifyCliFailure(CLAUDE, `${rejected ?? ""}\n${reply}\n${String(result["api_error_status"] ?? "")}\n${stderr}`, exitCode, undefined,
+            { outputSeen: outputSeen || result["structured_output"] != null, usage: failureUsage("claude", result["usage"]), quotaRejected: rejected !== null });
         }
         const usage = record(result["usage"]);
         const input = count(usage?.["input_tokens"]); const read = count(usage?.["cache_read_input_tokens"]); const write = count(usage?.["cache_creation_input_tokens"]);
@@ -295,7 +312,7 @@ export const codexDialect: CliDialect = {
     };
   },
   reader() {
-    let threadId: string | null = null; let reply: string | null = null; let usage: Record<string, unknown> | null = null;
+    let outputSeen = false; let threadId: string | null = null; let reply: string | null = null; let usage: Record<string, unknown> | null = null;
     let completed = false; const failures: string[] = [];
     return {
       sessionId: () => threadId,
@@ -306,6 +323,7 @@ export const codexDialect: CliDialect = {
         if (typeof event["type"] === "string" && event["type"].startsWith("item.")) {
           const item = record(event["item"]);
           const kind = String(item?.["type"] ?? "unknown");
+          if (kind === "agent_message" || kind === "reasoning") outputSeen = true;
           if (!CODEX_ALLOWED_ITEMS.has(kind)) throw forbiddenToolUse(CODEX, `a ${kind} item`, true);
           // A setting Codex ignores changes what the model is told without failing the call: it is a setup fault.
           const notice = kind === "error" ? text(item?.["message"]) ?? "" : "";
@@ -317,7 +335,7 @@ export const codexDialect: CliDialect = {
         if (event["type"] === "error") failures.push(text(event["message"]) ?? "error");
       },
       finish(exitCode, stderr) {
-        if (!completed || reply === null || exitCode !== 0) throw incomplete(CODEX, exitCode, `${failures.join("\n")}\n${stderr}`);
+        if (!completed || reply === null || exitCode !== 0) throw incomplete(CODEX, exitCode, `${failures.join("\n")}\n${stderr}`, { outputSeen, usage: failureUsage("codex", usage) });
         const read = count(usage?.["cached_input_tokens"]);
         return { text: reply, sessionId: threadId,
           usage: { inputTokens: count(usage?.["input_tokens"]), outputTokens: count(usage?.["output_tokens"]), cacheReadTokens: read, cacheWriteTokens: count(usage?.["cache_write_input_tokens"]) } };
@@ -367,7 +385,7 @@ export const geminiDialect: CliDialect = {
       },
       finish(exitCode, stderr) {
         if (result === null || result["status"] !== "success" || exitCode !== 0) {
-          throw incomplete(GEMINI, exitCode, `${failures.join("\n")}\n${text(record(result?.["error"])?.["message"]) ?? ""}\n${stderr}`);
+          throw incomplete(GEMINI, exitCode, `${failures.join("\n")}\n${text(record(result?.["error"])?.["message"]) ?? ""}\n${stderr}`, { outputSeen: reply !== "", usage: failureUsage("gemini", result?.["stats"]) });
         }
         const stats = record(result["stats"]);
         return { text: reply, sessionId, usage: { inputTokens: count(stats?.["input_tokens"]), outputTokens: count(stats?.["output_tokens"]), cacheReadTokens: count(stats?.["cached"]), cacheWriteTokens: null } };
@@ -591,13 +609,14 @@ export const antigravityDialect: CliDialect = {
       },
       finish(exitCode, stderr) {
         if (ANTIGRAVITY_DENIAL.test(stderr)) throw forbiddenToolUse(ANTIGRAVITY, `a tool call that was soft-denied (${stderr.split(/\r?\n/u).find((line) => ANTIGRAVITY_DENIAL.test(line))?.trim().slice(0, 80) ?? "stderr notice"})`, true);
-        if (envelope === null) throw functionCallFailure ?? incomplete(ANTIGRAVITY, exitCode, stderr);
+        if (envelope === null) throw functionCallFailure ?? incomplete(ANTIGRAVITY, exitCode, stderr, { outputSeen: streamed !== "", usage: null });
         if (functionCallFailure !== null) return answeredBeforeFunctionCallFailure(envelope, streamed, conversation, functionCallFailure);
         const status = String(envelope["status"]).toUpperCase();
         const failure = `${text(envelope["error"]) ?? text(record(envelope["error"])?.["message"]) ?? ""}\n${stderr}`;
         if (status === "CANCELED" || status === "INTERRUPTED") throw new TransportError("HTTP", `CLI_INTERRUPTED: the Antigravity CLI reported ${status}`, true);
         if (status === "INVALID") throw new TransportError("INVALID_REQUEST", `CLI_REQUEST_INVALID: the Antigravity CLI refused the request: ${failure.trim().slice(0, 240)}`, false);
-        if (status !== "SUCCESS" || exitCode !== 0) throw classifyCliFailure(ANTIGRAVITY, failure, exitCode === 0 ? 1 : exitCode);
+        if (status !== "SUCCESS" || exitCode !== 0) throw classifyCliFailure(ANTIGRAVITY, failure, exitCode === 0 ? 1 : exitCode, undefined,
+          { outputSeen: streamed !== "" || Boolean(envelope["response"]) || envelope["structured_output"] != null, usage: failureUsage("antigravity", envelope["usage"]) });
         const structured = envelope["structured_output"];
         const present = structured !== undefined && structured !== null;
         // With a schema the answer is `structured_output`; `response` then carries narration and

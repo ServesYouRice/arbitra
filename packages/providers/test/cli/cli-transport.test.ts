@@ -872,3 +872,10 @@ describe("failure text classification", () => {
     expect(quoting.boundary).toBe(quoting.callIds);
   });
 });
+
+it("retains reported usage when adding the executable version to a model error", async () => {
+  const f = await fixture({ vendor: "claude-code", replies: [{ kind: "model_error", text: "unknown model" }] });
+  const error = await failure(send(f.transport));
+  expect(error).toMatchObject({ code: "INVALID_REQUEST", evidence: { consumption: "unknown" }, usage: { inputTokens: 2, outputTokens: 3 } });
+  expect(error.message).toContain(f.executable);
+});

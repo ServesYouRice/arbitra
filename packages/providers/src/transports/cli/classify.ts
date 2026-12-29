@@ -1,27 +1,41 @@
-import { noUsage, TransportError } from "../../transport-contract.js";
+import { noUsage, TransportError, withUsage, type TransportUsage } from "../../transport-contract.js";
 import type { CliTransportSupport } from "./support.js";
+
+export interface CliFailureContext {
+  readonly outputSeen: boolean;
+  readonly usage: TransportUsage | null;
+  readonly quotaRejected?: boolean;
+}
+
+/** A diagnostic may quote model output. Its wording alone says nothing about billing. */
+export function classifyCliFailure(support: CliTransportSupport, text: string, exitCode: number | null, now = Date.now(), context?: CliFailureContext): TransportError {
+  const usage = context?.usage ?? null;
+  const zero = usage === null ? context?.outputSeen === false
+    : usage.inputTokens === 0 && usage.outputTokens === 0 && !usage.cacheReadTokens && !usage.cacheWriteTokens;
+  return withUsage(classify(support, text, exitCode, now, zero, context?.quotaRejected === true), usage);
+}
 
 /**
  * Maps a CLI's own failure text to the shared error classes. A plan's usage allowance
  * exhausted until a reset is QUOTA (retrying before the reset cannot help); a short
  * throttle or overload is RATE_LIMIT with the CLI's retry hint when it gives one.
  */
-export function classifyCliFailure(support: CliTransportSupport, text: string, exitCode: number | null, now = Date.now()): TransportError {
+function classify(support: CliTransportSupport, text: string, exitCode: number | null, now: number, zero: boolean, quotaRejected: boolean): TransportError {
   const detail = cliFailureDetail(text);
   const suffix = detail === "" ? "" : `: ${detail}`;
   if (support.vendor === "gemini" && exitCode === 41 || AUTH_PATTERN.test(text)) {
     const ineligible = /IneligibleTier|no longer supported for Gemini Code Assist|UNSUPPORTED_CLIENT/iu.test(text);
     if (ineligible) return new TransportError("AUTH", `CLI_ACCOUNT_INELIGIBLE: ${support.displayName} no longer serves this Google account's tier (personal Google logins were retired from the Gemini CLI on June 18, 2026). Use the antigravity-cli transport for a personal Google AI subscription, or sign in with a Gemini Code Assist Standard or Enterprise account and export GOOGLE_CLOUD_PROJECT${suffix}`, false);
-    return new TransportError("AUTH", `CLI_NOT_LOGGED_IN: ${support.displayName} is not signed in to a subscription. ${support.loginInstruction}${suffix}`, false, null, noUsage("cli_not_logged_in"));
+    return new TransportError("AUTH", `CLI_NOT_LOGGED_IN: ${support.displayName} is not signed in to a subscription. ${support.loginInstruction}${suffix}`, false, null, zero ? noUsage("cli_not_logged_in") : undefined);
   }
   if (MODEL_PATTERN.test(text)) {
     const effort = /requires? --effort/iu.test(text) ? " This model needs an effort level: add effort.params entries such as {\"effort\": \"medium\"} to the profile" : "";
-    return new TransportError("INVALID_REQUEST", `CLI_MODEL_UNAVAILABLE: ${support.displayName} refused the configured model: the plan it is signed in to may not include it, or this copy of the CLI is older than the model and does not know it (update the CLI, then try again).${effort}${suffix}`, false, null, noUsage("cli_model_unavailable"));
+    return new TransportError("INVALID_REQUEST", `CLI_MODEL_UNAVAILABLE: ${support.displayName} refused the configured model: the plan it is signed in to may not include it, or this copy of the CLI is older than the model and does not know it (update the CLI, then try again).${effort}${suffix}`, false, null, zero ? noUsage("cli_model_unavailable") : undefined);
   }
   if (OUTPUT_LIMIT_PATTERN.test(text)) return new TransportError("OUTPUT_LIMIT", `MODEL_OUTPUT_LIMIT_REACHED: ${support.displayName} stopped at the output ceiling${suffix}`, false);
   if (QUOTA_PATTERN.test(text)) {
     const reset = resetTime(text, now);
-    return new TransportError("QUOTA", `CLI_USAGE_LIMIT_REACHED: the ${support.displayName} subscription's usage allowance is exhausted${reset === null ? "" : ` until ${new Date(reset).toISOString()}`}${suffix}`, false, reset === null ? null : Math.max(0, reset - now));
+    return new TransportError("QUOTA", `CLI_USAGE_LIMIT_REACHED: the ${support.displayName} subscription's usage allowance is exhausted${reset === null ? "" : ` until ${new Date(reset).toISOString()}`}${suffix}`, false, reset === null ? null : Math.max(0, reset - now), zero && quotaRejected ? noUsage("cli_usage_limit_refused") : undefined);
   }
   if (RATE_PATTERN.test(text)) return new TransportError("RATE_LIMIT", `CLI_RATE_LIMITED: ${support.displayName} was throttled${suffix}`, true, retryHint(text));
   // Observed live (P20 pilot): the Antigravity CLI ended with "Eligibility check failed: ... UNAVAILABLE (code 503):
