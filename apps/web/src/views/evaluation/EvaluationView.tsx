@@ -1,5 +1,5 @@
 import "./evaluation.css";
-import { useState, type ReactElement } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import { EvaluationApi, measured, useEvaluationMetrics, type ComparisonRefusal, type ComparisonResult, type ConfirmedYield, type EvaluationRow, type PlanResults } from "./api.js";
 import { missedWords } from "@arbitra/runtime/missed-estimate.js";
 import { modelName } from "../../pages/run/models.js";
@@ -22,6 +22,22 @@ export function EvaluationView({ runId, api = SHARED_EVALUATION_API }: Evaluatio
   const { metrics, state, error } = useEvaluationMetrics(api, runId);
   const [comparison, setComparison] = useState<ComparisonResult | ComparisonRefusal | null>(null);
   const [sides, setSides] = useState({ a: "", b: "" });
+  const generation = useRef(0);
+  useEffect(() => () => { generation.current += 1; }, []);
+  const edit = (side: "a" | "b", value: string): void => {
+    generation.current += 1;
+    setComparison(null);
+    setSides((current) => ({ ...current, [side]: value }));
+  };
+  const compare = async (): Promise<void> => {
+    const request = ++generation.current;
+    try {
+      const result = await api.compare({ protocolIdentity: sides.a }, { protocolIdentity: sides.b });
+      if (request === generation.current) setComparison(result);
+    } catch (cause) {
+      if (request === generation.current) setComparison({ comparable: false, error: "EVALUATION_API_ERROR", message: cause instanceof Error ? cause.message : String(cause) });
+    }
+  };
   if (state !== "loaded" || metrics === null) return <section aria-label="evaluation"><h2 className="panel-title">evaluation</h2><p className="state" data-state={state === "error" ? "degraded" : "unexamined"}>{state === "error" ? `metrics unavailable · ${error ?? "error"}` : `metrics ${state}`}</p></section>;
   return <section aria-label="evaluation" className="evaluation">
     <h2 className="panel-title">evaluation</h2>
@@ -43,9 +59,9 @@ export function EvaluationView({ runId, api = SHARED_EVALUATION_API }: Evaluatio
     </dl>
     <section aria-labelledby="comparison-title" className="evaluation-comparison">
       <h3 className="panel-title" id="comparison-title">protocol comparison</h3>
-      <label>protocol a<input aria-label="protocol a" value={sides.a} onChange={(event) => setSides((current) => ({ ...current, a: event.target.value }))} /></label>
-      <label>protocol b<input aria-label="protocol b" value={sides.b} onChange={(event) => setSides((current) => ({ ...current, b: event.target.value }))} /></label>
-      <button type="button" onClick={() => { void api.compare({ protocolIdentity: sides.a }, { protocolIdentity: sides.b }).then(setComparison, (cause: unknown) => setComparison({ comparable: false, error: "EVALUATION_API_ERROR", message: cause instanceof Error ? cause.message : String(cause) })); }}>compare</button>
+      <label>protocol a<input aria-label="protocol a" value={sides.a} onChange={(event) => edit("a", event.target.value)} /></label>
+      <label>protocol b<input aria-label="protocol b" value={sides.b} onChange={(event) => edit("b", event.target.value)} /></label>
+      <button type="button" onClick={compare}>compare</button>
       {comparison === null ? <p className="state" data-state="unexamined">no comparison requested</p> : comparison.comparable
         ? <p className="state" data-state="verified">comparable · {comparison.protocolIdentity} · {comparison.sides.length} segments</p>
         : <p className="state" data-state="refuted" role="alert">refused · {comparison.error} · {comparison.message}</p>}

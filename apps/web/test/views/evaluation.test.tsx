@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EvaluationApi, measured } from "../../src/views/evaluation/api.js";
 import { EvaluationView } from "../../src/views/evaluation/EvaluationView.js";
@@ -68,6 +68,48 @@ describe("web evaluation surface over the localhost routes", () => {
     render(<EvaluationView api={new EvaluationApi()} runId="run-1" />);
     const independence = await screen.findByText(/independence · not applicable · single_auditor_run_produces_no_independence_data/);
     expect(independence.dataset.state).toBe("unexamined");
+  });
+
+  function deferredComparison() {
+    let answer: (response: Response) => void = () => undefined;
+    const pending = new Promise<Response>((resolve) => { answer = resolve; });
+    let calls = 0;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      if (String(input) === "/runs/run-1/metrics") return json(metrics);
+      return ++calls === 1 ? pending : json({ comparable: true, protocolIdentity: "new", sides: [{}, {}] });
+    });
+    return async (failed = false) => {
+      await act(async () => {
+        answer(json({ comparable: true, protocolIdentity: "old", sides: [{}, {}] }, failed ? 503 : 200));
+        await pending;
+      });
+    };
+  }
+
+  it.each([false, true])("ignores an older comparison finishing last (failure %s)", async (failed) => {
+    const finish = deferredComparison();
+    render(<EvaluationView runId="run-1" />);
+    const button = await screen.findByText("compare");
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await screen.findByText("comparable · new · 2 segments");
+    await finish(failed);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("comparable · new · 2 segments")).toBeTruthy();
+  });
+
+  it.each(["a", "b"])("invalidates pending and displayed comparisons on editing protocol %s", async (side) => {
+    const finish = deferredComparison();
+    render(<EvaluationView runId="run-1" />);
+    const input = await screen.findByLabelText("protocol " + side);
+    fireEvent.click(screen.getByText("compare"));
+    fireEvent.change(input, { target: { value: "new" } });
+    await finish();
+    expect(screen.queryByText(/comparable · old/)).toBeNull();
+    fireEvent.click(screen.getByText("compare"));
+    await screen.findByText("comparable · new · 2 segments");
+    fireEvent.change(input, { target: { value: "another" } });
+    expect(screen.queryByText(/comparable · new/)).toBeNull();
   });
 
   it("shows the server's refusal for a cross-protocol comparison instead of a computed result", async () => {
