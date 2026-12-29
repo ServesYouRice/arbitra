@@ -31,13 +31,13 @@ const GROUP_NOTES: Readonly<Record<Verdict, string>> = Object.freeze({
  * verdict open is part of the address; what the list is narrowed to (severity, disputed, who found it, words) and its
  * order stay as chosen from one verdict to the next.
  */
-export function IssuesTab({ runId, overview, artifacts, refreshKey, selectedId, onSelect, onOrder }: {
-  readonly runId: string; readonly overview: RunOverview | null; readonly artifacts: readonly ArtifactDescriptor[]; readonly refreshKey: unknown;
+export function IssuesTab({ runId, overview, artifacts, refreshKey, eventCount, selectedId, onSelect, onOrder }: {
+  readonly runId: string; readonly overview: RunOverview | null; readonly artifacts: readonly ArtifactDescriptor[]; readonly refreshKey: unknown; readonly eventCount: number;
   readonly selectedId: string | null; readonly onSelect: (candidateId: string) => void;
   /** Told the candidate IDs the open group lists, in its order, whenever they change: the details panel steps through them. */
   readonly onOrder?: (candidateIds: readonly string[]) => void;
 }): ReactElement {
-  const { issueSet, views, pending } = useIssues(runId, overview, artifacts, refreshKey);
+  const { issueSet, views, pending } = useIssues(runId, overview, artifacts, refreshKey, eventCount);
   const { route, navigate } = useNavigation();
   const groups = useMemo(() => VERDICTS.map((verdict) => ({ verdict, views: bySeverity(views.filter((view) => view.verdict === verdict)) })), [views]);
   const [filter, setFilter] = useViewState<IssueFilter>(`run:${runId}:issues:filter`, NO_FILTER);

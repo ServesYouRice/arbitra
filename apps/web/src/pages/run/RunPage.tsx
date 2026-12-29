@@ -48,11 +48,13 @@ export function RunPage({ runId, tab, item }: { readonly runId: string; readonly
   const { resource, events, reason, error } = useRehydratedRun(apis.runs, runId, version);
   const state = resource?.state ?? null;
   const overview = useLoaded(`overview:${runId}`, () => apis.runs.overview(runId), `${state ?? ""}:${version}`);
-  const listing = useArtifactListing(apis.artifacts, runId, events.length, version);
+  const eventCount = events.length;
+  const refreshKey = `${eventCount}:${version}`;
+  const listing = useArtifactListing(apis.artifacts, runId, refreshKey);
   const artifacts = listing.artifacts;
   const working = isActive(state ?? overview.value?.state ?? null);
-  const progress = useProgress(apis.runs, runId, `${events.length}:${state ?? ""}:${version}`, working && overview.value?.live === true);
-  const preflight = useRunArtifact<PreflightRecord>(apis.artifacts, artifacts.some(({ kind }) => kind === "preflight") ? runId : null, "preflight", events.length).value;
+  const progress = useProgress(apis.runs, runId, `${eventCount}:${state ?? ""}:${version}`, working && overview.value?.live === true);
+  const preflight = useRunArtifact<PreflightRecord>(apis.artifacts, artifacts.some(({ kind }) => kind === "preflight") ? runId : null, "preflight", refreshKey).value;
   const refresh = useCallback(() => setVersion((value) => value + 1), []);
   const mode = overview.value?.mode ?? modeOfWorkflow(resource?.workflow?.id);
   const tabs = tabsFor(mode);
@@ -104,7 +106,6 @@ export function RunPage({ runId, tab, item }: { readonly runId: string; readonly
     <p><Link to={{ page: "runs" }}>Back to all runs</Link></p>
   </section>;
 
-  const refreshKey = events.length;
   const has = (kind: string): boolean => artifacts.some((artifact) => artifact.kind === kind);
   const selectedNode = selection?.kind === "node" ? selection.id : null;
   const required = current === "issues" ? RUN_ARTIFACT_KINDS.canonicalIssues : current === "plan" ? RUN_ARTIFACT_KINDS.plan : null;
@@ -113,15 +114,15 @@ export function RunPage({ runId, tab, item }: { readonly runId: string; readonly
       <Problem detail={listing.error}>The run’s records could not be read.</Problem>
       <button type="button" className="button" onClick={refresh}>Retry</button>
     </section>
-    : current === "summary" ? <SummaryTab runId={runId} mode={mode} run={resource} overview={overview.value} artifacts={artifacts} progress={progress} events={events} reason={reason} refreshKey={`${refreshKey}:${version}`} selectedNode={selectedNode} onSelectNode={selectNode} onSelectIssue={(id) => select({ kind: "issue", id })} onChanged={refresh} />
+    : current === "summary" ? <SummaryTab runId={runId} mode={mode} run={resource} overview={overview.value} artifacts={artifacts} progress={progress} events={events} reason={reason} refreshKey={refreshKey} selectedNode={selectedNode} onSelectNode={selectNode} onSelectIssue={(id) => select({ kind: "issue", id })} onChanged={refresh} />
     : current === "issues" ? listing.loaded && !has(RUN_ARTIFACT_KINDS.canonicalIssues) ? <NotYet runId={runId} state={state ?? overview.value?.state ?? null} what="issues" />
-      : <IssuesTab runId={runId} overview={overview.value} artifacts={artifacts} refreshKey={refreshKey} selectedId={selection?.kind === "issue" ? selection.id : null} onSelect={(id) => select({ kind: "issue", id })} onOrder={issueOrder} />
+      : <IssuesTab eventCount={eventCount} runId={runId} overview={overview.value} artifacts={artifacts} refreshKey={refreshKey} selectedId={selection?.kind === "issue" ? selection.id : null} onSelect={(id) => select({ kind: "issue", id })} onOrder={issueOrder} />
     : current === "plan" ? listing.loaded && !has(RUN_ARTIFACT_KINDS.plan) ? <NotYet runId={runId} state={state ?? overview.value?.state ?? null} what="plan" />
       : mode === "audit" ? <PlanTab runId={runId} overview={overview.value} artifacts={artifacts} refreshKey={refreshKey} selectedTask={selection?.kind === "trace" && selection.level === "task" ? selection.id : null} onSelectTask={(id) => select({ kind: "trace", level: "task", id })} onOrder={taskOrder} />
       : <RecordedPlan runId={runId} refreshKey={refreshKey} selected={selection?.kind === "trace" ? selection : null} onSelect={(level, id) => select({ kind: "trace", level, id })} />
     : current === "results" ? <ResultsTab runId={runId} planned={has(RUN_ARTIFACT_KINDS.plan)} />
-    : current === "how-it-ran" ? <HowItRanTab runId={runId} mode={mode} run={resource} overviewRead={overview} onRetry={refresh} progress={progress} events={events} artifacts={artifacts} refreshKey={`${refreshKey}:${version}`} selectedNode={selectedNode} onSelectNode={selectNode} />
-    : current === "requirements" ? <FeatureView api={apis.requirements} artifactApi={apis.artifacts} runId={runId} run={resource} artifacts={artifacts} refreshKey={`${refreshKey}:${version}`} onDecided={refresh} />
+    : current === "how-it-ran" ? <HowItRanTab runId={runId} mode={mode} run={resource} overviewRead={overview} onRetry={refresh} progress={progress} events={events} artifacts={artifacts} refreshKey={refreshKey} selectedNode={selectedNode} onSelectNode={selectNode} />
+    : current === "requirements" ? <FeatureView api={apis.requirements} artifactApi={apis.artifacts} runId={runId} run={resource} artifacts={artifacts} refreshKey={refreshKey} onDecided={refresh} />
     : current === "execution" ? <TestingView api={apis.testing} artifactApi={apis.artifacts} runId={runId} run={resource} artifacts={artifacts} refreshKey={refreshKey} />
     : <Records runId={runId} current={current}>{current === "activity" ? <ActivityTab runId={runId} mode={mode} run={resource} events={events} artifacts={artifacts} overview={overview.value} selection={selection} onSelect={select} /> : <EvaluationView api={apis.evaluation} runId={runId} />}</Records>;
 
@@ -141,7 +142,7 @@ export function RunPage({ runId, tab, item }: { readonly runId: string; readonly
         {node === null ? <p className="state" data-state="unexamined">node {selection.id} is not in this run's graph</p> : <NodeDetails key={node.id} runId={runId} node={node} overview={overview.value} events={events} artifacts={artifacts} onSelect={select} />}
       </DetailsPanel>;
     }
-    if (selection.kind === "issue") return <DetailsPanel title={`issue ${selection.id}`} onClose={close} navigation={steps("issues", (id) => ({ kind: "issue", id }))}><IssuePanel key={selection.id} runId={runId} candidateId={selection.id} overview={overview.value} artifacts={artifacts} refreshKey={refreshKey} /></DetailsPanel>;
+    if (selection.kind === "issue") return <DetailsPanel title={`issue ${selection.id}`} onClose={close} navigation={steps("issues", (id) => ({ kind: "issue", id }))}><IssuePanel eventCount={eventCount} key={selection.id} runId={runId} candidateId={selection.id} overview={overview.value} artifacts={artifacts} refreshKey={refreshKey} /></DetailsPanel>;
     // An Audit's task opens in plain words; the traceability chain stays for Feature and Testing plans, and old links.
     if (selection.kind === "trace" && selection.level === "task" && mode === "audit") return <DetailsPanel title={`task ${selection.id}`} onClose={close} navigation={steps("plan", (id) => ({ kind: "trace", level: "task", id }))}><TaskPanel key={selection.id} runId={runId} taskId={selection.id} refreshKey={refreshKey} /></DetailsPanel>;
     if (selection.kind === "trace") return <DetailsPanel title={`${selection.level} ${selection.id}`} onClose={close}><TraceDetails api={apis.artifacts} runId={runId} level={selection.level} id={selection.id} refreshKey={refreshKey} onSelect={(level, id) => select({ kind: "trace", level, id })} /></DetailsPanel>;

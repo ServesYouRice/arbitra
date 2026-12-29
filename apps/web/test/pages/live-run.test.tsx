@@ -160,3 +160,33 @@ describe("cancelling a working run from its header", () => {
     expect(calls).not.toContain("POST /runs/run-1/cancel");
   });
 });
+
+it.each(["event", "operator refresh"])("shares one artifact listing on Summary for each %s", async trigger => {
+  stubBrowser();
+  const stream = eventStream();
+  const listing = "GET /runs/run-1/artifacts";
+  const contents = artifactRoutes("run-1", { preflight: { fileCount: 5, lineCount: 100 } });
+  let release = (): void => undefined;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  let hold = false;
+  const calls = stubControlPlane({ ...routes(discoveryProgress(), "DISCOVERY_RUNNING"), ...contents,
+    [listing]: async () => { if (hold) await pending; return contents[listing]; },
+    "POST /runs/run-1/cancel": resource({ state: "CANCELLED" }),
+  });
+  visit("?run=run-1");
+  render(<App />);
+  await screen.findByRole("group", { name: "stages" });
+  const reads = () => calls.filter(call => call === listing).length;
+  const contentReads = () => calls.filter(call => call === listing + "/artifact%3Apreflight").length;
+  await waitFor(() => expect(contentReads()).toBe(1));
+  hold = true;
+  const before = reads();
+  if (trigger === "event") stream.emit({ t: "model_waiting", runId: "run-1", profile: "auditor-b", resetsAt: ahead(5), until: ahead(5), detail: "CLI_USAGE_LIMIT_REACHED", at: ago(1) });
+  else {
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Confirm cancel" })); });
+  }
+  expect(reads() - before).toBe(1);
+  await act(async () => { release(); await pending; });
+  expect(contentReads()).toBe(1);
+});

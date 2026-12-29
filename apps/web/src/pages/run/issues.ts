@@ -189,7 +189,7 @@ export interface IssuesData {
  * operations (which attempt checked each issue), the issues below the plan's bar, the plan's tasks, and the
  * verification stage's model attempts, whose model and effort name the checker each issue actually had.
  */
-export function useIssues(runId: string, overview: RunOverview | null, artifacts: readonly ArtifactDescriptor[], refreshKey: unknown): IssuesData {
+export function useIssues(runId: string, overview: RunOverview | null, artifacts: readonly ArtifactDescriptor[], refreshKey: unknown, eventCount: number): IssuesData {
   const { artifacts: api, traces } = useApis();
   const has = (kind: string) => artifacts.some((artifact) => artifact.kind === kind) ? runId : null;
   const issueSet = useRunArtifact<PersistedIssueSet>(api, runId, RUN_ARTIFACT_KINDS.canonicalIssues, refreshKey);
@@ -197,7 +197,7 @@ export function useIssues(runId: string, overview: RunOverview | null, artifacts
   const operations = useRunArtifact<readonly VerificationOperation[]>(api, has("verification-operations"), "verification-operations", refreshKey);
   const below = useRunArtifact<BelowPlanScope>(api, has("verification-below-plan-scope"), "verification-below-plan-scope", refreshKey);
   const plan = useRunArtifact<PersistedPlan>(api, has(RUN_ARTIFACT_KINDS.plan), RUN_ARTIFACT_KINDS.plan, refreshKey);
-  const attempts = useCheckAttempts(traces, overview?.executor === "models" ? runId : null, refreshKey);
+  const attempts = useCheckAttempts(traces, overview?.executor === "models" ? runId : null, eventCount);
   const configuration = overview?.configuration ?? null;
   const views = useMemo(() => {
     if (issueSet.value === null) return [];

@@ -24,24 +24,24 @@ const OUTCOME_WORDS: Readonly<Record<string, string>> = Object.freeze({ CONFIRME
  * reported in its own words (untrusted, shown as text), its evidence, who checked it and why, a second opinion asked
  * before rejecting it, who found it, the task that fixes it, and the recorded codes last.
  */
-export function IssuePanel({ runId, candidateId, overview, artifacts, refreshKey }: {
-  readonly runId: string; readonly candidateId: string; readonly overview: RunOverview | null; readonly artifacts: readonly ArtifactDescriptor[]; readonly refreshKey: unknown;
+export function IssuePanel({ runId, candidateId, overview, artifacts, refreshKey, eventCount }: {
+  readonly runId: string; readonly candidateId: string; readonly overview: RunOverview | null; readonly artifacts: readonly ArtifactDescriptor[]; readonly refreshKey: unknown; readonly eventCount: number;
 }): ReactElement {
-  const { issueSet, views } = useIssues(runId, overview, artifacts, refreshKey);
+  const { issueSet, views } = useIssues(runId, overview, artifacts, refreshKey, eventCount);
   if (issueSet.value === null) return <p className="state" data-state={issueSet.state === "error" ? "degraded" : "unexamined"} role={issueSet.state === "loading" ? "status" : undefined}>{issueSet.state === "loading" ? "reading the issue" : "The issues could not be read."}</p>;
   const view = views.find(({ issue }) => issue.candidateId === candidateId);
   if (view === undefined) return <p className="state" data-state="unexamined">This run recorded no issue {candidateId}.</p>;
-  return <IssueRecord runId={runId} view={view} reasoned={views.some(({ issue }) => issue.verificationReason !== undefined)} overview={overview} artifacts={artifacts} refreshKey={refreshKey} />;
+  return <IssueRecord eventCount={eventCount} runId={runId} view={view} reasoned={views.some(({ issue }) => issue.verificationReason !== undefined)} overview={overview} artifacts={artifacts} refreshKey={refreshKey} />;
 }
 
-function IssueRecord({ runId, view, reasoned, overview, artifacts, refreshKey }: {
-  readonly runId: string; readonly view: IssueView; readonly reasoned: boolean; readonly overview: RunOverview | null; readonly artifacts: readonly ArtifactDescriptor[]; readonly refreshKey: unknown;
+function IssueRecord({ runId, view, reasoned, overview, artifacts, refreshKey, eventCount }: {
+  readonly runId: string; readonly view: IssueView; readonly reasoned: boolean; readonly overview: RunOverview | null; readonly artifacts: readonly ArtifactDescriptor[]; readonly refreshKey: unknown; readonly eventCount: number;
 }): ReactElement {
   const { artifacts: api, traces } = useApis();
   const { issue, verdict, places, groupedPlaces, evidence, foundBy, checkedBy, tasks } = view;
   const kind = `verification-second-opinion-${issue.candidateId}`;
   const second = useRunArtifact<SecondOpinion>(api, artifacts.some((artifact) => artifact.kind === kind) ? runId : null, kind, refreshKey).value;
-  const attempts = useCheckAttempts(traces, second === null || overview?.executor !== "models" ? null : runId, refreshKey).value;
+  const attempts = useCheckAttempts(traces, second === null || overview?.executor !== "models" ? null : runId, eventCount).value;
   const models = stepModels(overview);
   const configuration = overview?.configuration ?? null;
   const first = places[0];
