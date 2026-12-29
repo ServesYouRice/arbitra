@@ -1,5 +1,7 @@
 /** Enforces activity boundaries around workflow-relevant nondeterminism. */
 
+const path = require("node:path");
+const CORE_ACTIVITY = path.resolve(__dirname, "../../packages/core/src/activity");
 const CHILD_PROCESS_MODULES = new Set(["child_process", "node:child_process"]);
 const ESCAPE_MARKER = "arbitra-determinism: allow";
 
@@ -25,19 +27,82 @@ module.exports = {
       return context.getFilename().replace(/\\/g, "/");
     }
 
+    function binding(id) {
+      if (id?.type !== "Identifier") return null;
+      for (let scope = sourceCode.getScope(id); scope; scope = scope.upper) {
+        const variable = scope.set.get(id.name);
+        if (variable) return variable;
+      }
+      return null;
+    }
+
+    function runtimeName(id) {
+      const defs = binding(id)?.defs;
+      if (defs?.length !== 1) return false;
+      const declaration = defs[0].node;
+      const file = path.resolve(layerName());
+      if (declaration.type === "ClassDeclaration") {
+        return id.name === "ActivityRuntime" && file === CORE_ACTIVITY + ".ts"
+          && declaration.parent.type === "ExportNamedDeclaration";
+      }
+      if (declaration.type !== "ImportSpecifier" || declaration.imported.name !== "ActivityRuntime") return false;
+      const specifier = declaration.parent.source.value;
+      if (specifier === "@arbitra/core/activity.js") return true;
+      if (!specifier.startsWith(".")) return false;
+      const target = path.resolve(path.dirname(file), specifier);
+      return target === CORE_ACTIVITY + ".js" || target === CORE_ACTIVITY + ".ts" || target === CORE_ACTIVITY;
+    }
+
+    function runtimeDeclaration(id, init) {
+      const type = id.typeAnnotation?.typeAnnotation;
+      return (type?.type === "TSTypeReference" && runtimeName(type.typeName))
+        || (init?.type === "NewExpression" && runtimeName(init.callee));
+    }
+
+    function runtimeField(member) {
+      if (member.object.type !== "ThisExpression" || member.computed) return false;
+      // Arrows inherit this. An ordinary nested function has its own receiver.
+      for (let owner = member.parent; owner; owner = owner.parent) {
+        if (owner.type === "FunctionDeclaration" || owner.type === "StaticBlock") return false;
+        if (owner.type === "FunctionExpression" && owner.parent.type !== "MethodDefinition") return false;
+        if (owner.type !== "MethodDefinition" && owner.type !== "PropertyDefinition") continue;
+        return owner.parent.body.some((field) => {
+          if (field.static !== owner.static) return false;
+          if (field.type === "PropertyDefinition" && !field.computed && field.key.type === member.property.type
+            && field.key.name === member.property.name) return runtimeDeclaration(field, field.value);
+          if (field.kind !== "constructor" || member.property.type !== "Identifier") return false;
+          return field.value.params.some((param) => param.type === "TSParameterProperty"
+            && param.parameter.name === member.property.name && runtimeDeclaration(param.parameter));
+        });
+      }
+      return false;
+    }
+
+    function runtimeReceiver(receiver) {
+      if (receiver.type === "MemberExpression") return runtimeField(receiver);
+      const variable = binding(receiver);
+      if (variable?.defs.length !== 1 || variable.references.some((ref) => ref.isWrite() && !ref.init)) return false;
+      const def = variable.defs[0];
+      if (def.type === "Variable" && def.node.id.type === "Identifier") {
+        return runtimeDeclaration(def.node.id, def.node.init);
+      }
+      return def.type === "Parameter" && runtimeDeclaration(def.name);
+    }
+
     function isActivityCall(node) {
-      if (!node || node.type !== "CallExpression") return false;
-      if (node.callee.type === "Identifier") return node.callee.name === "activity";
-      return node.callee.type === "MemberExpression" && !node.callee.computed
-        && node.callee.property.type === "Identifier" && node.callee.property.name === "activity";
+      if (node?.type !== "CallExpression") return false;
+      const method = node.callee;
+      return method.type === "MemberExpression" && !method.computed
+        && method.property.type === "Identifier" && method.property.name === "activity"
+        && runtimeReceiver(method.object);
     }
 
     function isInsideActivityCallback(node) {
       for (let current = node.parent; current; current = current.parent) {
         if (
-          ["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(current.type)
+          ["ArrowFunctionExpression", "FunctionExpression"].includes(current.type)
           && isActivityCall(current.parent)
-          && current.parent.arguments.includes(current)
+          && current.parent.arguments[1] === current
         ) {
           return true;
         }
