@@ -28,7 +28,7 @@ it("starts cleanup helpers by absolute system paths and reports failed inspectio
     const result = await runNativeProcess({ executable: "fixture", arguments: [], cwd: ".", environment: {}, stdin: "",
       timeoutMs: 5000, maximumOutputBytes: 100, signal: controller.signal });
     expect(result.treeTerminated).toBe(false);
-    expect(commands).toEqual(["D:\\System Root\\System32\\taskkill.exe", "D:\\System Root\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"]);
+    expect(commands).toEqual(["D:\\System Root\\System32\\taskkill.exe", "D:\\System Root\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "D:\\System Root\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"]);
   } finally {
     Object.defineProperty(process, "platform", { value: platform });
     vi.unstubAllEnvs();

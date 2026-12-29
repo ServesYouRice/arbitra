@@ -256,68 +256,107 @@ function posixDescendants(table: readonly PosixProcess[], root: number, rootRunn
  * of slack covers the clock. A descendant whose parent has exited cannot be reached through it.
  */
 async function windowsDescendants(root: number, startedAt: number, exitedAt: number): Promise<number[] | null> {
-  const table = await windowsProcessTable();
-  if (table === null) return null;
-  const children = new Map<number, { readonly pid: number; readonly created: number }[]>();
-  for (const line of table) {
-    const [child, parent, created] = line.trim().split(/\s+/u);
-    const pidOf = Number(child); const parentOf = Number(parent); const at = Date.parse(created ?? "");
-    if (!Number.isSafeInteger(pidOf) || !Number.isSafeInteger(parentOf) || pidOf === parentOf || Number.isNaN(at)) continue;
-    children.set(parentOf, [...(children.get(parentOf) ?? []), { pid: pidOf, created: at }]);
-  }
+  const children = await windowsProcessTable();
+  if (children === null) return null;
   const found: number[] = [];
-  const queue = (children.get(root) ?? []).filter(({ created }) => created >= startedAt - 1_000 && created <= exitedAt + 1_000);
-  for (const seen = new Set<number>(); queue.length > 0;) {
-    const next = queue.pop();
-    if (next === undefined || seen.has(next.pid)) continue;
-    seen.add(next.pid); found.push(next.pid);
-    queue.push(...(children.get(next.pid) ?? []).filter(({ created }) => created >= next.created - 1_000));
+  const queue = [{ pid: root, created: startedAt }];
+  const seen = new Set<number>([root]);
+  for (const parent of queue) {
+    for (const { pid, created } of children.get(parent.pid) ?? []) {
+      if (created === null) return null;
+      if (seen.has(pid) || created < parent.created - 1_000 || (parent.pid === root && created > exitedAt + 1_000)) continue;
+      seen.add(pid); found.push(pid);
+      queue.push({ pid, created });
+    }
   }
   return found;
 }
 
-interface WindowsTableReader { readonly child: ChildProcess; readonly waiting: ((table: string[] | null) => void)[]; readonly lines: string[]; partial: string; idle?: NodeJS.Timeout; readonly close: () => void }
-let windowsTableReader: WindowsTableReader | null = null;
+type WindowsTable = Map<number, { pid: number; created: number | null }[]>;
 
-/**
- * Lines of `pid parentPid created` for every process, or null when the table cannot be read. Every native call ends
- * with a look, and starting PowerShell took about a second on Windows 11 (October 2026) where a look in a running one
- * took a tenth of that, so one PowerShell, reading a command per line on stdin, serves every look and ends after a
- * minute without one. It does not keep the host running.
- */
-function windowsProcessTable(): Promise<string[] | null> {
-  const look = "try { Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) $(if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } else { '-' })\" } } catch { '!' }; '.'";
-  let reader = windowsTableReader;
-  if (reader === null) {
+function parseWindowsTable(lines: string[]): WindowsTable | null {
+  const children: WindowsTable = new Map();
+  let host = false;
+  for (const line of lines) {
+    const fields = line.trim().split(/\s+/u);
+    const [child, parent, date] = fields;
+    if (fields.length !== 3 || !/^\d+$/u.test(child ?? "") || !/^\d+$/u.test(parent ?? "")) return null;
+    const pid = Number(child); const parentId = Number(parent);
+    const created = date === "-" ? null : Date.parse(date ?? "");
+    if (!Number.isSafeInteger(pid) || !Number.isSafeInteger(parentId) || Number.isNaN(created)) return null;
+    if (pid === process.pid) host = true;
+    if (pid !== parentId) children.set(parentId, [...(children.get(parentId) ?? []), { pid, created }]);
+  }
+  return host ? children : null;
+}
+
+interface WindowsTableReader {
+  readonly child: ChildProcess;
+  readonly close: () => void;
+  complete?: (lines: string[] | null) => void;
+  idle?: NodeJS.Timeout;
+}
+let windowsTableReader: WindowsTableReader | null = null;
+let previousLook: Promise<WindowsTable | null> = Promise.resolve(null);
+let pendingLook: Promise<WindowsTable | null> | null = null;
+
+// Share only a look that has not started. Each batch gets its own timeout and one
+// fresh PowerShell on a transport failure, regardless of how long it waited.
+function windowsProcessTable(): Promise<WindowsTable | null> {
+  if (pendingLook !== null) return pendingLook;
+  pendingLook = previousLook.then(async () => {
+    pendingLook = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const lines = await readWindowsTable().catch(() => null);
+      if (lines !== null) return parseWindowsTable(lines);
+    }
+    return null;
+  });
+  previousLook = pendingLook;
+  return pendingLook;
+}
+
+/** Keep one unreferenced PowerShell warm for a minute between process table reads. */
+async function readWindowsTable(): Promise<string[] | null> {
+  const look = "try { Get-CimInstance Win32_Process -ErrorAction Stop | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) $(if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } else { '-' })\" } } catch { '!' }; '.'";
+  if (windowsTableReader === null) {
     const child = spawn(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", "-"], { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
-    const started: WindowsTableReader = { child, waiting: [], lines: [], partial: "", close: () => {
-      if (windowsTableReader === started) windowsTableReader = null;
-      clearTimeout(started.idle); child.kill();
-      for (const waiter of started.waiting.splice(0)) waiter(null);
+    const started: WindowsTableReader = { child, close: () => {
+      if (windowsTableReader !== started) return;
+      windowsTableReader = null;
+      clearTimeout(started.idle);
+      started.complete?.(null);
+      child.kill();
     } };
-    child.on("error", started.close); child.on("exit", started.close); child.stdin.on("error", started.close);
+    child.on("error", started.close); child.on("exit", started.close);
+    if (!child.stdin || !child.stdout) return null;
+    child.stdin.on("error", started.close); child.stdout.on("error", started.close);
+    const lines: string[] = [];
+    let partial = "";
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
-      const lines = (started.partial + chunk).split("\n"); started.partial = lines.pop() ?? "";
-      for (const line of lines.map((text) => text.replace(/\r$/u, ""))) {
-        if (line !== ".") { started.lines.push(line); continue; }
-        const table = started.lines.splice(0);
-        started.waiting.shift()?.(table.includes("!") ? null : table);
+      if (windowsTableReader !== started) return;
+      const rows = (partial + chunk).split("\n"); partial = rows.pop() ?? "";
+      for (const row of rows) {
+        const line = row.replace(/\r$/u, "");
+        if (line === ".") started.complete?.(lines.splice(0));
+        else lines.push(line);
       }
     });
     child.unref(); for (const pipe of [child.stdin, child.stdout]) (pipe as Socket).unref();
-    windowsTableReader = reader = started;
+    windowsTableReader = started;
   }
-  const current = reader;
+  const current = windowsTableReader;
   clearTimeout(current.idle);
   return new Promise((done) => {
     const bound = setTimeout(current.close, 10_000);
-    current.waiting.push((table) => {
+    current.complete = (lines) => {
       clearTimeout(bound);
-      if (current.waiting.length === 0 && windowsTableReader === current) current.idle = setTimeout(current.close, 60_000).unref();
-      done(table);
-    });
-    current.child.stdin?.write(`${look}\n`);
+      delete current.complete;
+      if (windowsTableReader === current) current.idle = setTimeout(current.close, 60_000).unref();
+      done(lines);
+    };
+    try { current.child.stdin?.write(look + "\n"); } catch { current.close(); }
   });
 }
 
