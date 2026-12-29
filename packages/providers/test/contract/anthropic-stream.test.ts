@@ -1,3 +1,4 @@
+import { AnthropicBatchDriver } from "../../src/batch/anthropic-batch.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FetchHttpClient, type HttpClient, type HttpRequest, type HttpResponse, type TransportRequest } from "../../src/transport-contract.js";
 import { anthropicMessagesCodec, AnthropicMessagesTransport, messageFromEvents } from "../../src/transports/anthropic-messages.js";
@@ -101,5 +102,20 @@ describe("Anthropic answers as a stream", () => {
     expect(ok.body).toEqual([{ type: "message_start", message: { id: "m" } }, { type: "ping" }, { type: "message_stop" }]);
     const refused = await client.send({ url: "https://api.anthropic.example/v1/messages", headers: {}, body: { fail: true }, signal: signal(), responseEncoding: "sse" });
     expect(refused).toMatchObject({ status: 400, body: { error: { type: "invalid_request_error" } } });
+  });
+});
+
+describe("Anthropic context window exhaustion", () => {
+  const reason = "model_context_window_exceeded";
+  const config = { endpoint: "https://api.anthropic.example/v1", apiKeyEnv: "KEY" };
+  const text = { content: [{ type: "text", text: '{"ok":true}' }], stop_reason: reason, usage: { input_tokens: 10, output_tokens: 42 } };
+  it.each([["text", text, 10], ["stream with a tool", streamed(reason), 100]] as const)("rejects parseable %s and retains usage", async (_, body, inputTokens) => {
+    const client = new ScriptedHttpClient([{ status: 200, headers: {}, body }]);
+    await expect(new AnthropicMessagesTransport(config, client, () => "fixture").send(request(), signal())).rejects.toMatchObject({
+      code: "OUTPUT_LIMIT", retryable: false, usage: { inputTokens, outputTokens: 42 },
+    });
+  });
+  it("rejects a parseable batch item", () => {
+    expect(() => new AnthropicBatchDriver(config).parse(text, request())).toThrow(expect.objectContaining({ code: "OUTPUT_LIMIT" }));
   });
 });

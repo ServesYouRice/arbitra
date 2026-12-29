@@ -118,7 +118,7 @@ export function messageFromEvents(events: readonly unknown[]): Record<string, un
   }
   if (message === null || !stopped) throw new TransportError("HTTP", "anthropic stream ended before message_stop", true);
   // An answer stopped part-way can end inside a call's input; its stop reason, which comes after, says what happened.
-  if (unreadable !== null && !["max_tokens", "refusal", "schema_enforcement_failed"].includes(string(message["stop_reason"]) ?? "")) throw unreadable;
+  if (unreadable !== null && !["max_tokens", "model_context_window_exceeded", "refusal", "schema_enforcement_failed"].includes(string(message["stop_reason"]) ?? "")) throw unreadable;
   return message;
 }
 
@@ -180,7 +180,8 @@ export const anthropicMessagesCodec: ProtocolCodec = {
   },
   parse(body, request, headers) {
     const root = Array.isArray(body) ? messageFromEvents(body) : object(body, "anthropic response");
-    assertOutputComplete(root["stop_reason"] === "max_tokens");
+    const contextFull = root["stop_reason"] === "model_context_window_exceeded";
+    assertOutputComplete(root["stop_reason"] === "max_tokens" || contextFull, contextFull ? "the context window limit" : undefined);
     // Opus 5.6 and Sonnet 5.6 stop so, with HTTP 200, when an answer never matched the schema it was asked for. What it
     // carries can be empty or cut short, valid JSON included, and its tool calls must not run; the same request can succeed.
     if (root["stop_reason"] === "schema_enforcement_failed") throw new TransportError("MALFORMED_RESPONSE", "SCHEMA_ENFORCEMENT_FAILED: the model's answer never matched the schema it was asked for, and was discarded", true);
