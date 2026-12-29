@@ -27,6 +27,7 @@ import { reportText } from "./RunReport.js";
 import { SendReport } from "./SendReport.js";
 import { ShortSummary } from "./ShortSummary.js";
 import { StageGraph, stageViews } from "./StageGraph.js";
+import { Problem } from "./RunHeader.js";
 import { ownerWords } from "./owner.js";
 
 export interface SummaryProps {
@@ -35,6 +36,8 @@ export interface SummaryProps {
   readonly run: RunResource | null;
   readonly overview: RunOverview | null;
   readonly artifacts: readonly ArtifactDescriptor[];
+  readonly recordsLoaded: boolean;
+  readonly recordsError: string | null;
   readonly progress: Loaded<RunProgress>;
   readonly events: readonly RunEvent[];
   readonly reason: string | null;
@@ -367,8 +370,20 @@ function AuditDone(props: SummaryProps): ReactElement {
   const draft = isDraftPlan({ state: props.run?.state ?? overview?.state ?? null, questions, reasons });
   // Blocking decisions and coverage gaps appear above Save so the operator sees them before exporting.
   const attentionFirst = questions > 0 || reasons.includes("blocking_critic_feedback") || reasons.includes("degraded_coverage") || reasons.includes("degraded_critic_coverage") || reasons.some((code) => !KNOWN_GATE_REASONS.has(code));
-  const planSection = plan.value === null ? <p className="state" data-state="unexamined">{plan.state === "loading" ? "reading the plan" : plan.state === "error" ? `The plan could not be read (${plan.error ?? "error"}).` : "This run wrote no plan: it found no issue that needs one."}</p>
-    : <PlanCard runId={runId} plan={plan.value} questions={questions} draft={draft} scripted={overview?.executor === "scripted"} />;
+  const planner = props.run?.workflow?.nodes.some(({ id }) => id === "planner");
+  const noPlan = planner === true ? "This run wrote no plan: it found no issue that needs one."
+    : planner === false ? "This run’s steps did not include writing a plan." : "This run wrote no plan.";
+  const planSection = <>
+    {props.recordsError === null ? null : <div>
+      <Problem detail={props.recordsError}>The run’s records could not be read.</Problem>
+      <button className="button" type="button" onClick={props.onChanged}>Retry records</button>
+    </div>}
+    {plan.value !== null ? <PlanCard runId={runId} plan={plan.value} questions={questions} draft={draft} scripted={overview?.executor === "scripted"} />
+      : props.recordsError !== null ? null
+      : !props.recordsLoaded ? <p className="state" role="status">reading the run’s records</p>
+      : plan.state === "error" ? <Problem detail={plan.error}>The plan could not be read.</Problem>
+      : <p className="state" data-state="unexamined">{plan.state === "loading" ? "reading the plan" : noPlan}</p>}
+  </>;
   const needsSection = <NeedsYou runId={runId} questions={questions} confirmed={confirmed} reasons={reasons} />;
   return <>
     <ShortSummary runId={runId} overview={overview} artifacts={artifacts} events={props.events} refreshKey={refreshKey} onSelectIssue={props.onSelectIssue} onChanged={props.onChanged} />

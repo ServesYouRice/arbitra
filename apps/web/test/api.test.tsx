@@ -374,3 +374,14 @@ it("reconnects a dropped stream with backoff and skips only replayed positions",
     expect(sources).toHaveLength(5);
   } finally { vi.useRealTimers(); }
 });
+
+it("distinguishes a pending artifact listing from an empty successful read", async () => {
+  const api = new ArtifactApi();
+  let finish = (): void => undefined;
+  const held = new Promise<void>((resolve) => { finish = resolve; });
+  vi.spyOn(api, "list").mockImplementation(async () => { await held; return []; });
+  const { result } = renderHook(() => useArtifactListing(api, "run-1"));
+  expect(result.current).toEqual({ artifacts: [], loaded: false, error: null });
+  await act(async () => { finish(); await held; });
+  expect(result.current).toEqual({ artifacts: [], loaded: true, error: null });
+});

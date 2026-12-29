@@ -5,7 +5,7 @@ import { OWNER_ASKED_MS, type HumanCheckpointResource, type PlanQuestionsCheckpo
 import { App } from "../../src/app/App.js";
 import { ARTIFACT_CONTENT, plan as recordedPlan } from "../views/fixtures.js";
 import { address, json, pressable, stubBrowser, stubControlPlane, visit } from "../support.js";
-import { artifactRoutes, BALANCED_WORKFLOW, discoveryProgress, EMPTY_TRACES, FEATURE_WORKFLOW, finishedProgress, metrics, MODEL_CONFIGURATION, modelOverview, overview, resource } from "./fixtures.js";
+import { artifactRoutes, AUDIT_WORKFLOW, BALANCED_WORKFLOW, discoveryProgress, EMPTY_TRACES, FEATURE_WORKFLOW, finishedProgress, metrics, MODEL_CONFIGURATION, modelOverview, overview, resource } from "./fixtures.js";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); visit(""); });
 
@@ -969,4 +969,26 @@ it("rechecks a legacy folder when the plan changes on the open page", async () =
   act(emit);
   await screen.findByText(/^The plan has changed/u);
   expect(calls.filter((call) => call === "GET /handoff/runs/run-1")).toHaveLength(2);
+});
+
+it.each(["pending", "unavailable", "no planner", "empty"])("explains an absent audit plan on Summary when records are %s", async (state) => {
+  stubBrowser();
+  const workflow = state === "no planner" ? { ...AUDIT_WORKFLOW, nodes: AUDIT_WORKFLOW.nodes.filter(({ id }) => id !== "planner"), edges: AUDIT_WORKFLOW.edges.filter(({ to }) => to !== "planner") } : AUDIT_WORKFLOW;
+  let failed = state === "unavailable";
+  stubControlPlane({
+    "GET /runs/run-1": resource({ workflow }), "GET /runs/run-1/overview": overview(), "GET /runs/run-1/metrics": metrics(),
+    "GET /runs/run-1/artifacts": () => state === "pending" ? new Promise(() => undefined) : failed ? json({ message: "offline" }, 503) : [],
+  });
+  visit("?run=run-1");
+  render(<App />);
+  const empty = "This run wrote no plan: it found no issue that needs one.";
+  const message = state === "pending" ? "reading the run’s records" : state === "unavailable" ? "The run’s records could not be read."
+    : state === "no planner" ? "This run’s steps did not include writing a plan." : empty;
+  await screen.findByText(message, {}, { timeout: 2500 });
+  if (state !== "empty") expect(screen.queryByText(empty)).toBeNull();
+  if (failed) {
+    failed = false;
+    fireEvent.click(screen.getByText("Retry records"));
+    await screen.findByText(empty);
+  }
 });
