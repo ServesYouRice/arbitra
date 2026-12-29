@@ -12,7 +12,7 @@ import type { CliVendor } from "./support.js";
  * runs prove the real CLIs emit this format.
  */
 export type CliStandInReply =
-  | { readonly kind: "text"; readonly text: string; readonly betweenMessages?: string; readonly usage?: false | "thinking_in_output"; /** Antigravity only: a line the CLI writes to stderr first. */ readonly stderr?: string }
+  | { readonly kind: "text"; readonly text: string; readonly betweenMessages?: string; readonly codexUsage?: Readonly<Record<string, number>>; readonly usage?: false | "thinking_in_output"; /** Antigravity only: a line the CLI writes to stderr first. */ readonly stderr?: string }
   | { readonly kind: "tool_use" }
   | { readonly kind: "not_logged_in" }
   | { readonly kind: "usage_limit" }
@@ -21,7 +21,7 @@ export type CliStandInReply =
   | { readonly kind: "output_limit" }
   | { readonly kind: "hang" }
   /** Claude Code or Antigravity: the CLI error for a failed model call. Its text, when given, is stored where the real CLI keeps it. */
-  | { readonly kind: "model_error"; readonly text?: string; /** Antigravity: the reply the model streamed before the failure; the CLI then ends with an ERROR result holding it (agy 1.5.4). */ readonly answered?: string; readonly terminal?: { readonly status: string; readonly error?: string; readonly structured_output?: unknown } | null; readonly exitCode?: number }
+  | { readonly kind: "model_error"; readonly text?: string; /** Antigravity: the reply the model streamed before the failure; the CLI then ends with an ERROR result holding it (agy 1.5.4). */ readonly answered?: string; readonly terminal?: { readonly status: string; readonly error?: string; readonly structured_output?: unknown; readonly usage?: Readonly<Record<string, number>> } | null; readonly exitCode?: number }
   /** Antigravity only: a step of type `unknown` that names a tool, unlike the bare one agy 1.4.7 sends before every answer. */
   | { readonly kind: "unknown_tool_step" }
   /** Antigravity only: a tool call soft-denied on stderr, a SUCCESS with an empty response, or a run waiting for approval. */
@@ -147,7 +147,7 @@ function run() {
     switch (reply.kind) {
       case "text": out({ type: "item.completed", item: { id: "item_0", type: "reasoning", text: "thinking" } });
         out({ type: "item.completed", item: { id: "item_1", type: "agent_message", text: reply.text } });
-        out({ type: "turn.completed", usage: reply.usage === false ? undefined : resumed ? { input_tokens: 30, cached_input_tokens: 20, output_tokens: 9, reasoning_output_tokens: 2 } : { input_tokens: 12, cached_input_tokens: 4, output_tokens: 6, reasoning_output_tokens: 1 } }); process.exit(0);
+        out({ type: "turn.completed", usage: reply.codexUsage ?? (reply.usage === false ? undefined : resumed ? { input_tokens: 30, cached_input_tokens: 20, output_tokens: 9, reasoning_output_tokens: 2 } : { input_tokens: 12, cached_input_tokens: 4, output_tokens: 6, reasoning_output_tokens: 1 }) }); process.exit(0);
       case "ignored_setting": out({ type: "item.completed", item: { id: "item_1", type: "agent_message", text: "NONE" } }); out({ type: "turn.completed", usage: { input_tokens: 12, cached_input_tokens: 4, output_tokens: 6 } }); process.exit(0);
       case "tool_use": out({ type: "item.started", item: { id: "item_1", type: "command_execution", command: "ls", status: "in_progress" } }); return hang();
       case "not_logged_in": process.stderr.write("Error: Not logged in. Run codex login\n"); process.exit(1);

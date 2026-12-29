@@ -473,6 +473,31 @@ describe("sessions of Codex and the Antigravity CLI", { timeout: 30_000 }, () =>
     { role: "tool" as const, content: "{\"content\":\"export {}\"}", toolCallId: first.toolCalls[0]?.id ?? "", toolName: "repo.readFile" }];
   const today = () => { const day = new Date(); return [String(day.getFullYear()), String(day.getMonth() + 1).padStart(2, "0"), String(day.getDate()).padStart(2, "0")]; };
 
+  it("keeps missing cumulative baselines unknown until the next turn", async () => {
+    const f = await fixture({ vendor: "codex", replies: [
+      { kind: "text", text: envelope, codexUsage: { input_tokens: 12 } },
+      { kind: "text", text: envelope, codexUsage: { input_tokens: 30, output_tokens: 20 } },
+      { kind: "text", text: "done", codexUsage: { input_tokens: 40, output_tokens: 23 } },
+    ] });
+    const first = await send(f.transport, request({ tools }));
+    const messages = followUpOf(first);
+    const second = await send(f.transport, request({ tools, messages, maximumOutputTokens: 5 }));
+    expect(second.usage).toMatchObject({ inputTokens: 18, outputTokens: null });
+    const third = await send(f.transport, request({ tools, messages: [...messages, ...followUpOf(second).slice(-2)], maximumOutputTokens: 5 }));
+    expect(third.usage).toMatchObject({ inputTokens: 10, outputTokens: 3 });
+  });
+
+  it.each([38, 40, null])("matches recovered Antigravity usage to normal completion with total %s", async (total) => {
+    const usage = { input_tokens: 30, output_tokens: 8, thinking_tokens: 2, cache_read_tokens: 10, ...(total === null ? {} : { total_tokens: total }) };
+    const f = await fixture({ vendor: "antigravity", replies: ["SUCCESS", "ERROR"].map((status) => ({
+      kind: "model_error" as const, text: "Malformed function call", answered: "{}", terminal: { status, usage },
+    })) });
+    const normal = await send(f.transport);
+    const recovered = await send(f.transport);
+    expect(normal.usage).toMatchObject({ inputTokens: 40, outputTokens: total === 38 ? 8 : 10 });
+    expect(recovered.usage).toEqual(normal.usage);
+  });
+
   it("Codex continues its thread with exec resume, charges the turn alone and removes the thread's rollout at the end", async () => {
     const f = await fixture({ vendor: "codex", replies: [{ kind: "text", text: envelope }, { kind: "text", text: "{\"summary\":\"done\"}" }] });
     const first = await send(f.transport, request({ tools }));

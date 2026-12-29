@@ -422,7 +422,7 @@ function conversationKey(request: TransportRequest, length: number, toolCalls: r
 
 /** A continued turn's own usage, where the CLI reports the whole conversation's: what it reports less what it had. */
 function turnUsage(usage: CliUsage, before: CliUsage): CliUsage {
-  const less = (now: number | null, then: number | null): number | null => now === null ? null : Math.max(0, now - (then ?? 0));
+  const less = (now: number | null, then: number | null): number | null => now === null || then === null ? null : Math.max(0, now - then);
   return Object.freeze({ inputTokens: less(usage.inputTokens, before.inputTokens), outputTokens: less(usage.outputTokens, before.outputTokens),
     cacheReadTokens: less(usage.cacheReadTokens, before.cacheReadTokens), cacheWriteTokens: less(usage.cacheWriteTokens, before.cacheWriteTokens) });
 }

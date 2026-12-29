@@ -533,6 +533,19 @@ function malformedFunctionCall(failure: TransportError): TransportError {
   return new TransportError("MALFORMED_RESPONSE", failure.message.replace(/^CLI_MODEL_CALL_FAILED:/u, "CLI_MALFORMED_FUNCTION_CALL:"), true);
 }
 
+function antigravityUsage(envelope: Record<string, unknown>): TransportUsage {
+  const usage = record(envelope["usage"]);
+  const input = count(usage?.["input_tokens"]); const output = count(usage?.["output_tokens"]); const thinking = count(usage?.["thinking_tokens"]);
+  const read = count(usage?.["cache_read_tokens"]);
+  // agy 1.3.3 counts thinking inside output_tokens (total_tokens is input_tokens + output_tokens, observed
+  // live); adding it again nearly doubled Gemini's reported output. Where the total does not show that,
+  // thinking is added: over-counting keeps the run budget conservative.
+  const thinkingInOutput = input !== null && output !== null && count(usage?.["total_tokens"]) === input + output;
+  // input_tokens leaves out what was read from the cache (agy 1.3.5, observed live: a continued turn added 6,755
+  // input tokens and 21,246 cache reads), so the prompt is the two together, as for the other CLIs.
+  return { inputTokens: input === null ? null : input + (read ?? 0), outputTokens: output === null ? null : output + (thinkingInOutput ? 0 : thinking ?? 0), cacheReadTokens: read, cacheWriteTokens: null };
+}
+
 /**
  * The reply of a call whose model wrote its whole answer as text before the CLI reported the malformed function call:
  * accepted only when that text is one complete JSON value (a tool-call envelope or a final answer), so a reply cut
@@ -541,10 +554,7 @@ function malformedFunctionCall(failure: TransportError): TransportError {
 function answeredBeforeFunctionCallFailure(envelope: Record<string, unknown>, streamed: string, conversation: string | null, failure: TransportError): CliOutcome {
   const reply = text(envelope["response"])?.trim() || streamed.trim();
   try { JSON.parse(reply); } catch { throw failure; }
-  const usage = record(envelope["usage"]);
-  const input = count(usage?.["input_tokens"]); const output = count(usage?.["output_tokens"]); const read = count(usage?.["cache_read_tokens"]);
-  return { text: reply, sessionId: text(envelope["conversation_id"]) ?? conversation,
-    usage: { inputTokens: input === null ? null : input + (read ?? 0), outputTokens: output, cacheReadTokens: read, cacheWriteTokens: null } };
+  return { text: reply, sessionId: text(envelope["conversation_id"]) ?? conversation, usage: antigravityUsage(envelope) };
 }
 
 /**
@@ -656,17 +666,8 @@ export const antigravityDialect: CliDialect = {
         if (context.nativeSchema && !present) throw new TransportError("MALFORMED_RESPONSE", "CLI_EMPTY_SUCCESS: the Antigravity CLI reported SUCCESS without structured output", true);
         const reply = context.nativeSchema ? JSON.stringify(structured) : (text(envelope["response"]) ?? streamed).replace(/\n$/u, "");
         if (reply.trim() === "") throw new TransportError("MALFORMED_RESPONSE", "CLI_EMPTY_SUCCESS: the Antigravity CLI reported SUCCESS with an empty response", true);
-        const usage = record(envelope["usage"]);
-        const input = count(usage?.["input_tokens"]); const output = count(usage?.["output_tokens"]); const thinking = count(usage?.["thinking_tokens"]);
-        const read = count(usage?.["cache_read_tokens"]);
-        // agy 1.3.3 counts thinking inside output_tokens (total_tokens is input_tokens + output_tokens, observed
-        // live); adding it again nearly doubled Gemini's reported output. Where the total does not show that,
-        // thinking is added: over-counting keeps the run budget conservative.
-        const thinkingInOutput = input !== null && output !== null && count(usage?.["total_tokens"]) === input + output;
-        // input_tokens leaves out what was read from the cache (agy 1.3.5, observed live: a continued turn added 6,755
-        // input tokens and 21,246 cache reads), so the prompt is the two together, as for the other CLIs.
         return { text: reply, sessionId: text(envelope["conversation_id"]) ?? conversation, ...(present ? { structured } : {}),
-          usage: { inputTokens: input === null ? null : input + (read ?? 0), outputTokens: output === null ? null : output + (thinkingInOutput ? 0 : thinking ?? 0), cacheReadTokens: read, cacheWriteTokens: null } };
+          usage: antigravityUsage(envelope) };
       },
     };
   },
