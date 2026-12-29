@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { open, rm, type FileHandle } from "node:fs/promises";
+import { open, rm, stat, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -17,7 +17,7 @@ import { parseTraceLine, TRACE_LOG_FILE, traceDirectory } from "./trace.js";
  * committed non-empty lines, exactly as `loadActivityTraces` assigns them.
  */
 export const TRACE_INDEX_FILE = "model-activity.index.db";
-const FORMAT = "arbitra-trace-index/1";
+const FORMAT = "arbitra-trace-index/2";
 const CHUNK_BYTES = 1 << 20;
 const NEWLINE = 0x0a;
 
@@ -66,6 +66,9 @@ export async function queryTraceIndex(runsDirectory: string, runId: string, filt
       total = meta.traceCount;
       rows = offset >= total ? [] : database.prepare(`SELECT ${ROW_COLUMNS} FROM traces WHERE trace_id >= ? ORDER BY trace_id LIMIT ?`)
         .all(BigInt(offset), BigInt(limit)) as unknown as IndexRow[];
+      if (rows.length !== Math.min(limit, Math.max(0, total - offset)) || rows.some((row, i) => row.trace_id !== offset + i)) {
+        throw new TraceIndexCorruptError("MISSING_ROW");
+      }
     } else {
       const where = clauses.join(" AND ");
       total = Number((database.prepare(`SELECT count(*) AS total FROM traces WHERE ${where}`).get(...parameters) as { total: number }).total);
@@ -106,8 +109,7 @@ export async function rebuildTraceIndex(runsDirectory: string, runId: string, op
 
 interface Meta {
   readonly committedBytes: number; readonly traceCount: number;
-  readonly firstOffset: number; readonly firstLength: number; readonly firstHash: string;
-  readonly lastOffset: number; readonly lastLength: number; readonly lastHash: string;
+  readonly identity: string;
 }
 interface IndexRow {
   readonly trace_id: number; readonly byte_offset: number; readonly byte_length: number;
@@ -116,7 +118,11 @@ interface IndexRow {
 interface Session { readonly database: DatabaseSync; readonly meta: Meta; read(row: IndexRow): Promise<IndexedTrace> }
 
 const ROW_COLUMNS = "trace_id, byte_offset, byte_length, node_id, model_id, protocol_id, outcome, activity_id";
-const EMPTY_META: Meta = { committedBytes: 0, traceCount: 0, firstOffset: 0, firstLength: 0, firstHash: "", lastOffset: 0, lastLength: 0, lastHash: "" };
+const EMPTY_META: Meta = { committedBytes: 0, traceCount: 0, identity: "" };
+
+function identity(info: import("node:fs").BigIntStats): string {
+  return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":");
+}
 
 const locks = new Map<string, Promise<unknown>>();
 async function exclusive<T>(key: string, operation: () => Promise<T>): Promise<T> {
@@ -149,7 +155,7 @@ async function run<T>(runsDirectory: string, runId: string, options: TraceIndexO
   try { handle = await open(join(directory, TRACE_LOG_FILE), "r"); }
   catch (error) { if (hasCode(error, "ENOENT")) return operation(null); throw error; }
   try {
-    const size = (await handle.stat()).size;
+    const before = await handle.stat({ bigint: true });
     const observer = options.observer;
     const readRange = async (position: number, length: number): Promise<Buffer> => {
       const buffer = Buffer.alloc(length);
@@ -166,8 +172,8 @@ async function run<T>(runsDirectory: string, runId: string, options: TraceIndexO
     try {
       database.exec("PRAGMA busy_timeout = 5000");
       initialise(database, runId);
-      const meta = await synchronise(database, runId, size, readRange, observer);
-      return await operation({ database, meta, read: async (row) => {
+      const meta = await synchronise(database, runId, Number(before.size), identity(before), readRange, observer);
+      const result = await operation({ database, meta, read: async (row) => {
         // Read the preceding byte too, so a row that does not start on a line boundary is rejected.
         const start = row.byte_offset === 0 ? 0 : row.byte_offset - 1;
         const bytes = await readRange(start, row.byte_offset + row.byte_length - start);
@@ -178,6 +184,16 @@ async function run<T>(runsDirectory: string, runId: string, options: TraceIndexO
           || trace.outcome !== row.outcome || trace.activityId !== row.activity_id) throw new TraceIndexCorruptError("ROW_COLUMNS");
         return { traceId: row.trace_id, trace };
       } });
+      const after = await stat(join(directory, TRACE_LOG_FILE), { bigint: true });
+      if (identity(after) !== identity(before)) {
+        // A concurrent append can leave the snapshot usable, but never stamp it as verified.
+        if (after.dev !== before.dev || after.ino !== before.ino || after.size <= before.size
+          || !await prefixMatches(database, meta, readRange)) throw new TraceIndexCorruptError("LOG_CHANGED_DURING_READ");
+      } else if (meta.identity !== identity(before)) {
+        database.prepare("UPDATE meta SET identity = ? WHERE id = 0 AND committed_bytes = ? AND trace_count = ?")
+          .run(identity(before), meta.committedBytes, meta.traceCount);
+      }
+      return result;
     } finally { database.close(); }
   } finally { await handle.close(); }
 }
@@ -187,11 +203,10 @@ function initialise(database: DatabaseSync, runId: string): void {
     CREATE TABLE IF NOT EXISTS meta (
       id INTEGER PRIMARY KEY CHECK (id = 0), format TEXT NOT NULL, run_id TEXT NOT NULL,
       committed_bytes INTEGER NOT NULL, trace_count INTEGER NOT NULL,
-      first_offset INTEGER NOT NULL, first_length INTEGER NOT NULL, first_hash TEXT NOT NULL,
-      last_offset INTEGER NOT NULL, last_length INTEGER NOT NULL, last_hash TEXT NOT NULL
+      identity TEXT NOT NULL
     ) STRICT;
     CREATE TABLE IF NOT EXISTS traces (
-      trace_id INTEGER PRIMARY KEY, byte_offset INTEGER NOT NULL, byte_length INTEGER NOT NULL,
+      trace_id INTEGER PRIMARY KEY, byte_offset INTEGER NOT NULL, byte_length INTEGER NOT NULL, record_hash TEXT NOT NULL,
       node_id TEXT NOT NULL, model_id TEXT NOT NULL, protocol_id TEXT NOT NULL, outcome TEXT NOT NULL, activity_id TEXT NOT NULL
     ) STRICT;
     CREATE INDEX IF NOT EXISTS traces_node ON traces(node_id, trace_id);
@@ -203,52 +218,80 @@ function initialise(database: DatabaseSync, runId: string): void {
   const select = database.prepare("SELECT format, run_id FROM meta WHERE id = 0");
   let row = select.get() as { format: string; run_id: string } | undefined;
   if (row === undefined) {
-    database.prepare(`INSERT OR IGNORE INTO meta VALUES (0, ?, ?, 0, 0, 0, 0, '', 0, 0, '')`).run(FORMAT, runId);
+    database.prepare(`INSERT OR IGNORE INTO meta VALUES (0, ?, ?, 0, 0, '')`).run(FORMAT, runId);
     row = select.get() as { format: string; run_id: string } | undefined;
   }
   if (row?.format !== FORMAT || row.run_id !== runId) throw new TraceIndexCorruptError("FORMAT");
 }
 
 function readMeta(database: DatabaseSync): Meta {
-  const row = database.prepare(`SELECT committed_bytes, trace_count, first_offset, first_length, first_hash,
-    last_offset, last_length, last_hash FROM meta WHERE id = 0`).get() as Record<string, number | string> | undefined;
+  const row = database.prepare("SELECT committed_bytes, trace_count, identity FROM meta WHERE id = 0").get();
   if (row === undefined) throw new TraceIndexCorruptError("META");
-  const meta: Meta = { committedBytes: Number(row["committed_bytes"]), traceCount: Number(row["trace_count"]),
-    firstOffset: Number(row["first_offset"]), firstLength: Number(row["first_length"]), firstHash: String(row["first_hash"]),
-    lastOffset: Number(row["last_offset"]), lastLength: Number(row["last_length"]), lastHash: String(row["last_hash"]) };
-  const maximum = (database.prepare("SELECT max(trace_id) AS maximum FROM traces").get() as { maximum: number | null }).maximum;
-  if ((maximum === null ? 0 : Number(maximum) + 1) !== meta.traceCount) throw new TraceIndexCorruptError("COUNT");
+  const meta = { committedBytes: Number(row["committed_bytes"]), traceCount: Number(row["trace_count"]), identity: String(row["identity"]) };
+  const bounds = database.prepare("SELECT count(*) AS n, min(trace_id) AS lo, max(trace_id) AS hi FROM traces").get();
+  if (bounds?.["n"] !== meta.traceCount || (meta.traceCount > 0 && (bounds["lo"] !== 0 || bounds["hi"] !== meta.traceCount - 1))) {
+    throw new TraceIndexCorruptError("MISSING_ROW");
+  }
   return meta;
 }
 
-async function synchronise(database: DatabaseSync, runId: string, size: number,
-  readRange: (position: number, length: number) => Promise<Buffer>, observer: TraceIndexObserver | undefined): Promise<Meta> {
+type ReadRange = (position: number, length: number) => Promise<Buffer>;
+
+// Grow the window for oversized lines. Never include a fragment of the next line.
+async function completeLines(start: number, size: number, readRange: ReadRange): Promise<Buffer> {
+  let window = Math.min(CHUNK_BYTES, size - start);
+  while (true) {
+    const bytes = await readRange(start, window);
+    const end = bytes.lastIndexOf(NEWLINE) + 1;
+    if (end > 0 || start + window >= size) return bytes.subarray(0, end);
+    window = Math.min(window * 2, size - start);
+  }
+}
+
+async function prefixMatches(database: DatabaseSync, meta: Meta, readRange: ReadRange): Promise<boolean> {
+  const rows = database.prepare("SELECT trace_id, byte_offset, byte_length, record_hash FROM traces WHERE trace_id >= ? ORDER BY trace_id LIMIT ?");
+  let id = 0;
+  for (let offset = 0; offset < meta.committedBytes;) {
+    const bytes = await completeLines(offset, meta.committedBytes, readRange);
+    if (bytes.length === 0) return false;
+    const ranges: Buffer[] = [];
+    for (let start = 0; start < bytes.length;) {
+      const stop = bytes.indexOf(NEWLINE, start) + 1;
+      if (stop - start > 1) ranges.push(bytes.subarray(start, stop));
+      start = stop;
+    }
+    const indexed = rows.all(id, ranges.length);
+    for (const [i, line] of ranges.entries()) {
+      const row = indexed[i];
+      if (row?.["trace_id"] !== id || row["byte_offset"] !== offset + line.byteOffset - bytes.byteOffset
+        || row["byte_length"] !== line.length || row["record_hash"] !== hash(line)) return false;
+      id++;
+    }
+    offset += bytes.length;
+  }
+  return id === meta.traceCount;
+}
+
+async function synchronise(database: DatabaseSync, runId: string, size: number, snapshot: string,
+  readRange: ReadRange, observer: TraceIndexObserver | undefined): Promise<Meta> {
   let meta = readMeta(database);
+  if (meta.identity === snapshot && meta.committedBytes <= size) return meta;
   const stale = meta.committedBytes > size ? "LOG_SHORTER_THAN_INDEX"
-    : meta.traceCount > 0 && (hash(await readRange(meta.firstOffset, meta.firstLength)) !== meta.firstHash
-      || hash(await readRange(meta.lastOffset, meta.lastLength)) !== meta.lastHash) ? "LOG_PREFIX_CHANGED" : null;
+    : !await prefixMatches(database, meta, readRange) ? "LOG_PREFIX_CHANGED" : null;
   if (stale !== null) {
     observer?.reset?.(stale);
     transaction(database, () => {
       database.exec("DELETE FROM traces; DELETE FROM facets;");
-      database.prepare(`UPDATE meta SET committed_bytes = 0, trace_count = 0, first_offset = 0, first_length = 0, first_hash = '',
-        last_offset = 0, last_length = 0, last_hash = '' WHERE id = 0`).run();
+      database.exec("UPDATE meta SET committed_bytes = 0, trace_count = 0, identity = '' WHERE id = 0");
     });
     meta = EMPTY_META;
   }
-  const insert = database.prepare("INSERT INTO traces VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+  const insert = database.prepare("INSERT INTO traces VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
   const facet = database.prepare("INSERT OR IGNORE INTO facets VALUES (?, ?)");
-  const advance = database.prepare(`UPDATE meta SET committed_bytes = ?, trace_count = ?, first_offset = ?, first_length = ?, first_hash = ?,
-    last_offset = ?, last_length = ?, last_hash = ? WHERE id = 0`);
+  const advance = database.prepare("UPDATE meta SET committed_bytes = ?, trace_count = ?, identity = '' WHERE id = 0");
   while (meta.committedBytes < size) {
-    // Grow the window until it holds at least one complete line; bytes after the last newline are an uncommitted tail.
-    let window = Math.min(CHUNK_BYTES, size - meta.committedBytes);
-    let bytes = await readRange(meta.committedBytes, window);
-    while (bytes.lastIndexOf(NEWLINE) < 0 && meta.committedBytes + window < size) {
-      window = Math.min(window * 2, size - meta.committedBytes);
-      bytes = await readRange(meta.committedBytes, window);
-    }
-    const end = bytes.lastIndexOf(NEWLINE) + 1;
+    const bytes = await completeLines(meta.committedBytes, size, readRange);
+    const end = bytes.length;
     if (end === 0) break;
     const rows: { traceId: number; offset: number; length: number; bytes: Buffer; trace: ModelActivityTraceRecord }[] = [];
     let traceId = meta.traceCount;
@@ -263,24 +306,15 @@ async function synchronise(database: DatabaseSync, runId: string, size: number,
       start = stop;
     }
     const expected = meta.committedBytes;
-    const first = meta.traceCount === 0 ? rows[0] : undefined;
-    const last = rows.at(-1);
-    const next: Meta = {
-      committedBytes: expected + end, traceCount: traceId,
-      firstOffset: first?.offset ?? meta.firstOffset, firstLength: first?.length ?? meta.firstLength,
-      firstHash: first === undefined ? meta.firstHash : hash(first.bytes),
-      lastOffset: last?.offset ?? meta.lastOffset, lastLength: last?.length ?? meta.lastLength,
-      lastHash: last === undefined ? meta.lastHash : hash(last.bytes),
-    };
+    const next: Meta = { committedBytes: expected + end, traceCount: traceId, identity: "" };
     const advanced = transaction(database, () => {
       // Another process may have indexed this range first; only extend the exact prefix we read from.
       if (Number((database.prepare("SELECT committed_bytes AS bytes FROM meta WHERE id = 0").get() as { bytes: number }).bytes) !== expected) return false;
-      for (const { traceId: id, offset, length, trace } of rows) {
-        insert.run(BigInt(id), BigInt(offset), BigInt(length), trace.nodeId, trace.modelId, trace.protocolId, trace.outcome, trace.activityId);
+      for (const { traceId: id, offset, length, bytes: line, trace } of rows) {
+        insert.run(BigInt(id), BigInt(offset), BigInt(length), hash(line), trace.nodeId, trace.modelId, trace.protocolId, trace.outcome, trace.activityId);
         facet.run("node", trace.nodeId); facet.run("model", trace.modelId); facet.run("protocol", trace.protocolId);
       }
-      advance.run(BigInt(next.committedBytes), BigInt(next.traceCount), BigInt(next.firstOffset), BigInt(next.firstLength), next.firstHash,
-        BigInt(next.lastOffset), BigInt(next.lastLength), next.lastHash);
+      advance.run(BigInt(next.committedBytes), BigInt(next.traceCount));
       return true;
     });
     meta = advanced ? next : readMeta(database);
