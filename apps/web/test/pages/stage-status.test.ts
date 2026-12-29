@@ -20,7 +20,7 @@ it.each(["FAILED", "CANCELLED", "SUSPENDED_RATE_LIMIT", "SUSPENDED_BUDGET", "BLO
   const events = [dispatch, transition(state)];
   const status = state === "FAILED" ? "failed" : "stopped";
   expect(stage(events)?.status).toBe(status);
-  expect(projectLiveState(workflow, events).get(dispatch.nodeId)?.runtimeStatus).toBe(status);
+  expect(projectLiveState(workflow, events).get(dispatch.nodeId)?.runtimeStatus).toBe("stopped");
   expect(views(events).find(({ id }) => id === "auditor-b")?.status).toBe("waiting");
   expect(stage([transition(state)], snapshot)).toMatchObject({ status, elapsedMs: 3200 });
 });

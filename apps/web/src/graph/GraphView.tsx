@@ -63,6 +63,7 @@ export function GraphView({ workflowJson: sourceWorkflow, runEvents, artifacts =
   const canvasNodes: Node<CanvasNodeData>[] = workflowJson.nodes.map((item) => {
     const state = requiredNodeData(live, item.id);
     return { id: item.id, ...INITIAL_NODE_SIZE, position: positions.get(item.id) ?? { x: 0, y: 0 }, data: { label: `${NODE_GLYPHS[item.kind].glyph} ${item.label}` }, type: "default", draggable: false, selectable: true,
+      ...(state.runtimeStatus === "stopped" ? { style: { borderInlineStart: "var(--stripe) dashed var(--mute)" } } : {}),
       selected: item.id === selectedNodeId, className: `graph-node graph-node--${state.runtimeStatus}`, ariaLabel: `${NODE_KIND_LABELS[item.kind]} ${item.label} · ${statusText(state)}` };
   });
   const edges: Edge[] = workflowJson.edges.map(({ id, from, to }) => ({ id, source: from, target: to, animated: live.get(from)?.runtimeStatus === "running" }));
@@ -97,7 +98,11 @@ export function GraphView({ workflowJson: sourceWorkflow, runEvents, artifacts =
 export function statusText(data: NodeLiveState): string {
   const retry = data.retries > 1 ? ` · attempt ${data.retries}` : "";
   switch (data.runtimeStatus) {
-    case "stopped": return "stopped";
+    case "stopped": {
+      if (data.detail === null) return "stopped";
+      const reason = data.detail === "SUSPENDED_BUDGET" ? "suspended for budget" : data.detail === "SUSPENDED_RATE_LIMIT" ? "suspended for rate limit" : data.detail.toLowerCase();
+      return `stopped · run ${reason}`;
+    }
     case "not_started": return "not started";
     case "running": return `running${retry}`;
     case "failed": return `failed${data.detail === null ? "" : ` · ${data.detail}`}${retry}`;
@@ -141,7 +146,7 @@ export function projectLiveState(workflow: WorkflowJson, events: readonly RunEve
     if (event.t === "run_transition" && STOPPED_STATES.has(event.state ?? "")) {
       for (const [id, current] of result) {
         if (current.runtimeStatus !== "running" || at < Date.parse(current.runningSince ?? "")) continue;
-        result.set(id, { ...finishInterval(current, event.at), runtimeStatus: event.state === "FAILED" ? "failed" : "stopped" });
+        result.set(id, { ...finishInterval(current, event.at), runtimeStatus: "stopped", detail: event.state ?? null });
       }
       continue;
     }

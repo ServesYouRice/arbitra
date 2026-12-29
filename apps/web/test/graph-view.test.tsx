@@ -49,6 +49,24 @@ describe("the executed graph", () => {
     { id: "preflight", kind: "deterministic", label: "Preflight" }, { id: "auditor-a", kind: "model", label: "Auditor A" }, { id: "auditor-b", kind: "model", label: "Auditor B" }, { id: "verification", kind: "subgraph", label: "Verification" },
   ], edges: [{ id: "a", from: "preflight", to: "auditor-a" }, { id: "b", from: "preflight", to: "auditor-b" }, { id: "c", from: "auditor-a", to: "verification" }, { id: "d", from: "auditor-b", to: "verification" }] };
 
+  it.each(["FAILED", "BLOCKED", "CANCELLED", "SUSPENDED_BUDGET", "SUSPENDED_RATE_LIMIT"])("distinguishes interrupted nodes from a node failure on %s", (state) => {
+    const dispatch = { t: "node_dispatched", runId: "r", nodeId: "auditor-a" };
+    const events = [dispatch, { ...dispatch, nodeId: "auditor-b" }, { ...dispatch, t: "node_completed", nodeId: "preflight", replayed: true },
+      { t: "run_transition", runId: "r", state }];
+    const live = projectLiveState(audit, events);
+    for (const id of ["auditor-a", "auditor-b"]) expect(live.get(id)).toMatchObject({ runtimeStatus: "stopped", detail: state });
+    expect(live.get("preflight")?.runtimeStatus).toBe("replayed");
+    expect(live.get("verification")?.runtimeStatus).toBe("not_started");
+    const resumed = [...events, dispatch];
+    expect(projectLiveState(audit, resumed).get("auditor-a")?.runtimeStatus).toBe("running");
+    expect(projectLiveState(audit, [...resumed, { ...dispatch, t: "node_completed" }]).get("auditor-a")?.runtimeStatus).toBe("completed");
+    class Observer { observe() {} unobserve() {} disconnect() {} }
+    vi.stubGlobal("ResizeObserver", Observer);
+    render(<GraphView workflowJson={audit} runEvents={events} />);
+    const list = within(screen.getByLabelText("live run stages"));
+    expect(list.getAllByText(`stopped · run ${state.toLowerCase().replace("suspended_", "suspended for ").replaceAll("_", " ")}`)).toHaveLength(2);
+  });
+
   it("lays out structurally different workflows at finite positions", async () => {
     const layouts = await Promise.all([audit, testing].map(layoutWorkflow));
     expect(layouts.map((layout) => layout.length)).toEqual([4, 4]);

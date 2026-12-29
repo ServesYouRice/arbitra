@@ -68,7 +68,8 @@ export function stageViews({ workflow, mode, progress, events, now, models, note
   const live = projectLiveState(workflow, events, progress);
   return workflow.nodes.map((node) => {
     const projected = live.get(node.id);
-    const streamed = projected?.runtimeStatus;
+    // The stage summary retains the run-level failure label even when no individual node failed.
+    const streamed = projected?.runtimeStatus === "stopped" && projected.detail === "FAILED" ? "failed" : projected?.runtimeStatus;
     const status: StageStatus = streamed === "running" || streamed === "stopped" ? streamed : streamed === "completed" ? "done" : streamed === "replayed" ? "reused" : streamed === "failed" ? "failed" : "waiting";
     return { id: node.id, kind: node.kind, name: stepName(node, mode), status, elapsedMs: stageElapsed({ elapsedMs: projected?.elapsedMs ?? null, runningSince: projected?.runningSince ?? null }, now), model: models.get(node.id) ?? null, note: notes.get(node.id) ?? null,
       wait: status === "running" ? waits.get(node.id) ?? null : null };
