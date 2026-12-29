@@ -5,7 +5,7 @@ import {
   type BatchCapabilityDeclaration, type BatchDriver, type BatchJobStatus, type BatchLookup,
   type BatchRawItemResult, type BatchSubmitInput,
 } from "./contract.js";
-import { BatchHttp, encodeBeforeSend, jsonLines, record, requiredText, text, type BatchHttpOptions } from "./http.js";
+import { BatchHttp, creationAcknowledgement, encodeBeforeSend, jsonLines, record, requiredText, text, type BatchHttpOptions } from "./http.js";
 
 export const OPENAI_BATCH_DECLARATION: BatchCapabilityDeclaration = Object.freeze({
   capability: "batch", driverId: "openai-batch", transport: "openai-responses", status: "declared_unverified",
@@ -42,11 +42,14 @@ export class OpenAiBatchDriver implements BatchDriver {
       body: { fields: { purpose: "batch" }, file: { field: "file", filename: `${input.submissionKey}.jsonl`, contentType: "application/jsonl", content: `${lines.join("\n")}\n` } },
     }, signal), "openai file");
     const inputFileId = requiredText(file["id"], "openai file id");
-    const batch = record(await this.#http.call({
+    const response = await this.#http.call({
       path: "batches", billable: true,
       body: { input_file_id: inputFileId, endpoint: "/v1/responses", completion_window: "24h", metadata: { [METADATA_KEY]: input.submissionKey } },
-    }, signal), "openai batch");
-    return { providerJobId: requiredText(batch["id"], "openai batch id") };
+    }, signal);
+    return creationAcknowledgement(() => {
+      const batch = record(response, "openai batch");
+      return requiredText(batch["id"], "openai batch id");
+    });
   }
 
   async find(submissionKey: string, _modelId: string, signal: AbortSignal): Promise<BatchLookup> {

@@ -87,6 +87,18 @@ export class BatchHttp {
   }
 }
 
+/** A 2xx creation reply may already represent billable work. The lane must
+ * reconcile the submission key before considering another attempt. */
+export function creationAcknowledgement(parseId: () => string): { readonly providerJobId: string } {
+  try {
+    const providerJobId = parseId();
+    if (/\s/u.test(providerJobId)) throw new BatchRequestError("MALFORMED_RESPONSE", "Invalid batch ID", "unknown", true);
+    return { providerJobId };
+  } catch (error) {
+    if (error instanceof BatchRequestError) throw new BatchRequestError(error.code, error.message, "unknown", true);
+    throw error;
+  }
+}
 
 export function record(value: unknown, label: string): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new BatchRequestError("MALFORMED_RESPONSE", `${label} must be an object`, "no", false);

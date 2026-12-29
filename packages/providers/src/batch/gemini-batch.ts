@@ -4,7 +4,7 @@ import { statedUsage } from "../transports/json-transport.js";
 import type {
   BatchCapabilityDeclaration, BatchDriver, BatchJobStatus, BatchLookup, BatchRawItemResult, BatchSubmitInput,
 } from "./contract.js";
-import { BatchHttp, assertBatchId, encodeBeforeSend, record, requiredText, text, type BatchHttpOptions } from "./http.js";
+import { BatchHttp, creationAcknowledgement, assertBatchId, encodeBeforeSend, record, requiredText, text, type BatchHttpOptions } from "./http.js";
 
 export const GEMINI_BATCH_DECLARATION: BatchCapabilityDeclaration = Object.freeze({
   capability: "batch", driverId: "gemini-batch", transport: "gemini-native", status: "declared_unverified",
@@ -34,11 +34,14 @@ export class GeminiBatchDriver implements BatchDriver {
   async submit(input: BatchSubmitInput, signal: AbortSignal): Promise<{ readonly providerJobId: string }> {
     const model = encodeBeforeSend(() => modelPath(input.modelId));
     const requests = encodeBeforeSend(() => input.items.map(({ customId, request }) => ({ request: geminiNativeCodec.encode(request), metadata: { key: customId } })));
-    const operation = record(await this.#http.call({
+    const response = await this.#http.call({
       path: `${model}:batchGenerateContent`, billable: true,
       body: { batch: { displayName: input.submissionKey, inputConfig: { requests: { requests } } } },
-    }, signal), "gemini batch operation");
-    return { providerJobId: assertBatchId(requiredText(operation["name"], "gemini batch name"), BATCH_NAME, "gemini batch name") };
+    }, signal);
+    return creationAcknowledgement(() => {
+      const operation = record(response, "gemini batch operation");
+      return assertBatchId(requiredText(operation["name"], "gemini batch name"), BATCH_NAME, "gemini batch name");
+    });
   }
 
   async find(submissionKey: string, _modelId: string, signal: AbortSignal): Promise<BatchLookup> {

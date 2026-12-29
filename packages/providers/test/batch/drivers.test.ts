@@ -255,3 +255,21 @@ describe("fetch client batch encodings", () => {
     } finally { vi.unstubAllGlobals(); }
   });
 });
+
+describe("billable batch acknowledgements", () => {
+  const config = configuration("https://batch.example/");
+  const input = { submissionKey: "key", modelId: request.modelId, items: [{ customId: "a1-first", request }] };
+  for (const Driver of [OpenAiBatchDriver, AnthropicBatchDriver, GeminiBatchDriver]) {
+    it.each([null, "truncated", [], {}, { id: 5, name: 5 }, { id: "", name: "bad-name" }, { id: " ", name: " " }])(
+      Driver.name + " treats malformed success %j as uncertain", async (body) => {
+        const driver = new Driver(config, options({ async send({ url }) { return ok(url.endsWith("/files") ? { id: "file-in" } : body); } }));
+        await expect(driver.submit(input, signal)).rejects.toMatchObject({ code: "MALFORMED_RESPONSE", accepted: "unknown", retryable: true });
+      });
+  }
+
+  it("keeps a malformed file upload a definite non-submission", async () => {
+    const { client, requests } = fakeClient({ "POST https://batch.example/files": () => ok(null) });
+    await expect(new OpenAiBatchDriver(config, options(client)).submit(input, signal)).rejects.toMatchObject({ accepted: "no", retryable: false });
+    expect(requests).toHaveLength(1);
+  });
+});

@@ -4,7 +4,7 @@ import { statedUsage } from "../transports/json-transport.js";
 import type {
   BatchCapabilityDeclaration, BatchDriver, BatchJobStatus, BatchLookup, BatchRawItemResult, BatchSubmitInput,
 } from "./contract.js";
-import { BatchHttp, encodeBeforeSend, jsonLines, record, requiredText, text, type BatchHttpOptions } from "./http.js";
+import { BatchHttp, creationAcknowledgement, encodeBeforeSend, jsonLines, record, requiredText, text, type BatchHttpOptions } from "./http.js";
 
 export const ANTHROPIC_BATCH_DECLARATION: BatchCapabilityDeclaration = Object.freeze({
   capability: "batch", driverId: "anthropic-message-batches", transport: "anthropic-messages", status: "declared_unverified",
@@ -29,8 +29,11 @@ export class AnthropicBatchDriver implements BatchDriver {
 
   async submit(input: BatchSubmitInput, signal: AbortSignal): Promise<{ readonly providerJobId: string }> {
     const requests = encodeBeforeSend(() => input.items.map(({ customId, request }) => ({ custom_id: customId, params: anthropicMessagesCodec.encode(request) })));
-    const batch = record(await this.#http.call({ path: "messages/batches", billable: true, body: { requests } }, signal), "anthropic batch");
-    return { providerJobId: requiredText(batch["id"], "anthropic batch id") };
+    const response = await this.#http.call({ path: "messages/batches", billable: true, body: { requests } }, signal);
+    return creationAcknowledgement(() => {
+      const batch = record(response, "anthropic batch");
+      return requiredText(batch["id"], "anthropic batch id");
+    });
   }
 
   async find(): Promise<BatchLookup> {

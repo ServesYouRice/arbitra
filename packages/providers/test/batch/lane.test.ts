@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { OpenAiBatchDriver } from "../../src/batch/openai-batch.js";
 import { BatchRequestError } from "../../src/batch/contract.js";
 import { BatchItemCancelledError, BatchItemFailedError, BatchLane, BatchSubmissionUncertainError, type BatchItemRecord, type BatchSubmissionRecord } from "../../src/batch/lane.js";
 import { environment, item, settings, until } from "./fixtures.js";
@@ -289,4 +290,23 @@ describe("batch lane", () => {
     await expect(env.lane().execute(item("audit/a", { request }))).rejects.toThrow("BATCH_LANE_REQUIRES_SINGLE_SHOT_REQUEST");
     await expect(env.lane().execute(item("audit/a", { estimatedTokens: 5 }))).rejects.toThrow("OUTPUT_RESERVE_MISSING_FROM_ESTIMATE");
   });
+});
+
+it("reconciles an unreadable creation acknowledgement after restart without a second creation", async () => {
+  const env = environment();
+  let creations = 0;
+  const driver = new OpenAiBatchDriver({ endpoint: "https://batch.example/", apiKeyEnv: "TEST_KEY" }, {
+    credential: () => "fixture",
+    client: { async send({ url }) {
+      if (url.endsWith("/files")) return { status: 200, headers: {}, body: { id: "file-in" } };
+      creations++;
+      return { status: 200, headers: {}, body: null };
+    } },
+  });
+  env.driver.onSubmit = (input) => driver.submit(input, new AbortController().signal);
+  await expect(env.lane().execute(item("audit/a"))).rejects.toBeInstanceOf(BatchSubmissionUncertainError);
+  env.driver.onFind = async () => ({ kind: "found", providerJobId: "found" });
+  env.driver.onResults = async () => env.driver.succeedAll(0);
+  await expect(env.lane().execute(item("audit/a"))).resolves.toMatchObject({ provenance: { providerJobId: "found" } });
+  expect(creations).toBe(1);
 });
