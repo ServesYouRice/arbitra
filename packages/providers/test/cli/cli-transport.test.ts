@@ -297,10 +297,10 @@ async function injected(answer: (call: number, argv: readonly string[]) => { rea
   const home = join(root, "home"); const temporary = join(root, "tmp"); const executable = join(root, "claude");
   await Promise.all([home, temporary].map((directory) => mkdir(directory)));
   await writeFile(executable, "", { mode: 0o755 });
-  const state = { version: "2.1.296", probes: 0, calls: [] as string[][] };
+  const state = { version: "2.1.296", probe: (async () => ({})) as (signal: AbortSignal) => Promise<Partial<NativeProcessResult>>, probes: 0, calls: [] as string[][] };
   const port: NativeProcessPort = { async run(input): Promise<NativeProcessResult> {
     const result = { pid: null, exitCode: 0, exitSignal: null, stopped: null, violation: null, stdout: "", stderr: "", treeTerminated: true };
-    if (input.arguments.includes("--version")) { state.probes += 1; return { ...result, stdout: `${state.version} (Claude Code)\n` }; }
+    if (input.arguments.includes("--version")) { state.probes += 1; return { ...result, stdout: `${state.version} (Claude Code)\n`, ...await state.probe(input.signal) }; }
     state.calls.push([...input.arguments]);
     const reply = answer(state.calls.length - 1, input.arguments);
     for (const line of reply.lines) input.onLine?.(JSON.stringify(line));
@@ -310,7 +310,7 @@ async function injected(answer: (call: number, argv: readonly string[]) => { rea
   const env: Record<string, string> = { HOME: home, USERPROFILE: home, [support.executableEnvVar]: executable };
   const registry = new ProviderRegistry([{ id: "sub", providerId: "anthropic", transport: support.transport, endpoint: support.endpoint, auth: "subscription_login" }],
     { cli: { lookup: (name) => env[name], process: port, temporaryDirectory: temporary, limits } });
-  return { home, temporary, executable, registry, transport: registry.transports["sub"] as ProviderTransport, state };
+  return { home, temporary, executable, registry, env, support, transport: registry.transports["sub"] as ProviderTransport, state };
 }
 
 describe("Claude Code over an injected process", { timeout: 30_000 }, () => {
@@ -403,6 +403,46 @@ describe("Claude Code over an injected process", { timeout: 30_000 }, () => {
     const first = await send(f.transport, request({ tools }));
     expect((await failure(send(f.transport, request({ tools, messages: followUpOf(first) })))).message).toContain("CLI_PROCESS_TREE_NOT_TERMINATED");
     expect(f.state.calls.map(kind)).toEqual(["whole", "resume"]);
+  });
+
+  it.each([false, true])("refuses a version probe with surviving children (multiple %s)", async (multiple) => {
+    const f = await injected(() => stream("model", "pong"));
+    if (multiple) {
+      delete f.env[f.support.executableEnvVar];
+      const name = process.platform === "win32" ? "claude.exe" : "claude";
+      for (const dir of [f.home, f.temporary]) await writeFile(join(dir, name), "", { mode: 0o755 });
+      f.env["PATH"] = [f.home, f.temporary].join(process.platform === "win32" ? ";" : ":");
+    }
+    f.state.probe = async () => ({ treeTerminated: false });
+    const error = await failure(send(f.transport));
+    expect(error.message).toContain("CLI_PROCESS_TREE_NOT_TERMINATED");
+    expect(error.retryable).toBe(false);
+    expect(f.state.calls).toHaveLength(0);
+  });
+
+  it.each([false, true])("cancels a waiting version probe request (shared %s)", async (shared) => {
+    const f = await injected(() => stream("model", "pong"));
+    const controller = new AbortController();
+    let release = () => {};
+    let started: (signal: AbortSignal) => void = () => {};
+    const probing = new Promise<AbortSignal>((resolve) => { started = resolve; });
+    f.state.probe = async (signal) => {
+      started(signal);
+      await new Promise<void>((resolve) => { release = resolve; signal.addEventListener("abort", resolve.bind(null, undefined), { once: true }); });
+      return {};
+    };
+    const cancelled = failure(send(f.transport, request(), controller.signal));
+    const signal = await probing;
+    const other = shared ? send(f.transport) : null;
+    controller.abort();
+    const aborted = signal.aborted;
+    release();
+    expect(await cancelled).toMatchObject({ code: "CANCELLED" });
+    expect(aborted).toBe(!shared);
+    f.state.probe = async () => ({});
+    expect(await (other ?? send(f.transport))).toMatchObject({ text: "pong" });
+    expect(f.state.calls).toHaveLength(1);
+    expect(f.state.probes).toBe(shared ? 1 : 2);
   });
 
   it("probes the version again, and checks its range, when the executable changes in place", async () => {

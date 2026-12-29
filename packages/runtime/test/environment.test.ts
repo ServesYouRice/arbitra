@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CliProbe } from "@arbitra/providers/transports/cli/probe.js";
+import { probeCliReadiness, type CliProbe } from "@arbitra/providers/transports/cli/probe.js";
 import { ANTIGRAVITY_CAUTION, detectEnvironment } from "../src/environment.js";
 
 const ready = (async () => ({ executable: { found: true, executable: { path: "/bin/cli" } }, versionSupported: true, version: "1.0.0", auth: "logged_in", authDetail: null, usageLimit: null, installations: [] })) as unknown as CliProbe;
@@ -43,4 +43,15 @@ describe("the models a machine can run", () => {
     expect(environment.clis.find(({ transport }) => transport === "codex-cli")).toMatchObject({ path: "/opt/homebrew/bin/codex", version: "0.164.0", state: "ready", others: [{ path: app, version: "0.158.0" }] });
     expect((await detectEnvironment(() => undefined, ready, async () => null)).clis.every((cli) => !("others" in cli))).toBe(true);
   });
+});
+
+it("still reports the other CLIs after a version probe refuses cleanup", async () => {
+  const result = await detectEnvironment((name) => name === "ARBITRA_CODEX_EXECUTABLE" ? process.execPath : undefined, async (id, options) => {
+    if (id === "codex-cli") return probeCliReadiness(id, { ...options, limits: null, process: {
+      run: async () => ({ pid: 42, exitCode: 0, exitSignal: null, stopped: null, violation: null, stdout: "codex-cli 0.164.0", stderr: "", treeTerminated: false }),
+    } });
+    return ready(id, options);
+  }, async () => null);
+  expect(result.clis.find((cli) => cli.transport === "codex-cli")?.state).toBe("unsupported_version");
+  expect(result.clis.filter((cli) => cli.state === "ready")).toHaveLength(2);
 });

@@ -70,7 +70,8 @@ export class CliTransport implements ProviderTransport {
   readonly #maximumOutputBytes: number;
   readonly #limits: CliLimitLedger | null;
   readonly #now: () => number;
-  #executable: Promise<CliResolution> | undefined;
+  #executable: CliResolution | undefined;
+  #probing: { controller: AbortController; result: Promise<CliResolution>; waiters: number } | undefined;
   /** Kept sessions by `conversationKey`; one input completed twice with the same tool calls keeps two. */
   readonly #conversations = new Map<string, CliConversation[]>();
   /** Secret to this transport: the calls of one stage frame their transcripts alike, and no repository text can. */
@@ -100,7 +101,8 @@ export class CliTransport implements ProviderTransport {
     if (signal.aborted) throw new TransportError("CANCELLED", "Provider request cancelled", false);
     const oauthToken = this.#auth === "oauth_token" ? this.#lookup(this.#oauthTokenEnv ?? "") ?? "" : null;
     if (oauthToken === "") throw new TransportError("AUTH", `Credential environment variable ${this.#oauthTokenEnv ?? ""} is not set`, false, null, noUsage("credential_missing"));
-    const { executable, version } = await this.#resolve();
+    const { executable, version } = await this.#resolve(signal);
+    checkCancellation(signal);
     const minimum = cliModelMinimumVersion(this.#support, request.modelId);
     if (minimum !== null && (compareVersions(version, minimum) ?? 0) < 0) throw new TransportError("INVALID_REQUEST", cliTooOldForModel(this.#support, version, executable.path, request.modelId, minimum), false, null, noUsage("cli_too_old_for_model"));
     const nativeSchema = this.dialect.nativeSchema(request);
@@ -161,6 +163,7 @@ export class CliTransport implements ProviderTransport {
       const reader = this.dialect.reader(context);
       const fallback = sessionId; sessionId = () => reader.sessionId?.() ?? fallback();
       const recorder = stream = new StreamRecorder(this.#now);
+      checkCancellation(signal);
       const result = await this.#process.run({ executable: executable.command, arguments: [...executable.prefixArguments, ...invocation.arguments], cwd: directories.work,
         environment: invocation.environment, stdin: invocation.stdin, timeoutMs: this.#timeoutMs, maximumOutputBytes: this.#maximumOutputBytes, signal,
         onLine: (line) => { recorder.line(line); reader.line(line); }, onStderr: (chunk) => recorder.stderr(chunk) });
@@ -253,33 +256,57 @@ export class CliTransport implements ProviderTransport {
     throw new TransportError("INVALID_REQUEST", `CLI_SPAWN_FAILED: ${this.#support.displayName} could not be started`, false, null, noUsage("cli_not_started"));
   }
 
-  async #resolve(): Promise<CliResolution> {
+  async #resolve(signal: AbortSignal): Promise<CliResolution> {
     // A CLI updated in place (npm's Codex, winget's agy) runs new code under the path it had: each call compares the
     // file's size and modification time with the probe's, and a changed file is resolved and its version probed again.
     const cached = this.#executable;
     if (cached !== undefined) {
-      const resolved = await cached;
-      if (resolved.stamp === null || await executableStamp(resolved.executable.path) === resolved.stamp) return resolved;
+      if (cached.stamp === null || await executableStamp(cached.executable.path) === cached.stamp) return cached;
       if (this.#executable === cached) this.#executable = undefined;
     }
-    this.#executable ??= (async () => {
-      const { resolution, version: known } = await supportedCliExecutable(this.#support, { platform: this.#platform, lookup: this.#lookup, nodeExecutable: this.#node }, this.#probeOptions());
-      if (!resolution.found) throw new TransportError("INVALID_REQUEST", `CLI_NOT_INSTALLED: ${resolution.detail}. ${this.#support.installInstruction}`, false, null, noUsage("cli_unavailable"));
-      // Taken before the probe, so a change while it runs is seen on the next call.
-      const stamp = await executableStamp(resolution.executable.path);
-      const version = known ?? await probeCliVersion(resolution.executable, this.#support, this.#probeOptions());
-      if (version === null) throw new TransportError("INVALID_REQUEST", `CLI_VERSION_UNREADABLE: ${this.#support.displayName} at ${resolution.executable.path} did not report a version`, false, null, noUsage("cli_unavailable"));
-      if (!versionInRange(version, this.#support.versionRange)) {
-        throw new TransportError("INVALID_REQUEST", `CLI_VERSION_UNSUPPORTED: ${this.#support.displayName} ${version} is outside the supported range ${this.#support.versionRange.minimum} to below ${this.#support.versionRange.below}`, false, null, noUsage("cli_unavailable"));
-      }
-      return Object.freeze({ executable: resolution.executable, version, stamp });
-    })();
-    // A failed resolution is retried on the next call (the operator may have installed or upgraded the CLI).
-    this.#executable.catch(() => { this.#executable = undefined; });
-    return this.#executable;
+    checkCancellation(signal);
+    if (this.#executable !== undefined) return this.#executable;
+    if (this.#probing === undefined) {
+      const controller = new AbortController();
+      const result = this.#probe(controller.signal).then((resolved) => {
+        checkCancellation(controller.signal);
+        this.#executable = resolved;
+        return resolved;
+      }).finally(() => {
+        if (this.#probing?.controller === controller) this.#probing = undefined;
+      });
+      this.#probing = { controller, result, waiters: 0 };
+    }
+    // A request can leave a shared probe without interrupting the other callers.
+    const probe = this.#probing;
+    probe.waiters += 1;
+    return new Promise<CliResolution>((resolve, reject) => {
+      const cancel = () => {
+        if (--probe.waiters === 0) {
+          if (this.#probing === probe) this.#probing = undefined;
+          probe.controller.abort();
+        }
+        reject(new TransportError("CANCELLED", "Provider request cancelled", false));
+      };
+      signal.addEventListener("abort", cancel, { once: true });
+      probe.result.then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel));
+    });
   }
 
-  #probeOptions(): CliCommandOptions { return { lookup: this.#lookup, process: this.#process, platform: this.#platform, nodeExecutable: this.#node, temporaryDirectory: this.#temporary }; }
+  async #probe(signal: AbortSignal): Promise<CliResolution> {
+    const options: CliCommandOptions = { lookup: this.#lookup, process: this.#process, platform: this.#platform, nodeExecutable: this.#node, temporaryDirectory: this.#temporary, signal };
+    const { resolution, version: known } = await supportedCliExecutable(this.#support, { platform: this.#platform, lookup: this.#lookup, nodeExecutable: this.#node }, options);
+    if (!resolution.found) throw new TransportError("INVALID_REQUEST", `CLI_NOT_INSTALLED: ${resolution.detail}. ${this.#support.installInstruction}`, false, null, noUsage("cli_unavailable"));
+    // Taken before the probe, so a change while it runs is seen on the next call.
+    const stamp = await executableStamp(resolution.executable.path);
+    const version = known ?? await probeCliVersion(resolution.executable, this.#support, options);
+    if (version === null) throw new TransportError("INVALID_REQUEST", `CLI_VERSION_UNREADABLE: ${this.#support.displayName} at ${resolution.executable.path} did not report a version`, false, null, noUsage("cli_unavailable"));
+    if (!versionInRange(version, this.#support.versionRange)) {
+      throw new TransportError("INVALID_REQUEST", `CLI_VERSION_UNSUPPORTED: ${this.#support.displayName} ${version} is outside the supported range ${this.#support.versionRange.minimum} to below ${this.#support.versionRange.below}`, false, null, noUsage("cli_unavailable"));
+    }
+    return Object.freeze({ executable: resolution.executable, version, stamp });
+  }
+
   #hostHome(): string | undefined { return this.#lookup(this.#platform === "win32" ? "USERPROFILE" : "HOME") ?? this.#lookup("HOME"); }
   #baseEnvironment(executable: CliExecutable, scratch: string): Record<string, string> {
     return cliBaseEnvironment(executable, scratch, { lookup: this.#lookup, platform: this.#platform, nodeExecutable: this.#node, home: this.#hostHome() });
@@ -293,7 +320,12 @@ export function cliBaseEnvironment(executable: CliExecutable, scratch: string, h
   return environment;
 }
 
+function checkCancellation(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new TransportError("CANCELLED", "Provider request cancelled", false);
+}
+
 export interface CliCommandOptions {
+  readonly signal?: AbortSignal;
   readonly lookup: HostLookup;
   readonly process?: NativeProcessPort | undefined;
   readonly platform?: NodeJS.Platform | undefined;
@@ -314,10 +346,11 @@ export async function runCliCommand(executable: CliExecutable, commandArguments:
       ...Object.fromEntries(LOGIN_HOMES.flatMap((name) => { const value = options.lookup(name); return value === undefined || value === "" ? [] : [[name, value]]; })), ...options.extraEnvironment };
     const { session } = options;
     let input: NativeProcessInput = { write: () => undefined, end: () => undefined };
+    checkCancellation(options.signal);
     return await (options.process ?? { run: runNativeProcess }).run({ executable: executable.command, arguments: [...executable.prefixArguments, ...commandArguments], cwd: root,
       environment, ...(session === undefined ? { stdin: "", timeoutMs: PROBE_TIMEOUT_MS }
         : { stdin: session.stdin, keepStdinOpen: true, onInput: (opened: NativeProcessInput) => { input = opened; }, timeoutMs: session.timeoutMs, onLine: (line: string) => session.onLine(line, input) }),
-      maximumOutputBytes: 256 * 1024, signal: new AbortController().signal });
+      maximumOutputBytes: 256 * 1024, signal: options.signal ?? new AbortController().signal });
   } finally { await rm(root, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined); }
 }
 
@@ -329,6 +362,8 @@ async function executableStamp(path: string): Promise<string | null> {
 /** The CLI's own version (`2.1.282 (Claude Code)`, `codex-cli 0.154.0-alpha.6`, `0.61.0`) as major.minor.patch. */
 export async function probeCliVersion(executable: CliExecutable, support: CliTransportSupport, options: CliCommandOptions): Promise<string | null> {
   const result = await runCliCommand(executable, ["--version"], options);
+  if (!result.treeTerminated) throw new TransportError("HTTP", PROCESS_TREE_NOT_TERMINATED + ": " + support.displayName + " version probe left processes running", false);
+  if (result.stopped === "cancelled" || options.signal?.aborted) throw new TransportError("CANCELLED", "Provider request cancelled", false);
   if (result.stopped !== null || result.exitCode !== 0) return null;
   return /(\d{1,6}\.\d{1,6}\.\d{1,6})/u.exec(result.stdout)?.[1] ?? null;
 }
@@ -348,7 +383,10 @@ export async function supportedCliExecutable(support: CliTransportSupport, host:
   const installed = candidates.flatMap((candidate) => candidate.found ? [candidate] : []);
   const first = candidates[0] ?? { found: false as const, reason: "not_found" as const, detail: `${support.command} was not found through ${support.executableEnvVar}, PATH or the documented install locations` };
   if (installed.length <= 1) return { resolution: first, version: null, installations: [] };
-  const probed = await Promise.all(installed.map(async (candidate) => ({ candidate, version: await probeCliVersion(candidate.executable, support, options).catch(() => null) })));
+  const probed = await Promise.all(installed.map(async (candidate) => ({ candidate, version: await probeCliVersion(candidate.executable, support, options).catch((error: unknown) => {
+    if (leftProcessesRunning(error) || (error instanceof TransportError && error.code === "CANCELLED")) throw error;
+    return null;
+  }) })));
   let newest: { readonly candidate: (typeof installed)[number]; readonly version: string } | undefined;
   for (const { candidate, version } of probed) {
     if (version !== null && versionInRange(version, support.versionRange) && (newest === undefined || (compareVersions(version, newest.version) ?? 0) > 0)) newest = { candidate, version };
