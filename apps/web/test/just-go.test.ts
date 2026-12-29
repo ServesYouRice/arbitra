@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { pauseWords, usage } from "../src/pages/new-run/usage.js";
 import { findersOf } from "../src/pages/new-run/depth.js";
 import { getIn, type Draft } from "../src/pages/new-run/draft.js";
 import { chooseDepth, chooseLineup, justGoDraft, leftOutWords } from "../src/pages/new-run/just-go.js";
@@ -38,11 +39,11 @@ describe("Just go: how thorough, from the project's size and the usage windows",
     expect(choice?.reasons[1]).toBe("Balanced runs the same models at medium effort; balanced and cheap have not run on a real project yet, so whether they fit is not known.");
   });
 
-  it("steps down to cheap when deep would fill a whole window by itself, whatever is used now", () => {
+  it("steps down to cheap when deep may fill a whole window by itself", () => {
     for (const windows of [null, codexAt(0)]) {
       const choice = chooseDepth(70_000, windows, NOW);
       expect(choice?.depth).toBe("cheap");
-      expect(choice?.reasons[0]).toContain("deep would take about 95–130% of Codex's five-hour window (about 10.6M tokens on ChatGPT Plus): more than a whole window, so it pauses whatever is used now");
+      expect(choice?.reasons[0]).toContain("deep would take about 95–130% of Codex's five-hour window (about 10.6M tokens on ChatGPT Plus): it may pause even with an empty window");
       expect(choice?.reasons[1]).toContain("so whether they fit is not known");
     }
     // 55,000 lines take at most 10.45M of Codex's: deep still fits an empty window.
@@ -94,5 +95,44 @@ describe("Just go: the lineup it starts", () => {
       { path: "src/api.g.dart", lines: 900, test: false, leftOut: false }];
     expect(leftOutWords(files, ["src/app.test.ts", "tests", "src/api.g.dart"], [{ path: "src/api.g.dart" }])).toBe("Left out: the tests (2 files, 100 lines), 1 generated file (900 lines).");
     expect(leftOutWords(files, [], [])).toBe("Nothing is left out.");
+  });
+});
+
+describe("Codex weekly readings and window estimates", () => {
+  const reading = (week: number, fiveHour: number | null): UsageWindows => ({
+    ...codexAt(10), codex: { state: "read", plan: "plus", week: { usedPercent: week, resetsAt: "2026-12-11T12:30:00Z" },
+      fiveHour: fiveHour === null ? null : { usedPercent: fiveHour, resetsAt: null } },
+  });
+  const small = usage({ depth: "deep", finders: 2, reviewRound: false, critic: false, lines: 1000 });
+
+  it.each([10, null])("warns about an exhausted week even with a five-hour reading of %s", fiveHour => {
+    const windows = reading(100, fiveHour);
+    const choice = chooseDepth(1000, windows, NOW);
+    expect(choice?.depth).toBe("balanced");
+    for (const text of [choice?.reasons.join(" "), pauseWords(small, windows, NOW).join(" ")]) {
+      expect(text).toMatch(/Codex.*week.*pause/u);
+      expect(text).toContain(new Date("2026-12-11T12:30:00Z").toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }));
+      expect(text).not.toContain("meter was not read");
+    }
+    expect(pauseWords(usage({ ...small.input, depth: "balanced" }), windows, NOW).join(" ")).toContain("week");
+    expect(pauseWords(usage({ ...small.input, names: ["Claude Code", "OpenAI's API"] }), windows, NOW)).toEqual([]);
+  });
+
+  it("distinguishes a week-only report from no meter", () => {
+    const windows = reading(75, null);
+    expect(chooseDepth(1000, windows, NOW)?.depth).toBe("deep");
+    for (const text of [chooseDepth(1000, windows, NOW)?.reasons.join(" "), pauseWords(small, windows, NOW).join(" ")]) {
+      expect(text).toContain("no five-hour reading");
+      expect(text).not.toContain("meter was not read");
+    }
+  });
+
+  it("reserves certainty for a low estimate above a known capacity", () => {
+    const possible = chooseDepth(60_000, null, NOW);
+    expect(possible?.depth).toBe("cheap");
+    expect(possible?.reasons[0]).toContain("may pause");
+    expect(possible?.reasons[0]).not.toContain("pauses whatever");
+    expect(chooseDepth(80_000, null, NOW)?.reasons[0]).toContain("pauses whatever");
+    expect(chooseDepth(300_000, null, NOW)?.reasons[0]).toMatch(/Claude Code's weekly window.*may pause/u);
   });
 });

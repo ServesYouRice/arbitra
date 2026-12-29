@@ -51,10 +51,12 @@ export function JustGo({ draft, depth, lineup, windows, files, exclude, suggeste
     route === "api" ? "API keys" : hasFallback ? "Subscriptions with fallback" : "Subscriptions only · no paid fallback",
     ...(typeof tokenLimit === "number" ? [`stop at ${limitWords(tokenLimit)} tokens`] : []),
   ].join(" · ");
+  const codex = typeof windows === "string" ? null : windows.codex;
   const allowance = windows === "loading" ? "reading usage…"
-    : typeof windows !== "string" && windows.codex.state === "read" && windows.codex.fiveHour !== null
-      ? `Codex 5-hour window ${Math.round(windows.codex.fiveHour.usedPercent)}% used`
-      : "remaining allowance unknown";
+    : codex?.state !== "read" ? "remaining allowance unknown"
+    : codex.week !== null && codex.week.usedPercent >= 100 ? "Codex weekly allowance used up"
+    : codex.fiveHour === null ? "Codex gave no five-hour reading"
+    : `Codex 5-hour window ${Math.round(codex.fiveHour.usedPercent)}% used`;
   const pauses = estimate === null ? [] : pauseWords(estimate, typeof windows === "string" ? null : windows);
   return <ul aria-label="what Just go chose" className="chosen">
     <Row name="What to read" section="read" onChange={onChange}>

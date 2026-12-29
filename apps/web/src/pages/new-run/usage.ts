@@ -145,16 +145,34 @@ const roundedPercent = (low: number, high: number): string => {
   return down === up ? `${down}%` : `${down}–${up}%`;
 };
 
+/** The Codex week has no measured capacity. Only a full meter establishes a pause. */
+export function codexNotice(windows: UsageWindows | null, now: Date): { exhausted: boolean; text: string } | null {
+  const meter = windows?.codex;
+  if (meter?.state !== "read") return null;
+  const missing = meter.fiveHour === null ? "Codex gave no five-hour reading." : "";
+  if (meter.week === null || meter.week.usedPercent < 100) return missing === "" ? null : { exhausted: false, text: missing };
+  const reset = resetWords(meter.week.resetsAt, now);
+  const text = `Codex's weekly allowance is used up. The run pauses until the week resets${reset === null ? "" : ` at ${reset}`}.`;
+  return { exhausted: true, text: missing === "" ? text : `${text} ${missing}` };
+}
+
+export function windowRisk(limit: PlanWindow, low: number, high: number): "over" | "possible" | null {
+  if (limit.atLeast) return low >= 100 ? "possible" : null;
+  return low > 100 ? "over" : high >= 100 ? "possible" : null;
+}
+
 /**
  * What a run of this size would take of the vendors' windows, in plain lines: one for each window it is likely to fill,
- * and one for Codex's five-hour window when it is too full now for a run of this size to end without pausing. Nothing
- * for a depth or a lineup that has no measured tokens, for vendors reached through an API key (they have no window),
- * and nothing where the run fits. Whatever is said is as measured on one plan; it never blocks starting.
+ * and one for Codex's five-hour window when it is too full now for a run of this size to end without pausing. A direct
+ * reading applies even to unmeasured depths. Vendors reached through API keys have no subscription window.
  */
 export function pauseWords(estimate: Usage, windows: UsageWindows | null = null, now: Date = new Date()): readonly string[] {
-  if (estimate.tokens === null || estimate.input.lines === null || estimate.input.lines === 0) return [];
+  if (estimate.input.lines === null || estimate.input.lines === 0) return [];
   const lines = estimate.input.lines;
-  const out: string[] = [];
+  const usesCodex = VENDOR_RATES.slice(0, estimate.input.finders).some(([name], index) => (estimate.input.names?.[index] ?? name) === "Codex");
+  const notice = usesCodex ? codexNotice(windows, now) : null;
+  const out: string[] = notice === null ? [] : [notice.text];
+  if (estimate.tokens === null) return out;
   for (const limit of PLAN_WINDOWS) {
     const vendor = estimate.vendors.find(({ name }) => name === limit.vendor);
     if (vendor === undefined) continue;
@@ -162,8 +180,9 @@ export function pauseWords(estimate: Usage, windows: UsageWindows | null = null,
     const perThousand = (tokens: number) => tokens / lines * 1_000 / limit.tokens * 100;
     const held = `${limit.atLeast ? "at least " : "about "}${tokenWords(limit.tokens)} tokens`;
     const about = `${limit.atLeast ? "up to" : "about"} ${roundedPercent(low, high)} of it`;
-    if (limit.atLeast ? low >= 100 : high >= 100) {
-      const lead = limit.atLeast ? "may pause" : low >= 100 ? "is likely to pause" : "may pause";
+    const risk = windowRisk(limit, low, high);
+    if (risk !== null) {
+      const lead = risk === "over" ? "is likely to pause" : "may pause";
       out.push(`A run this size ${lead} on ${limit.vendor}'s ${limit.window} window: ${about}, from ${perThousand(vendor.low).toFixed(1)}–${perThousand(vendor.high).toFixed(1)}% of a window per 1,000 lines on the measured runs. A window held ${held} on ${limit.plan}; on your plan it may hold more or less. A run that pauses carries on by itself after the reset.`);
       continue;
     }

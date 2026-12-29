@@ -4,7 +4,7 @@ import { findersOf, isDepthLineup, withDepth, withFinders, type Depth } from "./
 import { withInstructionsSent, type Draft } from "./draft.js";
 import { leftOut } from "./reading.js";
 import type { DetectedEnvironment } from "./ThisComputer.js";
-import { PLAN_WINDOWS, usage, type PlanWindow } from "./usage.js";
+import { codexNotice, PLAN_WINDOWS, usage, windowRisk, type PlanWindow } from "./usage.js";
 import { resetWords, type UsageWindow, type UsageWindows } from "./windows.js";
 
 /**
@@ -16,7 +16,7 @@ import { resetWords, type UsageWindow, type UsageWindows } from "./windows.js";
  *   so the choice compares deep with each window whose size was measured (`PLAN_WINDOWS`), taking off what the
  *   vendor's meter says is used now where it is read (Codex's five-hour window). Deep when it fits what is left of
  *   every window; balanced when it would fit an empty window but not what is left now; cheap when it would fill a
- *   whole window by itself, as a run that large pauses whatever is used now. Balanced and cheap are not measured, so
+ *   whole window by itself, as a run that large may pause even with an empty window. Balanced and cheap are not measured, so
  *   the reason never says either fits: only how far deep does not. These are the tests `pauseWords` warns by.
  * - The lineup: Claude Code and Codex, the measured two finders, when both are signed in. Gemini is never chosen
  *   here: it is only ever added by hand, under Google's terms (README, "Default lineup").
@@ -48,6 +48,7 @@ export function chooseDepth(lines: number | null, windows: UsageWindows | null, 
   if (lines === null || lines <= 0) return null;
   const deep = usage({ depth: "deep", finders: 2, reviewRound: false, critic: false, lines, names: NAMES });
   if (deep.tokens === null) return null;
+  const notice = codexNotice(windows, now);
   const facts: string[] = [];
   const whole: string[] = [];
   const pausing: string[] = [];
@@ -61,19 +62,25 @@ export function chooseDepth(lines: number | null, windows: UsageWindows | null, 
     const share = `${limit.atLeast ? `up to ${Math.ceil(high / 5) * 5}%` : `about ${range(low, high)}`} of ${held}`;
     const meter = meterOf(limit, windows);
     const plan = limit.vendor === "Codex" && windows?.codex.state === "read" && windows.codex.plan !== null && !/plus/iu.test(windows.codex.plan) ? `; Codex says your plan is ${windows.codex.plan}, which may hold more or less` : "";
-    // The tests pauseWords warns by: a window held "at least" so much is filled only when even the low end is over it.
-    if (limit.atLeast ? low >= 100 : high >= 100) { whole.push(`deep would take ${share}: more than a whole window, so it pauses whatever is used now${plan}`); continue; }
+    const risk = windowRisk(limit, low, high);
+    if (risk !== null) {
+      const consequence = risk === "over" ? "more than a whole window, so it pauses whatever is used now" : "it may pause even with an empty window";
+      whole.push(`deep would take ${share}: ${consequence}${plan}`);
+      continue;
+    }
     if (meter !== null && meter.usedPercent + high >= 100) {
       const reset = resetWords(meter.resetsAt, now);
       pausing.push(`deep would take ${share}, and ${percent(meter.usedPercent)} of it is used now${reset === null ? "" : ` (it resets ${reset})`}, so it would likely pause before it ends${plan}`);
       continue;
     }
     if (meter === null) unread.push(limit.vendor);
+    if (limit.vendor === "Codex" && meter === null && notice !== null) { facts.push(share + plan); continue; }
     facts.push(`${share}${meter === null ? limit.vendor === "Codex" ? "; Codex's meter was not read, so the window is taken as empty" : `; ${limit.vendor}'s meter is not read` : `, with ${percent(meter.usedPercent)} used now`}${plan}`);
   }
-  const tokens = `At deep, ${lines.toLocaleString("en")} lines take ≈ ${tokenWords(deep.tokens.low)}–${tokenWords(deep.tokens.high)} tokens on the measured runs`;
+  const tokens = `${notice === null ? "" : notice.text + " "}At deep, ${lines.toLocaleString("en")} lines take ≈ ${tokenWords(deep.tokens.low)}–${tokenWords(deep.tokens.high)} tokens on the measured runs`;
   const unmeasured = "balanced and cheap have not run on a real project yet, so whether they fit is not known";
   if (whole.length > 0) return { depth: "cheap", reasons: [`${tokens}: ${whole.join("; ")}.`, `Cheap finds with the lighter models (Sonnet 5.5 and GPT-6 Luna), and Opus still checks the critical and high issues; ${unmeasured}.`] };
+  if (notice?.exhausted && pausing.length === 0) pausing.push(...facts);
   if (pausing.length > 0) return { depth: "balanced", reasons: [`${tokens}: ${pausing.join("; ")}.`, `Balanced runs the same models at medium effort; ${unmeasured}.`] };
   // A meter that was not read says nothing about what is left: "it fits" would be a guess.
   const fits = unread.length === 0 ? "It fits" : `Whether it fits what is left now is not known for ${unread.join(" and ")}, but it would fit an empty window`;
