@@ -9,7 +9,7 @@ import { backward, findTraceNode, forward, TRACE_CHAIN, type TraceLevel, type Tr
  * whole path from a task to its evidence stays in view; selecting a step rewinds to it.
  */
 export function TraceDetails({ api, runId, level, id, refreshKey = null, onSelect }: { readonly api: ArtifactApi; readonly runId: string; readonly level: TraceLevel; readonly id: string; readonly refreshKey?: unknown; readonly onSelect: (level: TraceLevel, id: string) => void }): ReactElement {
-  const { plan, graph } = usePlan(api, runId, refreshKey);
+  const { plan, graph, issueSet, findings } = usePlan(api, runId, refreshKey);
   const [trail, setTrail] = useState<readonly { level: TraceLevel; id: string }[]>([{ level, id }]);
   const stepping = useRef<{ level: TraceLevel; id: string } | null>(null);
   // A step taken here extends the trail; any other change of selection starts a new one.
@@ -23,7 +23,13 @@ export function TraceDetails({ api, runId, level, id, refreshKey = null, onSelec
   const go = (next: TraceNode): void => { stepping.current = { level: next.level, id: next.id }; onSelect(next.level, next.id); };
   if (graph === null) return <p className="state" data-state={plan.state === "error" ? "degraded" : "unexamined"}>plan artifact {plan.state === "error" ? `unavailable · ${plan.error ?? "error"}` : plan.state}</p>;
   const node = findTraceNode(graph, level, id);
-  if (node === null) return <p className="state" data-state="unexamined">{level} {id} is not recorded in this run's plan</p>;
+  if (node === null) {
+    // Evidence nodes come from source findings, not the plan's validation strings.
+    const source = level === "issue" ? issueSet : level === "finding" || level === "evidence" ? findings : plan;
+    if (source.state === "loading") return <p className="state" data-state="unexamined">{level} {id} is still loading</p>;
+    if (source.state === "error") return <p className="state" data-state="degraded">{level} {id} could not be read</p>;
+    return <p className="state" data-state="unexamined">{level} {id} is not recorded in this run's plan</p>;
+  }
   const task = level === "task" ? graph.plan.tasks.find((entry) => entry.id === id) : undefined;
   const ahead = forward(graph, node);
   const behind = backward(graph, node);

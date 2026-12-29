@@ -5,7 +5,7 @@ import type { PersistedFinding, PersistedIssueSet } from "../issue-board/model.j
 import { RUN_ARTIFACT_KINDS, useRunArtifact, type RunArtifact } from "../issue-board/run-artifacts.js";
 import type { PersistedCritique, PersistedPlan, TraceGraph, TraceLevel } from "./traceability.js";
 
-export interface PlanData { readonly plan: RunArtifact<PersistedPlan>; readonly critique: RunArtifact<PersistedCritique>; readonly graph: TraceGraph | null }
+export interface PlanData { readonly plan: RunArtifact<PersistedPlan>; readonly critique: RunArtifact<PersistedCritique>; readonly issueSet: RunArtifact<PersistedIssueSet>; readonly findings: RunArtifact<readonly PersistedFinding[]>; readonly graph: TraceGraph | null }
 
 /** The plan and what it traces back to: the canonical issues and their source findings, when the run has them. */
 export function usePlan(api: ArtifactApi, runId: string | null, refreshKey: unknown): PlanData {
@@ -14,7 +14,7 @@ export function usePlan(api: ArtifactApi, runId: string | null, refreshKey: unkn
   const findings = useRunArtifact<readonly PersistedFinding[]>(api, runId, RUN_ARTIFACT_KINDS.sourceFindings, refreshKey);
   const critique = useRunArtifact<PersistedCritique>(api, runId, RUN_ARTIFACT_KINDS.criticFeedback, refreshKey);
   const graph = useMemo(() => plan.value === null ? null : { plan: plan.value, issues: issueSet.value?.issues ?? [], findings: findings.value ?? [] }, [plan.value, issueSet.value, findings.value]);
-  return { plan, critique, graph };
+  return { plan, critique, issueSet, findings, graph };
 }
 
 export interface PlanViewProps { readonly runId: string | null; readonly api?: ArtifactApi; readonly refreshKey?: unknown; readonly selected?: { readonly level: TraceLevel; readonly id: string } | null; readonly onSelect?: (level: TraceLevel, id: string) => void }

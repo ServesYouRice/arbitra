@@ -14,6 +14,37 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const graph: TraceGraph = { plan, issues: issueSet.issues, findings };
 
 describe("plan view and traceability navigation", () => {
+  describe.each([
+    ["issue", "issue-1", "canonical-issues"],
+    ["finding", "reviewer-a/f-1", "source-findings"],
+    ["evidence", "ev-1", "source-findings"],
+  ] as const)("%s trace reads", (level, id, source) => {
+    it("waits for its record and displays it despite an unrelated failure", async () => {
+      let release!: () => void;
+      const pending = new Promise<void>((resolve) => { release = resolve; });
+      stubArtifacts(async (kind) => {
+        if (kind === source) await pending;
+        else if (kind === "canonical-issues" || kind === "source-findings") throw new Error("offline");
+      });
+      render(<Traced level={level} id={id} />);
+      expect(await screen.findByText(`${level} ${id} is still loading`)).toBeTruthy();
+      release();
+      expect(await screen.findByLabelText("traceability trail")).toBeTruthy();
+    });
+
+    it("reports unreadable records", async () => {
+      stubArtifacts(async (kind) => { if (kind === source) throw new Error("offline"); });
+      render(<Traced level={level} id={id} />);
+      expect((await screen.findByText(`${level} ${id} could not be read`)).dataset.state).toBe("degraded");
+    });
+
+    it.each(["absent", "loaded"])("reports missing IDs when the artifact is %s", async (state) => {
+      stubArtifacts(undefined, state === "absent" ? source : undefined);
+      render(<Traced level={level} id="unknown" />);
+      expect(await screen.findByText(/unknown is not recorded/)).toBeTruthy();
+    });
+  });
+
   it("shows what blocks the plan first, then tasks, routing, the validation contract, dependencies and premise honesty", async () => {
     stubArtifacts();
     render(<PlanView api={new ArtifactApi()} runId="run-1" />);
@@ -122,12 +153,13 @@ function Traced({ level, id }: { readonly level: TraceLevel; readonly id: string
   return <TraceDetails api={api} runId="run-1" level={selected.level} id={selected.id} onSelect={(next, value) => setSelected({ level: next, id: value })} />;
 }
 
-function stubArtifacts(): void {
+function stubArtifacts(beforeRead?: (kind: string) => Promise<void>, omit?: string): void {
   vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
     const path = String(input);
-    if (path === "/runs/run-1/artifacts") return json(Object.keys(ARTIFACT_CONTENT).map((kind) => ({ artifactId: `artifact:${kind}`, kind, mediaType: "application/json", bytes: 256, redacted: true })));
+    if (path === "/runs/run-1/artifacts") return json(Object.keys(ARTIFACT_CONTENT).filter((kind) => kind !== omit).map((kind) => ({ artifactId: `artifact:${kind}`, kind, mediaType: "application/json", bytes: 256, redacted: true })));
     const match = /^\/runs\/run-1\/artifacts\/artifact%3A(.+)$/u.exec(path);
     const kind = match?.[1];
+    if (kind !== undefined) await beforeRead?.(kind);
     if (kind !== undefined) return json({ artifactId: `artifact:${kind}`, kind, mediaType: "application/json", bytes: 256, redacted: true, content: JSON.stringify(ARTIFACT_CONTENT[kind]), truncated: false, continuationArtifactId: null });
     return json({}, 404);
   });
