@@ -246,7 +246,7 @@ describe("batch lane", () => {
     expect(error).toBeInstanceOf(BatchItemFailedError);
     expect(error).toMatchObject({ code: "BATCH_DEADLINE_EXCEEDED", retryable: true });
     expect(env.driver.cancels).toEqual(["job-1"]);
-    expect(env.timer.sleeps).toEqual([1_000, 1_000, 1_000]);
+    expect(env.timer.sleeps).toEqual([1_000, 1_000, 500]);
     const [submission] = await env.lane().submissions();
     expect(submission).toMatchObject({ state: "submitted", cancelReason: "deadline", providerStatus: "in_progress" });
     // Re-invocation attaches to the same job instead of submitting again.
@@ -548,5 +548,40 @@ describe("batch submission policy", () => {
     await env.timer.sleep(500);
     expect(env.driver.submits).toHaveLength(1);
     expect(env.driver.submits[0]?.items).toHaveLength(1);
+  });
+});
+
+describe("batch polling deadline", () => {
+  it.each([90_000, 20_000])("bounds polling sleeps to %i ms even after a failed poll", async (maximumWaitMs) => {
+    const env = environment();
+    const start = env.timer.now;
+    const polls: number[] = [];
+    env.driver.onStatus = async () => {
+      polls.push(env.timer.now - start);
+      if (polls.length === (maximumWaitMs > 60_000 ? 2 : 1)) throw new Error("temporary");
+      return { ended: false, providerStatus: "running", jobFailure: null };
+    };
+    const activity = () => item("audit/a", { settings: { ...settings, pollIntervalMs: 60_000, maximumWaitMs } });
+    await expect(env.lane().execute(activity())).rejects.toMatchObject({ code: "BATCH_DEADLINE_EXCEEDED" });
+    expect(env.timer.now - start).toBe(maximumWaitMs);
+    expect(polls).toEqual(maximumWaitMs > 60_000 ? [0, 60_000, 90_000] : [0, 20_000]);
+    expect(env.driver.cancels).toEqual(["job-1"]);
+    env.timer.now += 100;
+    const count = polls.length;
+    await expect(env.lane().execute(activity())).rejects.toMatchObject({ code: "BATCH_DEADLINE_EXCEEDED" });
+    expect(polls).toHaveLength(count + 1);
+    expect(env.driver.submits).toHaveLength(1);
+  });
+
+  it("finishes the last sleep after an early wake and collects at the deadline", async () => {
+    const env = environment();
+    const start = env.timer.now;
+    const sleep = env.timer.sleep.bind(env.timer);
+    env.timer.sleep = async (ms) => sleep(env.timer.sleeps.length === 0 ? ms - 1 : ms);
+    env.driver.onStatus = async () => ({ ended: env.timer.now - start >= 500, providerStatus: "fixture", jobFailure: null });
+    await env.lane().execute(item("audit/a", { settings: { ...settings, maximumWaitMs: 500 } }));
+    expect(env.timer.sleeps).toEqual([499, 1]);
+    expect(env.driver.statusCalls).toBe(2);
+    expect(env.driver.cancels).toEqual([]);
   });
 });

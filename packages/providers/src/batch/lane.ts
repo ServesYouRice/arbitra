@@ -542,12 +542,21 @@ export class BatchLane {
       }
       if (submission.state === "ended") { await this.#deliverMembers(submission); return; }
       // Checked after a poll, so a resumed wait past its deadline still collects a finished job.
-      if (submission.deadlineAt !== null && this.#now() >= submission.deadlineAt) {
+      const now = this.#now();
+      if (submission.deadlineAt !== null && now >= submission.deadlineAt) {
         await this.#requestCancel(id, "deadline");
         this.#rejectMembers(submission, new BatchItemFailedError("BATCH_DEADLINE_EXCEEDED", `No result within the configured maximum wait; cancellation requested for ${submission.providerJobId ?? id}. Late results are collected on reconcile.`, true));
         return;
       }
-      try { await this.#timer.sleep(submission.pollIntervalMs); }
+      const nextPoll = Math.min(now + submission.pollIntervalMs, submission.deadlineAt ?? Infinity);
+      try {
+        // A timer may wake early. Finish the remaining wait without polling again.
+        let remaining = nextPoll - now;
+        while (remaining > 0 && this.#hasWaiters(submission)) {
+          await this.#timer.sleep(remaining);
+          remaining = nextPoll - this.#now();
+        }
+      }
       catch (error) { this.#rejectMembers(submission, error); return; }
     }
   }
