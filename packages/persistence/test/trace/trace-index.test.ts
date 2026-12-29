@@ -64,6 +64,37 @@ describe("trace index freshness", () => {
     return { root, log: join(root, "run-1", "metrics", "model-activity.jsonl") };
   }
 
+  it.each([true, false])("repairs a range crossing an interior newline (page %s)", async (page) => {
+    const { root } = await indexed();
+    const db = new DatabaseSync(traceIndexPath(root, "run-1"));
+    try { db.exec("UPDATE traces SET byte_length = byte_length + (SELECT byte_length FROM traces WHERE trace_id = 2) WHERE trace_id = 1"); }
+    finally { db.close(); }
+    const resets: string[] = [];
+    const options = { observer: { reset(reason: string) { resets.push(reason); } } };
+    const result = page ? (await queryTraceIndex(root, "run-1", {}, 1, 1, options)).entries[0] : await readIndexedTrace(root, "run-1", 1, options);
+    expect(result).toEqual({ traceId: 1, trace: trace(1) });
+    expect(resets).toEqual(["TRACE_INDEX_CORRUPT:ROW_RANGE"]);
+  });
+
+  it.each(["byte_length = 0", "byte_length = 1", "byte_length = -5", "byte_offset = -1", "byte_length = 100000", "byte_offset = 9007199254740992"])("rejects %s before reading", async (change) => {
+    const { root } = await indexed();
+    const db = new DatabaseSync(traceIndexPath(root, "run-1"));
+    try { db.exec("UPDATE traces SET " + change + " WHERE trace_id = 1"); } finally { db.close(); }
+    const events: string[] = [];
+    const observer = { reset(reason: string) { events.push(reason); }, logBytesRead() { events.push("read"); } };
+    expect(await readIndexedTrace(root, "run-1", 1, { observer })).toEqual({ traceId: 1, trace: trace(1) });
+    expect(events[0]).toBe("TRACE_INDEX_CORRUPT:ROW_RANGE");
+    expect(events.filter((event) => event !== "read")).toHaveLength(1);
+  });
+
+  it("reports invalid committed JSON without resetting a healthy index", async () => {
+    const { root, log } = await indexed();
+    await appendFile(log, "{bad json}\n");
+    const resets: string[] = [];
+    await expect(queryTraceIndex(root, "run-1", {}, 0, 1, { observer: { reset(reason) { resets.push(reason); } } })).rejects.toBeInstanceOf(SyntaxError);
+    expect(resets).toEqual([]);
+  });
+
   it("keeps the active database and rollback journal on a busy timeout", async () => {
     const { root } = await indexed();
     const path = traceIndexPath(root, "run-1");

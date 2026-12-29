@@ -117,7 +117,10 @@ interface IndexRow {
 }
 interface Session { readonly database: DatabaseSync; readonly meta: Meta; read(row: IndexRow): Promise<IndexedTrace> }
 
-const ROW_COLUMNS = "trace_id, byte_offset, byte_length, node_id, model_id, protocol_id, outcome, activity_id";
+// SQLite integers can exceed JS safe integers. Convert the ranges before
+// node:sqlite would throw on decoding them, then reject unsafe values below.
+const RANGE_COLUMNS = "CAST(byte_offset AS REAL) AS byte_offset, CAST(byte_length AS REAL) AS byte_length";
+const ROW_COLUMNS = `trace_id, ${RANGE_COLUMNS}, node_id, model_id, protocol_id, outcome, activity_id`;
 const EMPTY_META: Meta = { committedBytes: 0, traceCount: 0, identity: "" };
 
 function identity(info: import("node:fs").BigIntStats): string {
@@ -174,12 +177,15 @@ async function run<T>(runsDirectory: string, runId: string, options: TraceIndexO
       initialise(database, runId);
       const meta = await synchronise(database, runId, Number(before.size), identity(before), readRange, observer);
       const result = await operation({ database, meta, read: async (row) => {
-        // Read the preceding byte too, so a row that does not start on a line boundary is rejected.
-        const start = row.byte_offset === 0 ? 0 : row.byte_offset - 1;
-        const bytes = await readRange(start, row.byte_offset + row.byte_length - start);
-        if (row.byte_offset + row.byte_length > meta.committedBytes || bytes.length !== row.byte_offset + row.byte_length - start
-          || (row.byte_offset > 0 && bytes[0] !== NEWLINE) || bytes.at(-1) !== NEWLINE) throw new TraceIndexCorruptError("ROW_RANGE");
-        const trace = parseTraceLine(bytes.subarray(row.byte_offset - start, bytes.length - 1).toString("utf8"), runId, row.trace_id);
+        const { byte_offset: offset, byte_length: length } = row;
+        if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length <= 1
+          || length > meta.committedBytes - offset) throw new TraceIndexCorruptError("ROW_RANGE");
+        // Include the preceding byte to check that the range starts at a line boundary.
+        const prefix = offset === 0 ? 0 : 1;
+        const bytes = await readRange(offset - prefix, length + prefix);
+        if (bytes.length !== length + prefix || (prefix === 1 && bytes[0] !== NEWLINE)
+          || bytes.indexOf(NEWLINE, prefix) !== bytes.length - 1) throw new TraceIndexCorruptError("ROW_RANGE");
+        const trace = parseTraceLine(bytes.subarray(prefix, bytes.length - 1).toString("utf8"), runId, row.trace_id);
         if (trace.nodeId !== row.node_id || trace.modelId !== row.model_id || trace.protocolId !== row.protocol_id
           || trace.outcome !== row.outcome || trace.activityId !== row.activity_id) throw new TraceIndexCorruptError("ROW_COLUMNS");
         return { traceId: row.trace_id, trace };
@@ -265,7 +271,7 @@ async function completeLines(start: number, size: number, readRange: ReadRange):
 }
 
 async function prefixMatches(database: DatabaseSync, meta: Meta, readRange: ReadRange): Promise<boolean> {
-  const rows = database.prepare("SELECT trace_id, byte_offset, byte_length, record_hash FROM traces WHERE trace_id >= ? ORDER BY trace_id LIMIT ?");
+  const rows = database.prepare(`SELECT trace_id, ${RANGE_COLUMNS}, record_hash FROM traces WHERE trace_id >= ? ORDER BY trace_id LIMIT ?`);
   let id = 0;
   for (let offset = 0; offset < meta.committedBytes;) {
     const bytes = await completeLines(offset, meta.committedBytes, readRange);
