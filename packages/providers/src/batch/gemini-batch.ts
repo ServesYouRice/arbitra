@@ -92,7 +92,8 @@ export class GeminiBatchDriver implements BatchDriver {
       if (entry["response"] != null && entry["error"] == null) return { customId, outcome: "succeeded", body: entry["response"], error: null };
       const error = record(entry["error"] ?? {}, "gemini item error");
       const failure = { code: String(error["code"] ?? "errored"), message: text(error["message"]) ?? "Gemini batch item failed" };
-      return { customId, outcome: itemFailure(state, entry["error"] == null ? null : error), body: null, error: failure };
+      const outcome = itemFailure(state, entry["error"] == null ? null : error);
+      return { customId, outcome, ...(outcome === "errored" ? {} : { inferredFromJob: true }), body: null, error: failure };
     });
   }
 

@@ -443,6 +443,7 @@ describe("terminal jobs without item lines", () => {
       const expected = terminalOutcome === "completed" ? "missing" : terminalOutcome;
       const states = await Promise.all(ids.map(async (id) => (await lane.item(id))?.attempts[0]?.state));
       expect(states).toEqual([partial ? "succeeded" : expected, expected]);
+      expect((await env.budget()).reservations.every((entry) => !entry.settlement)).toBe(true);
       env.driver.onResults = async () => env.driver.succeedAll();
       const retry = env.lane().execute(item("audit/b"));
       if (expected === "missing") {
@@ -700,4 +701,58 @@ it("persists deadline lateness through reconciliation, inspection and delivery w
   expect((await env.lane().view())[0]?.items[0]).toMatchObject(expected);
   await expect(env.lane().execute(item("audit/a"))).resolves.toMatchObject({ provenance: { late: true } });
   expect(env.driver.submits).toHaveLength(1);
+});
+
+describe("batch reservation release", () => {
+  it("releases only explicit cancelled and expired items and admits a single fresh retry", async () => {
+    const env = environment(600);
+    const lane = env.lane();
+    const ids = ["cancelled", "expired", "errored", "inferred", "success", "missing"];
+    env.driver.onResults = async () => {
+      expect((await env.budget()).reservations).toHaveLength(6);
+      return (env.driver.submits[0]?.items ?? []).slice(0, 5).map(({ customId }, index) => ({
+        customId, outcome: (["cancelled", "expired", "errored", "cancelled", "succeeded"] as const)[index] ?? "errored",
+        inferredFromJob: index === 3, error: null, body: index === 4 ? { text: "done" } : null,
+      }));
+    };
+    await Promise.allSettled(ids.map((id) => lane.execute(item(id))));
+    const total = async () => (await env.budget()).reservations.reduce((sum, entry) => sum + (entry.settlement ? 0 : entry.estimatedTokens), 0);
+    expect(await total()).toBe(400);
+    expect((await env.budget()).reservations.filter((entry) => entry.settlement).map((entry) => entry.activityId)).toEqual(["cancelled", "expired"]);
+    env.driver.onResults = async () => env.driver.succeedAll().map((result) => ({ ...result, body: { text: "retry" } }));
+    await expect(env.lane().execute(item("expired"))).resolves.toMatchObject({ provenance: { attempt: 2 } });
+    expect(await total()).toBe(500);
+    expect((await env.budget()).reservations).toHaveLength(7);
+  });
+
+  it("replays release after interruption before the item save", async () => {
+    const env = environment(100);
+    env.driver.onStatus = async () => ({ ended: false, providerStatus: "running", jobFailure: null });
+    await expect(env.lane().execute(item("audit/a", { settings: { ...settings, maximumWaitMs: 500 } }))).rejects.toMatchObject({ code: "BATCH_DEADLINE_EXCEEDED" });
+    env.driver.onStatus = async () => ({ ended: true, providerStatus: "ended", jobFailure: null });
+    env.driver.onResults = async () => env.driver.succeedAll().map(({ customId }) => ({ customId, outcome: "expired", body: null, error: null }));
+    const save = env.backend.save.bind(env.backend);
+    env.backend.save = async (key, value) => {
+      if (key.startsWith("item/")) throw new Error("interrupted");
+      await save(key, value);
+    };
+    expect((await env.lane().reconcile()).pending).toHaveLength(1);
+    const before = await env.budget();
+    expect(before.reservations[0]?.settlement?.kind).toBe("released");
+    env.backend.save = save;
+    expect((await env.lane().reconcile()).ended).toHaveLength(1);
+    expect(await env.budget()).toEqual(before);
+  });
+});
+
+it("keeps the reservation when a cancellation conflicts with another line for the same item", async () => {
+  const env = environment();
+  env.driver.onResults = async () => {
+    const [success] = env.driver.succeedAll();
+    if (!success) throw new Error("missing item");
+    return [{ customId: success.customId, outcome: "cancelled", error: null, body: null }, success];
+  };
+  await expect(env.lane().execute(item("audit/conflict"))).rejects.toMatchObject({ code: "BATCH_ITEM_CANCELLED" });
+  expect((await env.budget()).reservations[0]?.settlement).toBeUndefined();
+  expect((await env.lane().submissions())[0]?.anomalies).toEqual([expect.stringMatching(/^duplicate:/u)]);
 });

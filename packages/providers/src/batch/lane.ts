@@ -593,10 +593,11 @@ export class BatchLane {
     if (submission.state === "ended") return submission;
     const members = new Set(submission.members.map(({ customId }) => customId));
     const byCustomId = new Map<string, BatchRawItemResult>();
+    const duplicates = new Set<string>();
     const anomalies: string[] = [];
     for (const result of results) {
       if (!members.has(result.customId)) anomalies.push(`unmatched:${result.customId}`);
-      else if (byCustomId.has(result.customId)) anomalies.push(`duplicate:${result.customId}`);
+      else if (byCustomId.has(result.customId)) { duplicates.add(result.customId); anomalies.push(`duplicate:${result.customId}`); }
       else byCustomId.set(result.customId, result);
     }
     for (const member of submission.members) {
@@ -607,6 +608,11 @@ export class BatchLane {
       for (const attempt of record.attempts) {
         if (attempt.submissionId !== id || attempt.customId !== member.customId || !["queued", "submitted"].includes(attempt.state)) { attempts.push(attempt); continue; }
         const result = byCustomId.get(member.customId);
+        // A missing line, job-level inference or conflicting lines cannot prove zero consumption.
+        if ((result?.outcome === "cancelled" || result?.outcome === "expired") && !result.inferredFromJob
+          && !duplicates.has(member.customId) && attempt.reservationId !== null) {
+          await this.options.budget.release?.(record.activityId, attempt.reservationId, "batch_item_" + result.outcome);
+        }
         const usage = result?.outcome === "succeeded" ? driver.usage(result.body) : null;
         if (usage !== null && attempt.reservationId !== null) await this.options.budget.recordActual(record.activityId, usage, attempt.reservationId);
         const state: AttemptState = result?.outcome ?? (status.jobFailure !== null ? "errored"

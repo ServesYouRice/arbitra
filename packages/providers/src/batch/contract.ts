@@ -52,6 +52,8 @@ export type BatchItemOutcome = "succeeded" | "errored" | "cancelled" | "expired"
 export interface BatchRawItemResult {
   readonly customId: string;
   readonly outcome: BatchItemOutcome;
+  /** A job-level inference cannot prove that this item consumed no tokens. */
+  readonly inferredFromJob?: boolean;
   /** Provider response body for a succeeded item, stored raw and parsed on delivery. */
   readonly body: unknown;
   readonly error: { readonly code: string; readonly message: string } | null;

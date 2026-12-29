@@ -203,7 +203,7 @@ describe("Gemini batch driver", () => {
       [`GET ${base}batches/c`]: () => ok({ name: "batches/c", metadata: { state: "BATCH_STATE_CANCELLED", output: { inlinedResponses: { inlinedResponses: [{ metadata: { key: "a1-a" }, error: { code: 1, message: "cancelled" } }] } } } }),
     });
     const driver = new GeminiBatchDriver(configuration(base), options(client));
-    await expect(driver.results("batches/c", signal)).resolves.toMatchObject([{ customId: "a1-a", outcome: "cancelled" }]);
+    await expect(driver.results("batches/c", signal)).resolves.toMatchObject([{ customId: "a1-a", outcome: "cancelled", inferredFromJob: true }]);
   });
 });
 
