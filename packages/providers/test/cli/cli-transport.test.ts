@@ -9,7 +9,7 @@ import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NativeProcessPort, NativeProcessResult } from "../../src/process.js";
 import { ProviderRegistry, type ProviderEndpoint } from "../../src/registry.js";
-import { TransportError, type ProviderTransport, type TransportRequest } from "../../src/transport-contract.js";
+import { noUsage, TransportError, type ProviderTransport, type TransportRequest } from "../../src/transport-contract.js";
 import { classifyCliFailure, resetTime, retryHint } from "../../src/transports/cli/classify.js";
 import { ANTIGRAVITY_PROMPT_LIMIT, antigravityDialect, antigravityPromptChannel, geminiFilterNotice } from "../../src/transports/cli/dialects.js";
 import { resolveCliExecutable } from "../../src/transports/cli/discovery.js";
@@ -278,12 +278,13 @@ describe("Claude Code specifics", { timeout: 30_000 }, () => {
     expect((await f.report(2)).argv).toContain("--no-session-persistence");
   });
 
-  it("sends a tool turn whole when its session cannot be continued", async () => {
+  it("sends a tool turn whole on the next attempt after an unreadable session", async () => {
     const envelope = "{\"toolCalls\":[{\"name\":\"repo.readFile\",\"arguments\":{\"path\":\"a.ts\"}}]}";
     const f = await fixture({ vendor: "claude-code", replies: [{ kind: "text", text: envelope }, { kind: "malformed" }, { kind: "text", text: "{\"summary\":\"done\"}" }] });
     const tools = [{ name: "repo.readFile", description: "Read a file", inputSchema: { type: "object", properties: { path: { type: "string" } } } }];
     const first = await send(f.transport, request({ tools }));
     const followUp = [...request().messages, { role: "assistant" as const, content: "", toolCalls: first.toolCalls }, { role: "tool" as const, content: "{\"content\":\"export {}\"}", toolCallId: first.toolCalls[0]?.id ?? "", toolName: "repo.readFile" }];
+    expect(await failure(send(f.transport, request({ tools, messages: followUp })))).toMatchObject({ code: "MALFORMED_RESPONSE", retryable: true, usage: null });
     expect(await send(f.transport, request({ tools, messages: followUp }))).toMatchObject({ text: "{\"summary\":\"done\"}" });
     expect((await f.report(1)).argv).toContain("--resume");
     const whole = await f.report(2);
@@ -327,7 +328,43 @@ describe("Claude Code over an injected process", { timeout: 30_000 }, () => {
     { type: "result", subtype: "success", is_error: failed, result: text, session_id: session, usage: { input_tokens: 10, output_tokens: 5 } }] });
   const kind = (argv: readonly string[]) => argv.includes("--resume") ? "resume" : argv.includes("--session-id") ? "whole" : "plain";
 
-  it("leaves a throttled or refused continuation to the caller, and sends whole at once only a session that cannot be continued", async () => {
+  it("returns a billed malformed resume before starting another process", async () => {
+    const f = await injected((call) => stream("session", [envelope, '{"toolCalls":[]}', "done"][call] ?? ""));
+    const first = await send(f.transport, request({ tools }));
+    const error = await failure(send(f.transport, request({ tools, messages: followUpOf(first) })));
+    expect(error).toMatchObject({ code: "MALFORMED_RESPONSE", retryable: true, usage: { inputTokens: 10, outputTokens: 5 } });
+    expect(error.stream).not.toBeNull();
+    expect(f.state.calls.map(kind)).toEqual(["whole", "resume"]);
+  });
+
+  it("reserves and charges the malformed resume and the whole retry separately", async () => {
+    const f = await injected((call) => stream("session", [envelope, '{"toolCalls":[]}', "done"][call] ?? ""));
+    const first = await send(f.transport, request({ tools }));
+    const budget = new DurableTokenBudget(1000, { async load() { return null; }, async save() {} });
+    const beforeResend = vi.fn(async () => {});
+    const runtime = new ProviderInvocationRuntime({
+      transports: { fixture: f.transport }, scheduler: new RateLimitScheduler({ provider: { rpm: 10, tpm: 10000, maxConcurrent: 1 } }), budget,
+      continuation: new ContinuationStateStore({ async load() { return null; }, async save() {} }, { enabled: false, now: () => 0 }),
+      traces: { record() {} }, timer: { timeout: () => () => {}, sleep: async () => {} },
+    });
+    await runtime.invoke(request({ tools, messages: followUpOf(first) }), { activityId: "activity", providerId: "provider", transportId: "fixture",
+      modelId: "model-x", estimatedTokens: 10, maximumRetries: 1, timeoutMs: 10000, signal: new AbortController().signal, beforeResend });
+    expect(f.state.calls.map(kind)).toEqual(["whole", "resume", "whole"]);
+    expect.soft(beforeResend).toHaveBeenCalledOnce();
+    expect((await budget.snapshot()).reservations.map((entry) => entry.usage)).toMatchObject([
+      { inputTokens: 10, outputTokens: 5 }, { inputTokens: 10, outputTokens: 5 },
+    ]);
+  });
+
+  it("can recover immediately after a proven unbilled session rejection", async () => {
+    const f = await injected((call) => call === 1 ? { lines: [], exitCode: 1, process: { stopped: "violation",
+      violation: new TransportError("HTTP", "missing session", false, null, noUsage("missing_session")) } } : stream("session", call === 0 ? envelope : "done"));
+    const first = await send(f.transport, request({ tools }));
+    expect(await send(f.transport, request({ tools, messages: followUpOf(first) }))).toMatchObject({ text: "done" });
+    expect(f.state.calls.map(kind)).toEqual(["whole", "resume", "whole"]);
+  });
+
+  it("leaves a throttled or refused continuation to the caller, and requires a fresh attempt for unknown consumption", async () => {
     // Resent whole at once, a throttled continuation skipped the CLI's retry hint and the caller's backoff.
     for (const [reported, expected] of [["API Error: 429 rate_limit_error: Too many requests, retry in 30 seconds", { code: "RATE_LIMIT", retryable: true, retryAfterMs: 30_000 }],
       ["API Error: 503 Service Unavailable", { code: "HTTP", retryable: true }], ["invalid model: model-x", { code: "INVALID_REQUEST", retryable: false }]] as const) {
@@ -340,9 +377,11 @@ describe("Claude Code over an injected process", { timeout: 30_000 }, () => {
       expect(await send(f.transport, request({ tools, messages: followUpOf(first) }))).toMatchObject({ text: "{\"summary\":\"done\"}" });
       expect(f.state.calls.map(kind)).toEqual(["whole", "resume", "whole"]);
     }
-    // A resume the CLI fails without a known cause is how a session that cannot be continued shows up: one whole call follows.
+    // A session lookup failure alone does not prove that the CLI consumed nothing.
     const f = await injected((call, argv) => argv.includes("--resume") ? stream(`session-${call}`, "No conversation found with session ID", true) : stream(`session-${call}`, call === 0 ? envelope : "{\"summary\":\"done\"}"));
     const first = await send(f.transport, request({ tools }));
+    expect(await failure(send(f.transport, request({ tools, messages: followUpOf(first) })))).toMatchObject({ code: "HTTP", retryable: true });
+    expect(f.state.calls.map(kind)).toEqual(["whole", "resume"]);
     expect(await send(f.transport, request({ tools, messages: followUpOf(first) }))).toMatchObject({ text: "{\"summary\":\"done\"}" });
     expect(f.state.calls.map(kind)).toEqual(["whole", "resume", "whole"]);
   });

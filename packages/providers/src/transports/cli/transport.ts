@@ -121,15 +121,13 @@ export class CliTransport implements ProviderTransport {
         const followUp: CliPrompt = { system: prompt.system, body: serializeCliFollowUp(request, last + 1, previous.boundary), boundary: prompt.boundary, callIds: prompt.callIds };
         return await this.#call(run, followUp, previous.directories, { id: previous.sessionId, resume: true }, previous.boundary, previous.usage);
       } catch (error) {
-        // A session that cannot be continued (the CLI fails the resume, or answers it unreadably) is sent whole once
-        // more. Anything retryable, a throttle above all, goes to the caller's retry, which waits out its backoff or
-        // retry hint before sending the conversation whole: resent here at once, it would skip that wait. A usage limit,
-        // an auth failure, a refused model or failed start, a cancellation, a timeout or an output ceiling would fail
-        // the same way whole and is not repeated. An unreadable continued answer is the session's fault even when the CLI
-        // marks it retryable, so it is sent whole here rather than spending one of the caller's attempts. A CLI that left
-        // processes running is never followed by another.
-        if (!(error instanceof TransportError) || error.retryable && error.code !== "MALFORMED_RESPONSE" || ["QUOTA", "CANCELLED", "TIMEOUT", "OUTPUT_LIMIT", "AUTH", "RATE_LIMIT", "INVALID_REQUEST"].includes(error.code)
-          || leftProcessesRunning(error)) throw error;
+        // The session has been taken, so the next attempt sends the conversation whole.
+        // Only a proven unbilled rejection can reuse this reservation. Otherwise the
+        // runtime must charge the failed turn and approve and reserve the resend.
+        if (leftProcessesRunning(error) || !(error instanceof TransportError) || error.retryable && error.code !== "MALFORMED_RESPONSE" || ["QUOTA", "CANCELLED", "TIMEOUT", "OUTPUT_LIMIT", "AUTH", "RATE_LIMIT", "INVALID_REQUEST"].includes(error.code)) throw error;
+        if (error.evidence.consumption !== "none") {
+          throw new TransportError(error.code, error.message, true, error.retryAfterMs, error.evidence, error.stream, error.usage);
+        }
       }
     }
     return this.#call(run, prompt, await this.#directories(), { id: randomUUID(), resume: false }, prompt.boundary);
@@ -200,7 +198,7 @@ export class CliTransport implements ProviderTransport {
       // A completed turn still consumed its reported tokens when its answer was refused.
       const caught = failure instanceof TransportError && failure.usage === null
         && (failure.code === "OUTPUT_LIMIT" || failure.code === "MALFORMED_RESPONSE")
-        && turn !== null && Object.values(turn).some((count) => count !== null)
+        && turn !== null && turn.inputTokens !== null && turn.outputTokens !== null
         ? withUsage(failure, turn) : failure;
       // Which CLI refused which model: a copy older than the model is refused like a plan without it.
       const refused = `CLI_MODEL_UNAVAILABLE: ${this.#support.displayName} refused the configured model`;
