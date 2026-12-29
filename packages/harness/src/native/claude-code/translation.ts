@@ -20,11 +20,12 @@
  *  A3 `--output-format stream-json` with `-p` requires `--verbose` and writes one JSON
  *     object per line: `system`/`init`, `assistant`, `user` (tool results) and a final
  *     `result` event.
- *  A4 `--max-turns`, `--model`, `--allowedTools`, `--disallowedTools` and
- *     `--strict-mcp-config` exist; permission rules accept `Tool(./relative/path)`.
+ *  A4 `--max-turns`, `--model`, `--tools`, `--allowedTools`, `--disallowedTools` and
+ *     `--strict-mcp-config` exist. The comma-separated built-in names in `--tools`
+ *     limit what is offered (empty for none). Permission rules accept `Tool(./relative/path)`.
  *     In `-p` mode a tool call not covered by an allow rule is denied, not prompted.
  *     Unverified in non-interactive mode: Read(./**) should scope approval to the
- *     scratch copy and unlisted Glob/Grep should require permission. Event checks
+ *     scratch copy and granted Glob/Grep outside the allow rules should require permission. Event checks
  *     detect violations after issuance and cannot prevent an actual host read.
  *  A5 `CLAUDE_CONFIG_DIR` relocates user settings, memory and sessions; `HOME` is
  *     honoured for `~`; `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` disables updater,
@@ -111,6 +112,7 @@ export function claudeCodeArguments(invocation: ClaudeCodeInvocation): readonly 
     "-p", "--output-format", "stream-json", "--verbose",
     "--max-turns", String(invocation.maximumTurns),
     ...(invocation.model === null ? [] : ["--model", invocation.model]),
+    "--tools", [...new Set(invocation.tools)].join(","),
     "--allowedTools", allowed.join(","),
     "--disallowedTools", denied.join(","),
     "--strict-mcp-config",

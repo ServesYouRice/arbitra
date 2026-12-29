@@ -20,7 +20,7 @@ const policy = (signal = new AbortController().signal): HarnessRunPolicy => ({ m
 const tools = ["Read", "Glob", "Grep", "Edit", "Write"].map((name) => ({ name, description: name, inputSchema: {} }));
 const unused = { async invoke(): Promise<never> { throw new Error("UNUSED"); } };
 
-async function run(scenario: StandInScenario, overrides: Partial<NativeInvocation> = {}, signal?: AbortSignal) {
+async function run(scenario: StandInScenario, overrides: Partial<NativeInvocation> = {}, signal?: AbortSignal, grant = tools) {
   const root = await directory();
   const executable = await nativeExecutable(await writeStandInExecutable(root, scenario), "ARBITRA_CLAUDE_CODE_EXECUTABLE");
   const cwd = await mkdtemp(join(root, "work-"));
@@ -29,7 +29,7 @@ async function run(scenario: StandInScenario, overrides: Partial<NativeInvocatio
   const events: HarnessEvent[] = [];
   let failure: NativeHarnessError | null = null;
   try {
-    for await (const event of adapter.run({ id: "testing/native-writer/x", modelId: "fixture-model", maximumOutputTokens: 100, maxToolTurns: 4 }, { text: "prompt", hash: "h" }, tools, unused, policy(signal)).events) events.push(event);
+    for await (const event of adapter.run({ id: "testing/native-writer/x", modelId: "fixture-model", maximumOutputTokens: 100, maxToolTurns: 4 }, { text: "prompt", hash: "h" }, grant, unused, policy(signal)).events) events.push(event);
   } catch (error) { if (!(error instanceof NativeHarnessError)) throw error; failure = error; }
   return { events, failure, cwd, root };
 }
@@ -75,7 +75,7 @@ describe("native harness support matrix", () => {
 describe("Claude Code translation layer", () => {
   it("builds lease-scoped argv and a sanitized environment", () => {
     const argv = claudeCodeArguments({ model: "m", maximumTurns: 3, tools: ["Read", "Write"], writablePaths: ["tests/a.test.ts"] });
-    expect(argv).toEqual(["-p", "--output-format", "stream-json", "--verbose", "--max-turns", "3", "--model", "m", "--allowedTools", "Read(./**),Write(./tests/a.test.ts)",
+    expect(argv).toEqual(["-p", "--output-format", "stream-json", "--verbose", "--max-turns", "3", "--model", "m", "--tools", "Read,Write", "--allowedTools", "Read(./**),Write(./tests/a.test.ts)",
       "--disallowedTools", "Bash,BashOutput,KillShell,WebFetch,WebSearch,Task,NotebookEdit", "--strict-mcp-config"]);
     expect(() => claudeCodeArguments({ model: null, maximumTurns: 1, tools: ["Bash"], writablePaths: [] })).toThrow("NATIVE_HARNESS_TOOL_UNENFORCEABLE:Bash");
     const environment = claudeCodeEnvironment({ host: { PATH: "/bin", AWS_SECRET_ACCESS_KEY: "x", GITHUB_TOKEN: "y", HOME: "/Users/me" }, home: "/s/home", configDirectory: "/s/config", temporaryDirectory: "/s/tmp", credentialTarget: "ANTHROPIC_API_KEY", credential: "k" });
@@ -277,5 +277,21 @@ describe.skipIf(process.platform === "win32")("process inspection without ps", (
       .mockImplementation(() => { throw Object.assign(new Error(code), { code }); });
     expect(await processTerminated(process.pid, 0)).toBe(code === "ESRCH");
     expect(probe).toHaveBeenNthCalledWith(2, process.pid, 0);
+  });
+});
+
+describe("native built-in tool grants", () => {
+  it.each([["Read,Glob,Grep", "Read,Glob,Grep"], ["Read,Edit,Read", "Read,Edit"], ["Write", "Write"], ["", ""]])("offers only %s", (names, expected) => {
+    const args = claudeCodeArguments({ model: null, maximumTurns: 1, tools: names.split(",").filter(Boolean), writablePaths: ["a", "b"] });
+    expect(args[args.indexOf("--tools") + 1]).toBe(expected);
+    if (names === "Write") expect(args[args.indexOf("--allowedTools") + 1]).toBe("Write(./a),Write(./b)");
+  });
+
+  it("passes an empty tool argument to the launched CLI and rejects an ungranted read", async () => {
+    const reportFile = join(await directory(), "args.json");
+    const { failure } = await run({ reportFile, steps: [{ tool: "Read", input: { file_path: "readme" } }] }, {}, undefined, []);
+    expect(failure?.code).toBe("NATIVE_HARNESS_TOOL_NOT_PERMITTED:Read");
+    const { argv } = JSON.parse(await readFile(reportFile, "utf8")) as { argv: string[] };
+    expect(argv[argv.indexOf("--tools") + 1]).toBe("");
   });
 });
