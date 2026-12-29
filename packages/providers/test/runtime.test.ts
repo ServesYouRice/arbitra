@@ -1,3 +1,4 @@
+import { AWAKE_SETTLE_MS, SuspendMonitor } from "../src/suspend.js";
 import { claudeCodeDialect } from "../src/transports/cli/dialects.js";
 import { classifyCliFailure } from "../src/transports/cli/classify.js";
 import { describe, expect, it, vi } from "vitest";
@@ -254,4 +255,41 @@ describe("failed CLI usage", () => {
     expect((await budget.reserve("next", 11 - charged)).allowed).toBe(true);
     expect((await budget.reserve("over", 1)).allowed).toBe(false);
   });
+});
+
+it.each([false, true])("waits out a sleep during scheduler admission (abort %s)", async (abort) => {
+  let wall = 0; let monotonic = 0; let tick = () => {};
+  const suspends = new SuspendMonitor({ wall: () => wall, monotonic: () => monotonic, every: (_, beat) => { tick = beat; return () => {}; } });
+  const limits = scheduler();
+  const blocker = await limits.acquire("provider", 1);
+  const acquire = vi.spyOn(limits, "acquire");
+  const send = vi.fn(async () => successfulResponse());
+  const timeout = vi.fn(() => () => {});
+  const runtime = new ProviderInvocationRuntime({
+    transports: { fixture: { id: "fixture", send } }, scheduler: limits, suspends,
+    budget: { reserve: () => ({ allowed: true }), recordActual() {} },
+    continuation: new ContinuationStateStore({ async save() {}, async load() { return null; } }, { enabled: false, now: () => 0 }),
+    traces: { record() {} }, timer: { timeout, sleep: async () => {} },
+  });
+  const controller = new AbortController();
+  const pending = runtime.invoke(request(), context({ signal: controller.signal }));
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(acquire).toHaveBeenCalledTimes(1);
+  wall += 900_000; // No heartbeat before the queued call is admitted.
+  blocker.release();
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(send).not.toHaveBeenCalled();
+  expect(timeout).not.toHaveBeenCalled();
+  expect(limits.snapshot("provider")).toMatchObject({ active: 1, requestsInWindow: 2 });
+  if (abort) {
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ causeCode: "CANCELLED", attempts: 0 });
+    expect(limits.snapshot("provider").active).toBe(0);
+  }
+  for (; monotonic < AWAKE_SETTLE_MS;) { monotonic += 5_000; wall += 5_000; tick(); }
+  await expect(abort ? runtime.invoke(request(), context()) : pending).resolves.toBeDefined();
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(acquire).toHaveBeenCalledTimes(abort ? 2 : 1);
+  expect(limits.snapshot("provider").active).toBe(0);
+  suspends.close();
 });

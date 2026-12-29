@@ -154,6 +154,9 @@ export class ProviderInvocationRuntime {
       let startedAt = 0;
       try {
         lease = await this.options.scheduler.acquire(context.providerId, context.estimatedTokens, context.signal);
+        // Admission can span a suspend. Keep this lease so the wait counts only once.
+        try { await this.suspends.awake(context.signal); }
+        catch (error) { if (!context.signal.aborted) throw error; }
         if (context.signal.aborted) throw new TransportError("CANCELLED", "Provider request cancelled before dispatch", false);
         attempts = attempt;
         dispatched = true;
