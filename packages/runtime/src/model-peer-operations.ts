@@ -188,6 +188,8 @@ export function translatePeerOperations(value: unknown, view: View, snapshot: Re
     const resolved = sourceIds.get(id); if (resolved === undefined) throw new Error("UNKNOWN_PEER_SOURCE_FINDING: sourceFindingIds must name presented findings or findings added in this reply"); return resolved;
   }) });
   const seen = new Set<string>();
+  // Each translation attempt starts fresh, including after an operation is refused.
+  const additions = new Map<string, Map<string, "support" | "counter">>();
   const translateOne = (operation: (typeof parsed.operations)[number]): IssueOperation => {
     if (operation.authorId !== "self" || operation.round !== round || "verification" in operation || operation.type === "add_candidate") throw new Error(`INVALID_MODEL_OPERATION_AUTHORITY: every operation must use authorId "self" and round ${round}, must not carry a verification record and must not add candidates`);
     // A created candidate is addressed by the operation that creates it (observed live: a
@@ -230,6 +232,18 @@ export function translatePeerOperations(value: unknown, view: View, snapshot: Re
     const targets = operation.type === "merge" || operation.type === "add_missing_finding" ? [operation.candidate] : operation.type === "split" ? operation.candidates : [];
     const allowedSources = new Set(operation.type === "add_missing_finding" ? parsed.findings.map(({ sourceFindingId }) => sourceFindingId) : referenced.flatMap((id) => view.candidates[id]?.sources.map(({ findingRef }) => findingRef) ?? []));
     if (targets.some(({ sourceFindingIds }) => sourceFindingIds.some((id) => !allowedSources.has(id)))) throw new Error("CROSS_CANDIDATE_PEER_SOURCE: merged or split candidates may only use source findings of the candidates they reference");
+    if (result.type === "add_evidence" || result.type === "add_counter_evidence" || result.type === "add_missing_finding") {
+      const stance = result.type === "add_counter_evidence" ? "counter" : "support";
+      const opposite = stance === "counter" ? "support" : "counter";
+      const candidate = result.type === "add_missing_finding" ? result.candidate.candidateId : result.candidateId;
+      const prior = view.evidenceStances?.get(candidate);
+      const added = additions.get(candidate) ?? new Map<string, "support" | "counter">();
+      for (const { id } of result.type === "add_missing_finding" ? result.evidence : [result.evidence]) {
+        if (prior?.get(id)?.has(opposite) || added.get(id) === opposite) throw new Error("CONFLICTING_PEER_EVIDENCE: one evidence ID cannot both support and counter the same candidate");
+        added.set(id, stance);
+      }
+      additions.set(candidate, added);
+    }
     return result;
   };
   const operations: IssueOperation[] = parsed.operations.map((operation, index) => {

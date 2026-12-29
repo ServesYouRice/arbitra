@@ -216,3 +216,43 @@ describe("peer location anchoring", () => {
     expect(holds(ofFinding.batch)).toBe(true);
   });
 });
+
+describe("per-candidate evidence stance", () => {
+  const location = { id: "new:loc", path: "a.ts", startLine: 1, endLine: 1 };
+  const evidence = { id: "new:ev", text: "return null;", locationIds: [location.id] };
+  const add = { ...base, type: "add_evidence", citedEvidenceIds: [evidence.id], evidence };
+  const counter = { ...add, type: "add_counter_evidence", operationId: "new:counter" };
+  const vote = { ...base, operationId: "new:vote", type: "accept", reason: "Confirmed" };
+
+  it.each([[add, counter], [counter, add]])("refuses only the later opposite stance", (first, second) => {
+    const result = translateValidPeerOperations(response([first, second, vote], [location]), view, snapshot, "reviewer", 1);
+    expect(result.refused).toMatchObject([{ operationId: second.operationId, reason: expect.stringContaining("CONFLICTING_PEER_EVIDENCE") }]);
+    expect(result.batch.operations.map(({ type }) => type)).toEqual([first.type, "accept"]);
+  });
+
+  it("checks stored stances even when the original reviewer is filtered out", () => {
+    const stored = { ...evidence, id: "reviewer/review-1/ev", locationIds: ["reviewer/review-1/loc"] };
+    const candidate = { candidateId: "C1", claim: { title: "Original", description: "Problem" }, sourceFindingIds: [finding.sourceFindingId], severity: "high" as const, blocker: true, status: "open", votes: [], evidence: [stored], counterEvidence: [], firstSeenRound: 0, lastChangedRound: 0 };
+    const current = peerReviewView(["C1"], { C1: [finding] }, "reviewer", new SeededRng("run"), { C1: candidate });
+    const result = translateValidPeerOperations(response([counter, vote], [location]), current, snapshot, "reviewer", 1);
+    expect(result.refused).toMatchObject([{ operationId: counter.operationId }]);
+    expect(result.batch.operations.map(({ type }) => type)).toEqual(["accept"]);
+  });
+
+  it("projects the surviving counter evidence into the next anonymous review", () => {
+    const candidate = { candidateId: "C1", claim: { title: "Original", description: "Problem" }, sourceFindingIds: [finding.sourceFindingId], severity: "high" as const, blocker: true, status: "open", votes: [], evidence: finding.evidence, counterEvidence: [], firstSeenRound: 0, lastChangedRound: 0 };
+    const board = { candidates: { C1: candidate } };
+    const model = new ModelPeerBoard({ board, candidateFindings: { C1: [finding] }, rejectedCount: 0, consensus: computeConsensus(board, DEFAULT_CONSENSUS_POLICY, { auditors: [{ auditorId: "reviewer", independenceGroup: "one" }], round: 0 }) });
+    const result = translateValidPeerOperations(response([counter, add], [location]), view, snapshot, "reviewer", 1);
+    model.apply([result.batch]);
+    const state = model.view();
+    const next = peerReviewView(["C1"], state.candidateFindings, "reader", new SeededRng("second"), state.candidates);
+    const entries = next.candidates["C1"]?.sources.flatMap(({ evidence }) => evidence) ?? [];
+    expect(entries.filter(({ id }) => next.evidenceIds.get(id) === "reviewer/review-1/ev")).toMatchObject([{ stance: "counter" }]);
+  });
+
+  it("allows repeats and the opposite stance on another candidate", () => {
+    const result = translate(response([add, { ...add, operationId: "new:repeat" }, { ...counter, candidateId: "C2" }], [location]));
+    expect(result.operations).toHaveLength(3);
+  });
+});
