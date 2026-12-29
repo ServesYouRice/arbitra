@@ -76,6 +76,7 @@ export class SuspendMonitor implements SuspendWatch {
   readonly #clock: SuspendClock;
   #wall: number;
   #monotonic: number;
+  #lastWake: number | undefined;
   readonly #suspends: HostSuspend[] = [];
   readonly #listeners = new Set<(suspend: HostSuspend) => void>();
   readonly #waiters = new Set<() => void>();
@@ -122,6 +123,7 @@ export class SuspendMonitor implements SuspendWatch {
     this.#wall = wall; this.#monotonic = monotonic;
     if (gap > SUSPEND_HEARTBEAT_MS + SUSPEND_GAP_MS) {
       const suspend: HostSuspend = Object.freeze({ from, to: wall });
+      this.#lastWake = monotonic;
       this.#suspends.push(suspend);
       if (this.#suspends.length > KEPT_SUSPENDS) this.#suspends.shift();
       for (const listener of [...this.#listeners]) try { listener(suspend); } catch { /* a listener's failure is its own */ }
@@ -130,7 +132,6 @@ export class SuspendMonitor implements SuspendWatch {
   }
 
   #settled(): boolean {
-    const last = this.#suspends.at(-1);
-    return last === undefined || this.#wall - last.to >= AWAKE_SETTLE_MS;
+    return this.#lastWake === undefined || this.#monotonic - this.#lastWake >= AWAKE_SETTLE_MS;
   }
 }

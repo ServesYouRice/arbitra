@@ -69,6 +69,7 @@ describe("the computer's suspends", () => {
 
 it("keeps the heartbeat referenced only while calls wait after sleep", async () => {
   const wall = vi.spyOn(Date, "now").mockReturnValue(0);
+  const monotonic = vi.spyOn(performance, "now").mockReturnValue(0);
   const intervals = vi.spyOn(globalThis, "setInterval");
   const monitor = new SuspendMonitor();
   try {
@@ -84,6 +85,7 @@ it("keeps the heartbeat referenced only while calls wait after sleep", async () 
     expect(timer.hasRef()).toBe(true);
     for (let elapsed = 0; elapsed < AWAKE_SETTLE_MS; elapsed += SUSPEND_HEARTBEAT_MS) {
       wall.mockReturnValue(600_000 + elapsed + SUSPEND_HEARTBEAT_MS);
+      monotonic.mockReturnValue(elapsed + SUSPEND_HEARTBEAT_MS);
       monitor.suspendsSince(0);
     }
     await b;
@@ -99,5 +101,29 @@ it("keeps the heartbeat referenced only while calls wait after sleep", async () 
     monitor.close();
     intervals.mockRestore();
     wall.mockRestore();
+    monotonic.mockRestore();
   }
+});
+
+it.each([false, true])("a backward wall correction cannot extend or restart settling (already settled %s)", async (settled) => {
+  const h = host();
+  const monitor = new SuspendMonitor(h.clock);
+  const from = h.at();
+  h.sleep(3_600_000, false);
+  h.beat();
+  if (settled) h.awake(AWAKE_SETTLE_MS);
+  h.sleep(-3_600_000, false);
+  h.beat();
+  let awake = false;
+  void monitor.awake(new AbortController().signal).then(() => { awake = true; });
+  if (!settled) {
+    h.awake(AWAKE_SETTLE_MS - 1);
+    await Promise.resolve();
+    expect(awake).toBe(false);
+    h.awake(1);
+  }
+  await Promise.resolve();
+  expect(awake).toBe(true);
+  expect(monitor.suspendsSince(from - 1)).toEqual([{ from, to: from + 3_600_000 }]);
+  monitor.close();
 });
