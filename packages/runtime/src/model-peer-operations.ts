@@ -187,6 +187,13 @@ export function translatePeerOperations(value: unknown, view: View, snapshot: Re
   const seed = (candidate: CandidateSeed): CandidateSeed => ({ ...candidate, candidateId: newCandidate(candidate.candidateId), sourceFindingIds: candidate.sourceFindingIds.map((id) => {
     const resolved = sourceIds.get(id); if (resolved === undefined) throw new Error("UNKNOWN_PEER_SOURCE_FINDING: sourceFindingIds must name presented findings or findings added in this reply"); return resolved;
   }) });
+  // Rebuild after each refusal, so a withdrawn creator also withdraws its dependants.
+  // Collect before translating to allow a reference earlier in the reply than its creator.
+  const creators = new Set(parsed.operations.flatMap((operation) => {
+    if (operation.type === "merge" || operation.type === "add_missing_finding") return [operation.candidate.candidateId];
+    if (operation.type === "split") return operation.candidates.map(({ candidateId }) => candidateId);
+    return [];
+  }));
   const seen = new Set<string>();
   // Each translation attempt starts fresh, including after an operation is refused.
   const additions = new Map<string, Map<string, "support" | "counter">>();
@@ -196,6 +203,10 @@ export function translatePeerOperations(value: unknown, view: View, snapshot: Re
     // model filed add_missing_finding under the existing candidate it was reviewing).
     const created = operation.type === "add_missing_finding" || operation.type === "merge" ? operation.candidate.candidateId : null;
     if (created !== null && (created !== operation.candidateId || !created.startsWith("new:"))) throw new Error(`PEER_CANDIDATE_ID_MISMATCH: a ${operation.type} operation creates a candidate, so its candidateId and candidate.candidateId must be the same new:<name> ID; got ${JSON.stringify(operation.candidateId.slice(0, 80))} and ${JSON.stringify(created.slice(0, 80))}`);
+    const referenced = operation.type === "merge" ? operation.sourceCandidateIds : [operation.candidateId];
+    for (const id of referenced) {
+      if (id.startsWith("new:") && !creators.has(id)) throw new Error(`UNKNOWN_PEER_CANDIDATE: no surviving merge, split or add_missing_finding creates ${JSON.stringify(id.slice(0, 80))}`);
+    }
     const operationId = local(operation.operationId);
     if (seen.has(operationId)) throw new Error("DUPLICATE_PEER_OPERATION: operation IDs must be unique");
     seen.add(operationId);
@@ -204,7 +215,6 @@ export function translatePeerOperations(value: unknown, view: View, snapshot: Re
     const cited = (operation.type === "add_evidence" || operation.type === "add_counter_evidence") && !operation.citedEvidenceIds.includes(operation.evidence.id) ? [...operation.citedEvidenceIds, operation.evidence.id] : operation.citedEvidenceIds;
     // Existing aliases must belong to the referenced candidate(s), not another
     // candidate that happened to be present in the same request.
-    const referenced = operation.type === "merge" ? operation.sourceCandidateIds : [operation.candidateId];
     const allowed = new Set(referenced.flatMap((id) => view.candidates[id]?.sources.flatMap(({ evidence }) => evidence.map(({ id }) => id)) ?? []));
     const allowedNew = new Set(parsed.operations.filter((other) => referenced.includes(other.candidateId)).flatMap((other) => other.type === "add_evidence" || other.type === "add_counter_evidence" ? [other.evidence.id] : other.type === "add_missing_finding" ? other.evidence.map(({ id }) => id) : []));
     // A citation of another candidate's evidence is left out and the operation stands on the evidence of its own

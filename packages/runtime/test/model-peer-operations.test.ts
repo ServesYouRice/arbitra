@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { peerReviewRound } from "@arbitra/workflow/nodes/peer-review/round.js";
 import { SeededRng } from "@arbitra/core/services/rng.js";
 import { translatePeerOperations, translateValidPeerOperations, wellFormedPeerReply, type PeerOperationBatch } from "../src/model-peer-operations.js";
 import { peerReviewView } from "../src/peer-review-view.js";
@@ -254,5 +255,45 @@ describe("per-candidate evidence stance", () => {
   it("allows repeats and the opposite stance on another candidate", () => {
     const result = translate(response([add, { ...add, operationId: "new:repeat" }, { ...counter, candidateId: "C2" }], [location]));
     expect(result.operations).toHaveLength(3);
+  });
+});
+
+describe("new peer candidate references", () => {
+  const location = { id: "new:loc", path: "a.ts", startLine: 1, endLine: 1 };
+  const orphan = { ...base, candidateId: "new:orphan", type: "add_evidence", citedEvidenceIds: ["new:ev"], evidence: { id: "new:ev", text: "return null;", locationIds: [location.id] } };
+  const vote = { ...base, type: "accept", operationId: "new:vote", reason: "Confirmed" };
+  const advice = { ...base, type: "supplement_remediation", operationId: "new:advice", text: "Check the return" };
+  const creator = { ...base, operationId: "new:merge", type: "merge", candidateId: "new:orphan", sourceCandidateIds: ["C1", "C2"], candidate: seed("new:orphan") };
+  const candidate = { candidateId: "C1", claim: { title: "Original", description: "Problem" }, sourceFindingIds: [finding.sourceFindingId], severity: "high" as const, blocker: true, status: "open", votes: [], evidence: finding.evidence, counterEvidence: [], firstSeenRound: 0, lastChangedRound: 0 };
+
+  it("rejects an orphan in strict translation", () => {
+    expect(() => translate(response([orphan, vote], [location]))).toThrow("new:orphan");
+  });
+
+  it.each([false, true])("returns only surviving operations to the review round (refused creator: %s)", async (refuseCreator) => {
+    const reply = response(refuseCreator ? [orphan, creator, vote, advice] : [orphan, vote, advice], [location]);
+    const result = translateValidPeerOperations(reply, view, snapshot, "reviewer", 1, undefined, (batch) => {
+      const index = batch.operations.findIndex(({ type }) => type === "merge");
+      return index < 0 ? [] : [{ index, reason: "invalid proposal" }];
+    });
+    const round = await peerReviewRound({ candidates: { C1: candidate } }, DEFAULT_CONSENSUS_POLICY, 1, {
+      auditors: [{ auditorId: "peer", independenceGroup: "one" }, { auditorId: "reviewer", independenceGroup: "two" }],
+      rng: new SeededRng("review"),
+      runtime: { review: async () => result.batch.operations.map((operation) => ({ ...operation })) },
+    });
+    expect(round.operations.map(({ type }) => type)).toEqual(["accept", "supplement_remediation"]);
+    expect(result.refused.at(-1)?.reason).toContain("new:orphan");
+  });
+
+  it("withdraws a merge with an absent source and then its dependent operation", () => {
+    const merge = { ...creator, sourceCandidateIds: ["C1", "new:missing"] };
+    const result = translateValidPeerOperations(response([orphan, merge, vote, advice], [location]), view, snapshot, "reviewer", 1);
+    expect(result.refused.map(({ operationId }) => operationId)).toEqual(["new:merge", "new:op"]);
+    expect(result.batch.operations).toHaveLength(2);
+  });
+
+  it("recognizes a surviving merge or split even when the reference comes first", () => {
+    const split = { ...base, operationId: "new:split", type: "split", candidates: [seed("new:orphan"), seed("new:other")], reason: "Separate causes" };
+    for (const operation of [creator, split]) expect(translate(response([orphan, operation], [location])).operations).toHaveLength(2);
   });
 });
