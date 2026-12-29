@@ -68,8 +68,12 @@ export function parseTraceLine(line: string, runId: string, position: number): M
 
 export const TRACE_LOG_FILE = "model-activity.jsonl";
 
+export function isTraceRunId(runId: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/u.test(runId);
+}
+
 export function traceDirectory(runsDirectory: string, runId: string): string {
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/u.test(runId)) throw new Error("INVALID_TRACE_RUN_ID");
+  if (!isTraceRunId(runId)) throw new Error("INVALID_TRACE_RUN_ID");
   return join(runsDirectory, runId, "metrics");
 }
 

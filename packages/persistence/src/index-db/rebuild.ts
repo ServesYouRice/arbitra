@@ -1,9 +1,10 @@
-import { mkdir, readdir, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { canonicalJson } from "../canonical-json.js";
-import { loadActivityTraces } from "../trace.js";
+import { isTraceRunId, loadActivityTraces } from "../trace.js";
 
 export interface RebuildResult { readonly indexPath: string; readonly traceCount: number; readonly runCount: number; }
 
@@ -11,7 +12,37 @@ export interface RebuildResult { readonly indexPath: string; readonly traceCount
 export async function rebuildIndex(runsDirectory: string): Promise<RebuildResult> {
   const indexPath = join(runsDirectory, "index.db");
   await mkdir(runsDirectory, { recursive: true });
-  await rm(indexPath, { force: true });
+  const staging = join(runsDirectory, `.index-${randomUUID()}.db`);
+  const file = await open(staging, "wx", 0o600);
+  try {
+    await file.close();
+    const counts = await buildProjection(runsDirectory, staging);
+    await settleSidecars(runsDirectory, indexPath);
+    await rename(staging, indexPath);
+    return Object.freeze({ indexPath, ...counts });
+  } catch (error) {
+    await Promise.allSettled(["", ...sidecars].map((suffix) => rm(staging + suffix, { force: true })));
+    throw error;
+  }
+}
+
+const sidecars = ["-wal", "-shm", "-journal"];
+
+// Let SQLite recover the previous projection and checkpoint its WAL. Never
+// unlink a live writer's sidecars or associate them with the new projection.
+async function settleSidecars(directory: string, indexPath: string): Promise<void> {
+  const files = await readdir(directory);
+  if (!sidecars.some((suffix) => files.includes("index.db" + suffix))) return;
+  if (!files.includes("index.db")) throw new Error("METRICS_INDEX_ORPHAN_SIDECARS");
+  const previous = new DatabaseSync(indexPath);
+  try {
+    previous.exec("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE; COMMIT");
+  } finally { previous.close(); }
+  const remaining = await readdir(directory);
+  if (sidecars.some((suffix) => remaining.includes("index.db" + suffix))) throw new Error("METRICS_INDEX_BUSY");
+}
+
+async function buildProjection(runsDirectory: string, indexPath: string) {
   const database = new DatabaseSync(indexPath);
   try {
     database.exec(`
@@ -37,7 +68,7 @@ export async function rebuildIndex(runsDirectory: string): Promise<RebuildResult
     let traceCount = 0; let runCount = 0;
     database.exec("BEGIN IMMEDIATE");
     try {
-      for (const entry of entries.filter((item) => item.isDirectory()).sort((left, right) => left.name.localeCompare(right.name))) {
+      for (const entry of entries.filter((item) => item.isDirectory() && isTraceRunId(item.name)).sort((left, right) => left.name.localeCompare(right.name))) {
         const traces = await loadActivityTraces(runsDirectory, entry.name);
         if (traces.length > 0) runCount += 1;
         for (const trace of traces) {
@@ -47,8 +78,8 @@ export async function rebuildIndex(runsDirectory: string): Promise<RebuildResult
         }
       }
       database.exec("COMMIT");
-    } catch (error) { database.exec("ROLLBACK"); throw error; }
-    return Object.freeze({ indexPath, traceCount, runCount });
+    } catch (error) { if (database.isTransaction) database.exec("ROLLBACK"); throw error; }
+    return { traceCount, runCount };
   } finally { database.close(); }
 }
 

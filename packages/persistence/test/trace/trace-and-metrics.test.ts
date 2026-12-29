@@ -1,6 +1,7 @@
-import { appendFile, mkdtemp, rm } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -118,3 +119,56 @@ function trace(activityId: string, outcome: TraceOutcome): ModelActivityTraceRec
     advisorTokens: null, outcome,
   };
 }
+
+describe("metrics index publication", () => {
+  it.each(["invalid JSON", "wrong run"])("preserves the last complete projection on %s", async (damage) => {
+    const root = await temporaryRoot();
+    await new TraceRecorder(root).record(trace("a", "success"));
+    const { indexPath } = await rebuildIndex(root);
+    const before = await readFile(indexPath);
+    const rows = new MetricStore(root).query({ groupBy: [] });
+    const extra = damage === "invalid JSON" ? "{" : JSON.stringify({ ...trace("b", "success"), runId: "other" });
+    await appendFile(join(root, "run-1", "metrics", "model-activity.jsonl"), extra + "\n");
+    await expect(rebuildIndex(root)).rejects.toThrow(damage === "invalid JSON" ? "Invalid model trace JSON" : "TRACE_RUN_ID_MISMATCH");
+    expect(new MetricStore(root).query({ groupBy: [] })).toEqual(rows);
+    expect(await readFile(indexPath)).toEqual(before);
+    expect((await readdir(root)).sort()).toEqual(["index.db", "run-1"]);
+  });
+
+  it("ignores unrelated directories and publishes a complete replacement", async () => {
+    const root = await temporaryRoot();
+    const recorder = new TraceRecorder(root);
+    await recorder.record(trace("a", "success"));
+    for (const name of [".cache", "backup copy"]) await mkdir(join(root, name));
+    expect(await rebuildIndex(root)).toMatchObject({ traceCount: 1, runCount: 1 });
+    await recorder.record(trace("b", "success"));
+    expect(await rebuildIndex(root)).toMatchObject({ traceCount: 2, runCount: 1 });
+    expect(new MetricStore(root).query({ groupBy: [] })[0]?.activityCount).toBe(2);
+    expect((await readdir(root)).sort()).toEqual([".cache", "backup copy", "index.db", "run-1"]);
+  });
+
+  it("cleans up staging files if publication fails", async () => {
+    const root = await temporaryRoot();
+    await mkdir(join(root, "index.db"));
+    await expect(rebuildIndex(root)).rejects.toThrow();
+    expect(await readdir(root)).toEqual(["index.db"]);
+  });
+});
+
+it("leaves active metrics sidecars with their original database until the writer closes", async () => {
+  const root = await temporaryRoot();
+  const recorder = new TraceRecorder(root);
+  await recorder.record(trace("a", "success"));
+  const { indexPath } = await rebuildIndex(root);
+  await recorder.record(trace("b", "success"));
+  const writer = new DatabaseSync(indexPath);
+  try {
+    writer.exec("BEGIN IMMEDIATE; DELETE FROM model_activity_traces");
+    const journal = await readFile(indexPath + "-journal");
+    await expect(rebuildIndex(root)).rejects.toThrow();
+    expect(await readFile(indexPath + "-journal")).toEqual(journal);
+  } finally { writer.close(); }
+  expect(new MetricStore(root).query({ groupBy: [] })[0]?.activityCount).toBe(1);
+  expect((await rebuildIndex(root)).traceCount).toBe(2);
+  expect((await readdir(root)).sort()).toEqual(["index.db", "run-1"]);
+});
