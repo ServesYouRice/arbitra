@@ -6,6 +6,11 @@ import { canonicalJson } from "./canonical-json.js";
 import {
   DEFAULT_FSYNC_POLICY,
   fsync,
+  createdParents,
+  openDirectory,
+  shouldFsync,
+  syncDirectory,
+  type OpenDirectory,
   type DurabilityClass,
   type FsyncPolicy,
   type Fsyncable,
@@ -27,7 +32,8 @@ export interface ArtifactFileHandle extends Fsyncable {
 }
 
 export interface ArtifactFileSystem {
-  mkdir(path: string, options: { recursive: true }): Promise<unknown>;
+  mkdir(path: string, options: { recursive: true }): Promise<string | undefined>;
+  openDirectory: OpenDirectory;
   open(path: string, flags: "wx"): Promise<ArtifactFileHandle>;
   readFile(path: string): Promise<Uint8Array>;
   /** Publish a complete file under a new name; fails with EEXIST if the name is taken. */
@@ -45,7 +51,7 @@ export interface PutArtifactOptions {
   readonly durability?: DurabilityClass;
 }
 
-const nodeFileSystem: ArtifactFileSystem = { mkdir, open, readFile, link, rename, unlink };
+const nodeFileSystem: ArtifactFileSystem = { mkdir, open, openDirectory, readFile, link, rename, unlink };
 
 // Distinguishes concurrent writers' staging files; the pid separates processes and the
 // counter separates puts within one. Staging names never reach an artifact reference.
@@ -56,6 +62,7 @@ export class ArtifactStore {
 
   readonly #artifactDirectory: string;
   readonly #fileSystem: ArtifactFileSystem;
+  readonly #pendingParents = new Set<string>();
 
   constructor(rootDirectory: string, options: ArtifactStoreOptions = {}) {
     this.#artifactDirectory = join(rootDirectory, "artifacts");
@@ -71,10 +78,25 @@ export class ArtifactStore {
     const { ref, bytes } = encodeArtifact(value, extension);
     const path = join(this.#artifactDirectory, `${ref.hash}.${extension}`);
 
-    await this.#fileSystem.mkdir(this.#artifactDirectory, { recursive: true });
+    const first = await this.#fileSystem.mkdir(this.#artifactDirectory, { recursive: true });
+    for (const parent of createdParents(this.#artifactDirectory, first)) this.#pendingParents.add(parent);
+    const durability = options.durability ?? "expensive";
+    await this.#publish(path, bytes, durability);
+    if (shouldFsync(this.fsyncPolicy, durability)) {
+      // Reuse also needs the barrier: a prior writer may have stopped after publication.
+      const openHandle: OpenDirectory = (directory) => this.#fileSystem.openDirectory(directory);
+      await syncDirectory(this.#artifactDirectory, openHandle);
+      for (const parent of this.#pendingParents) {
+        await syncDirectory(parent, openHandle);
+        this.#pendingParents.delete(parent);
+      }
+    }
+    return ref;
+  }
 
+  async #publish(path: string, bytes: Uint8Array, durability: DurabilityClass): Promise<void> {
     const existing = await this.#readExisting(path);
-    if (existing !== undefined && matches(existing, bytes)) return ref;
+    if (existing !== undefined && matches(existing, bytes)) return;
 
     // Stage the complete, flushed bytes and only then publish them under the content address.
     // Creating the final name first let a concurrent put (or a later run after a crash
@@ -85,25 +107,24 @@ export class ArtifactStore {
     try {
       try {
         await handle.writeFile(bytes);
-        await fsync(handle, this.fsyncPolicy, options.durability ?? "expensive");
+        await fsync(handle, this.fsyncPolicy, durability);
       } finally {
         await handle.close();
       }
       if (existing === undefined) {
         try {
           await this.#fileSystem.link(staging, path);
-          return ref;
+          return;
         } catch (error) {
           if (!hasErrorCode(error, "EEXIST")) throw error;
         }
         // Another writer published first. Its file is complete by construction.
         const published = await this.#readExisting(path);
-        if (published !== undefined && matches(published, bytes)) return ref;
+        if (published !== undefined && matches(published, bytes)) return;
       }
       // A file that fails its own content address (torn by a crash before staging existed)
       // can only be replaced by the bytes it names, so the atomic swap is safe.
       await this.#fileSystem.rename(staging, path);
-      return ref;
     } finally {
       await this.#fileSystem.unlink(staging).catch((error: unknown) => {
         if (!hasErrorCode(error, "ENOENT")) throw error;

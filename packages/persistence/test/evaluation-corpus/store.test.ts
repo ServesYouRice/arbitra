@@ -1,4 +1,4 @@
-import { appendFile, mkdir, mkdtemp, open, readFile, readdir, rm, truncate, writeFile } from "node:fs/promises";
+import { appendFile, link, rename, unlink, mkdir, mkdtemp, open, readFile, readdir, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 
@@ -357,4 +357,32 @@ describe("corpus report ordering", () => {
       expect(await readFile(join(root, exported.ref.relativePath), "utf8")).toBe(canonicalJson(exported.report));
     } else await expect(result).rejects.toThrow("CORPUS_REPORT_RECONSTRUCTION_MISMATCH");
   });
+});
+
+it("syncs the published ground truth directory before committing the import", async () => {
+  const root = await makeRoot();
+  const events: string[] = [];
+  const store = new EvaluationCorpusStore(root, {
+    clock: counterClock(), fsyncPolicy: "always",
+    artifactFileSystem: {
+      mkdir, open, readFile, link, rename, unlink,
+      openDirectory: async (path: string) => ({
+        sync: async () => { if (path === join(root, "artifacts")) events.push("published"); },
+        close: async () => {},
+      }),
+    },
+    fileSystem: {
+      mkdir, readFile, truncate,
+      async open(path, flags) {
+        const handle = await open(path, flags);
+        return {
+          write: async (bytes) => { events.push("write"); return handle.write(bytes); },
+          sync: async () => { await handle.sync(); events.push("commit"); },
+          close: () => handle.close(),
+        };
+      },
+    },
+  });
+  await store.import(bundle);
+  expect(events).toEqual(["published", "write", "commit"]);
 });

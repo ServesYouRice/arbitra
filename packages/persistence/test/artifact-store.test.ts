@@ -42,7 +42,7 @@ describe("ArtifactStore", () => {
 
     const ref = await store.put({ stable: true }, "json");
 
-    expect(fileSystem.events).toEqual(["mkdir", "read", "open:wx", "write", "sync", "close", "link", "unlink"]);
+    expect(fileSystem.events).toEqual(["mkdir", "read", "open:wx", "write", "sync", "close", "link", "unlink", `directory:${join("run", "artifacts")}`, "closedir"]);
     expect([...fileSystem.files.keys()]).toEqual([join("run", ref.relativePath)]);
   });
 
@@ -114,6 +114,48 @@ describe("ArtifactStore", () => {
     await store.put({ durability }, "json", { durability });
 
     expect(fileSystem.events.filter((event) => event === "sync")).toHaveLength(count);
+    expect(fileSystem.events.filter((event) => event === "closedir")).toHaveLength(count);
+  });
+
+  it("syncs a repaired name and an existing name before returning", async () => {
+    const fs = new MemoryFileSystem();
+    const store = new ArtifactStore("run", { fileSystem: fs });
+    const ref = await store.put({}, "json");
+    fs.files.set(join("run", ref.relativePath), new Uint8Array());
+    fs.events.length = 0;
+    await store.put({}, "json");
+    const directory = `directory:${join("run", "artifacts")}`;
+    expect(fs.events.slice(-5)).toEqual(["close", "rename", "unlink", directory, "closedir"]);
+    fs.events.length = 0;
+    await store.put({}, "json");
+    expect(fs.events).toEqual(["mkdir", "read", directory, "closedir"]);
+  });
+
+  it("syncs the parents of all newly created directories", async () => {
+    const fs = new MemoryFileSystem();
+    fs.firstCreated = "run";
+    await new ArtifactStore(join("run", "nested"), { fileSystem: fs }).put({}, "json");
+    const synced = fs.events.filter((event) => event.startsWith("directory:")).map((event) => resolve(event.slice(10)));
+    expect(synced.sort()).toEqual([".", "run", "run/nested", "run/nested/artifacts"].map((path) => resolve(path)).sort());
+  });
+
+  it("closes on directory EIO and retries the published name without rewriting", async () => {
+    const fs = new MemoryFileSystem();
+    const store = new ArtifactStore("run", { fileSystem: fs });
+    fs.directoryError = "EIO";
+    await expect(store.put({}, "json")).rejects.toMatchObject({ code: "EIO" });
+    expect(fs.events.at(-1)).toBe("closedir");
+    delete fs.directoryError;
+    await store.put({}, "json");
+    expect(fs.events.filter((event) => event === "closedir")).toHaveLength(2);
+    expect(fs.events.filter((event) => event === "write")).toHaveLength(1);
+  });
+
+  it.each(["EINVAL", "ENOTSUP"])("closes unsupported directory handles on %s", async (code) => {
+    const fs = new MemoryFileSystem();
+    fs.directoryError = code;
+    await new ArtifactStore("run", { fileSystem: fs }).put({}, "json");
+    expect(fs.events.at(-1)).toBe("closedir");
   });
 
   it("defaults to the expensive-only fsync policy", () => {
@@ -139,8 +181,21 @@ class MemoryFileSystem implements ArtifactFileSystem {
   #writeStarted!: () => void;
   readonly writeStarted = new Promise<void>((resolve) => { this.#writeStarted = resolve; });
 
-  async mkdir(): Promise<void> {
+  directoryError?: string;
+  firstCreated?: string;
+  async openDirectory(path: string) {
+    return {
+      sync: async () => {
+        this.events.push(`directory:${path}`);
+        if (this.directoryError) throw Object.assign(new Error("directory failure"), { code: this.directoryError });
+      },
+      close: async () => { this.events.push("closedir"); },
+    };
+  }
+
+  async mkdir(): Promise<string | undefined> {
     this.events.push("mkdir");
+    return this.firstCreated;
   }
 
   async open(path: string, flags: "wx"): Promise<ArtifactFileHandle> {
