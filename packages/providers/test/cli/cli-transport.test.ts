@@ -1,3 +1,7 @@
+import { ContinuationStateStore } from "../../src/continuation/store.js";
+import { ProviderInvocationFailure, ProviderInvocationRuntime } from "../../src/runtime.js";
+import { RateLimitScheduler } from "../../src/scheduler.js";
+import { DurableTokenBudget } from "../../src/token-budget.js";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1046,4 +1050,34 @@ it.each([
   const support = requireCliTransportSupport("gemini-cli");
   const result = await resolveCliExecutable(support, { platform: "win32", nodeExecutable: process.execPath, lookup: (name) => name === support.executableEnvVar ? shim : undefined });
   expect(result).toMatchObject(found ? { found, executable: { command: process.execPath, prefixArguments: [script] } } : { found, reason: "not_found" });
+});
+
+describe("accounting for refused CLI answers", () => {
+  const usage = { inputTokens: 20, outputTokens: 7, cacheReadTokens: 5, cacheWriteTokens: null };
+  it.each(["OUTPUT_LIMIT", "MALFORMED_RESPONSE"])("charges reported usage for %s", async (code) => {
+    const f = await fixture({ vendor: "gemini", replies: [{ kind: "text", text: "not JSON" }] });
+    const value = request(code === "OUTPUT_LIMIT" ? { maximumOutputTokens: 5 } : { responseSchema: { type: "object" } });
+    const error = await failure(send(f.transport, value));
+    expect.soft(error).toMatchObject({ code, retryable: false, usage });
+    expect(error.stream).not.toBeNull();
+
+    const traces = vi.fn();
+    const budget = new DurableTokenBudget(1000, { async load() { return null; }, async save() {} });
+    const runtime = new ProviderInvocationRuntime({
+      transports: { fixture: f.transport }, scheduler: new RateLimitScheduler({ provider: { rpm: 10, tpm: 10000, maxConcurrent: 1 } }), budget,
+      continuation: new ContinuationStateStore({ async load() { return null; }, async save() {} }, { enabled: false, now: () => 0 }),
+      traces: { record: traces },
+    });
+    await expect(runtime.invoke(value, { activityId: "activity", providerId: "provider", transportId: "fixture", modelId: value.modelId,
+      estimatedTokens: 10, maximumRetries: 0, timeoutMs: 10000, signal: new AbortController().signal })).rejects.toBeInstanceOf(ProviderInvocationFailure);
+    expect.soft((await budget.snapshot()).reservations.map((entry) => entry.usage)).toEqual([usage]);
+    expect(traces).toHaveBeenCalledWith(expect.objectContaining({ usage }));
+  });
+
+  it("keeps unknown usage null when parsing fails or the CLI itself reports an output stop", async () => {
+    const malformed = await fixture({ vendor: "gemini", replies: [{ kind: "text", text: "not JSON", usage: false }] });
+    expect(await failure(send(malformed.transport, request({ responseSchema: { type: "object" } })))).toMatchObject({ code: "MALFORMED_RESPONSE", usage: null });
+    const limited = await fixture({ vendor: "claude-code", replies: [{ kind: "output_limit" }] });
+    expect(await failure(send(limited.transport))).toMatchObject({ code: "OUTPUT_LIMIT", usage: null });
+  });
 });

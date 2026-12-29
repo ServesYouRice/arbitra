@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runNativeProcess, type NativeProcessInput, type NativeProcessPort, type NativeProcessResult } from "../../process.js";
 import { compareVersions, versionInRange } from "../../semver.js";
-import { leftProcessesRunning, noUsage, PROCESS_TREE_NOT_TERMINATED, TransportError, withStreamTrace, type ProviderTransport, type TransportConfiguration, type TransportId, type TransportRequest, type TransportResponse, type TransportToolCall } from "../../transport-contract.js";
+import { leftProcessesRunning, noUsage, PROCESS_TREE_NOT_TERMINATED, TransportError, withStreamTrace, withUsage, type ProviderTransport, type TransportConfiguration, type TransportId, type TransportRequest, type TransportResponse, type TransportToolCall } from "../../transport-contract.js";
 import { resetTime } from "./classify.js";
 import { CLI_DIALECTS, type CliDialect, type CliInvocationContext } from "./dialects.js";
 import { childPath, cliExecutableCandidates, hostNodeExecutable, type CliExecutable, type CliExecutableResolution, type DiscoveryHost, type HostLookup } from "./discovery.js";
@@ -155,6 +155,7 @@ export class CliTransport implements ProviderTransport {
     prompt: CliPrompt, directories: CliDirectories, session: CliInvocationContext["session"], sessionBoundary?: string, reported?: CliUsage): Promise<TransportResponse> {
     const { request, signal, oauthToken, executable, version, nativeSchema } = run;
     let kept = false; let sessionId: () => string | null = () => session?.resume === true ? session.id : null;
+    let turn: CliUsage | null = null;
     let stream: StreamRecorder | null = null; let stderr = "";
     try {
       const context: CliInvocationContext = { request, prompt, work: directories.work, control: directories.control, isolatedHome: directories.isolatedHome, auth: this.#auth, oauthToken, nativeSchema, lookup: this.#lookup, timeoutMs: this.#timeoutMs, platform: this.#platform,
@@ -174,7 +175,7 @@ export class CliTransport implements ProviderTransport {
       const outcome = reader.finish(result.exitCode, result.stderr);
       if (outcome.sessionId !== null) sessionId = () => outcome.sessionId;
       const usage: CliUsage = Object.freeze({ inputTokens: outcome.usage.inputTokens ?? null, outputTokens: outcome.usage.outputTokens ?? null, cacheReadTokens: outcome.usage.cacheReadTokens ?? null, cacheWriteTokens: outcome.usage.cacheWriteTokens ?? null });
-      const turn = session?.resume === true && reported !== undefined && this.dialect.session?.cumulativeUsage === true ? turnUsage(usage, reported) : usage;
+      turn = session?.resume === true && reported !== undefined && this.dialect.session?.cumulativeUsage === true ? turnUsage(usage, reported) : usage;
       // A CLI that takes no output ceiling writes a reply of any length; one past the ceiling is refused, as an HTTP
       // provider's stop at it is. The model has still written it: only the model's own limit and the timeout bound that.
       if (this.dialect.enforcesOutputCeiling !== true && turn.outputTokens !== null && turn.outputTokens > request.maximumOutputTokens) {
@@ -195,7 +196,12 @@ export class CliTransport implements ProviderTransport {
         continuation: null, structuredOutputTier: request.responseSchema === undefined ? "prompt_json" : nativeSchema ? "native_structured" : "prompt_json",
         providerRequestId: outcome.sessionId, transportVersion: `${this.#support.vendor}/${version}`,
       });
-    } catch (caught) {
+    } catch (failure) {
+      // A completed turn still consumed its reported tokens when its answer was refused.
+      const caught = failure instanceof TransportError && failure.usage === null
+        && (failure.code === "OUTPUT_LIMIT" || failure.code === "MALFORMED_RESPONSE")
+        && turn !== null && Object.values(turn).some((count) => count !== null)
+        ? withUsage(failure, turn) : failure;
       // Which CLI refused which model: a copy older than the model is refused like a plan without it.
       const refused = `CLI_MODEL_UNAVAILABLE: ${this.#support.displayName} refused the configured model`;
       const error = caught instanceof TransportError && caught.message.startsWith(refused)
