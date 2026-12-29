@@ -16,7 +16,7 @@ import { ArtifactStore, contentAddress, type ArtifactFileSystem, type ArtifactRe
 import { canonicalJson } from "../canonical-json.js";
 import { DEFAULT_FSYNC_POLICY, fsync, type FsyncPolicy, type Fsyncable } from "../fsync.js";
 import { summarizeIndependence, summarizeOutcomes, type CorpusAggregateQuery, type IndependenceSummary, type OutcomeSummary } from "./query.js";
-import { buildCorpusReport, orderedForComparison, redactDeep, type CorpusRedactor, type CorpusReport } from "./report.js";
+import { buildCorpusReport, compareObservation, orderedForComparison, redactDeep, type CorpusRedactor, type CorpusReport } from "./report.js";
 import {
   CorpusState,
   CorpusView,
@@ -305,16 +305,22 @@ export class EvaluationCorpusStore {
       const saved = await this.#artifacts.get<CorpusReport>(entry.report);
       const prefixDigest = await this.#prefixDigest(entry.asOfBatch);
       if (saved.journalPrefixDigest !== prefixDigest) throw new CorpusReportMismatchError("CORPUS_REPORT_HISTORY_CHANGED", `journal prefix through batch ${entry.asOfBatch} no longer matches the report`);
-      const rebuilt = buildCorpusReport(new CorpusView(state, entry.asOfBatch), entry.query, prefixDigest, redactor);
+      const historical = new CorpusView(state, entry.asOfBatch);
+      const rebuilt = buildCorpusReport(historical, entry.query, prefixDigest, redactor);
       if (canonicalJson(orderedForComparison(rebuilt)) !== canonicalJson(orderedForComparison(saved))) throw new CorpusReportMismatchError("CORPUS_REPORT_RECONSTRUCTION_MISMATCH", "saved report differs from the report rebuilt from its journal prefix");
       if (redactDeep(saved, redactor).count !== 0) throw new CorpusReportMismatchError("CORPUS_REPORT_CONTAINS_UNREDACTED_SECRET", ref.relativePath);
       const current = new Map(new CorpusView(state, state.batches).entries(entry.query.corpus, entry.query.runIds)
         .map((value) => [observationKey(value.original.corpus, value.original.runId, value.original.findingId), value.judgmentVersion]));
-      const supersededJudgments = saved.observations.flatMap((observation) => {
-        const currentVersion = current.get(observationKey(entry.query.corpus, observation.runId, observation.findingId)) ?? observation.judgmentVersion;
-        return currentVersion > observation.judgmentVersion
-          ? [Object.freeze({ runId: observation.runId, findingId: observation.findingId, reportedVersion: observation.judgmentVersion, currentVersion })]
-          : [];
+      // Masked identifiers can collide. Match and order before redacting, as in the export.
+      const previous = [...historical.entries(entry.query.corpus, entry.query.runIds)]
+        .sort((a, b) => compareObservation(a.original, b.original));
+      const supersededJudgments = previous.flatMap(({ original, judgmentVersion }) => {
+        const { corpus, runId, findingId } = original;
+        const currentVersion = current.get(observationKey(corpus, runId, findingId));
+        if (currentVersion === undefined) throw new CorpusReportMismatchError("CORPUS_REPORT_HISTORY_CHANGED", "historical observation missing from current corpus");
+        if (currentVersion <= judgmentVersion) return [];
+        const masked = redactDeep({ runId, findingId }, redactor).value as { runId: string; findingId: string };
+        return [Object.freeze({ ...masked, reportedVersion: judgmentVersion, currentVersion })];
       });
       return Object.freeze({ report: saved, supersededJudgments: Object.freeze(supersededJudgments) });
     });

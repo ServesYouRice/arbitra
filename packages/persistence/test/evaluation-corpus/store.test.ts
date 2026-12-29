@@ -565,3 +565,29 @@ describe("corpus directory writer", () => {
     expect((await other.import(bundle)).batch).toBe(1);
   });
 });
+
+it("matches superseded judgments by original identity when report IDs collide after masking", async () => {
+  const root = await makeRoot();
+  const store = storeAt(root);
+  const mask: CorpusRedactor = {
+    version: "identifiers",
+    redact(text) {
+      return ["run-1", "run-2", "F-1", "F-2"].includes(text)
+        ? { text: "masked", redactionCount: 1 } : { text, redactionCount: 0 };
+    },
+  };
+  await store.import(bundle);
+  await store.adjudicate(adjudication());
+  const exported = await store.exportReport({ corpus: "real_world_outcomes", runIds: ["run-1", "run-2"], groupBy: [] }, mask);
+  const path = join(root, exported.ref.relativePath);
+  const bytes = await readFile(path);
+  await store.adjudicate(adjudication({ version: 2, rationale: "Reviewed again." }));
+  await store.adjudicate(adjudication({ runId: "run-2", findingId: "F-2" }));
+  const result = await storeAt(root).reconstructReport(exported.ref, mask);
+  expect(result.supersededJudgments).toEqual([
+    { runId: "masked", findingId: "masked", reportedVersion: 1, currentVersion: 2 },
+    { runId: "masked", findingId: "masked", reportedVersion: 0, currentVersion: 1 },
+  ]);
+  expect(JSON.stringify(result)).not.toMatch(/run-[12]|F-[12]/u);
+  expect(await readFile(path)).toEqual(bytes);
+});

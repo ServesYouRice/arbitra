@@ -48,7 +48,8 @@ function compareId(left: string, right: string): number {
 type TruthKey = Pick<CorpusReport["groundTruth"][number], "groundTruthId" | "version">;
 const compareTruth = (left: TruthKey, right: TruthKey) =>
   compareId(left.groundTruthId, right.groundTruthId) || left.version - right.version;
-const compareObservation = (left: CorpusReportObservation, right: CorpusReportObservation) =>
+type ObservationIdentity = Pick<CorpusReportObservation, "runId" | "findingId">;
+export const compareObservation = (left: ObservationIdentity, right: ObservationIdentity) =>
   compareId(left.runId, right.runId) || compareId(left.findingId, right.findingId);
 
 /** Older writers used the host locale for these two lists. Preserve every other array's order. */
