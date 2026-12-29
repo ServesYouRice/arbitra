@@ -88,14 +88,22 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\__SC
 export async function processTerminated(pid: number, timeoutMs = 5_000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (true) {
-    try { process.kill(pid, 0); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") return true; }
+    if (processGone(pid)) return true;
     if (process.platform !== "win32") {
       try { if (execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim().startsWith("Z")) return true; }
-      catch { return true; }
+      catch {
+        // ps may be unavailable, or the process may have exited since the probe.
+        if (processGone(pid)) return true;
+      }
     }
     if (Date.now() > deadline) return false;
     await new Promise((wake) => setTimeout(wake, 20));
   }
+}
+
+function processGone(pid: number): boolean {
+  try { process.kill(pid, 0); return false; }
+  catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
 }
 
 const STAND_IN_SOURCE = String.raw`"use strict";

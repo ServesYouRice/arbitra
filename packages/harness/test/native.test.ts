@@ -1,7 +1,9 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HarnessEvent, HarnessRunPolicy } from "../src/adapter.js";
 import { assertCanonicalMeasurements, harnessMeasurementClass } from "../src/measurement.js";
 import { ClaudeCodeHarnessAdapter, NativeHarnessError, type NativeInvocation } from "../src/native/claude-code/adapter.js";
@@ -248,5 +250,32 @@ describe("native read boundaries", () => {
       { tool: "Grep", input: { pattern: "../x", path: "src" } },
     ] });
     expect(failure).toBeNull();
+  });
+});
+
+describe.skipIf(process.platform === "win32")("process inspection without ps", () => {
+  afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+
+  it("distinguishes a live child from an exited child", async () => {
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+    const exited = once(child, "exit");
+    await once(child, "spawn");
+    const pid = Number(child.pid);
+    try {
+      vi.stubEnv("PATH", await directory());
+      expect(await processTerminated(pid, 30)).toBe(false);
+    } finally {
+      child.kill();
+      await exited;
+    }
+    expect(await processTerminated(pid, 0)).toBe(true);
+  });
+
+  it.each(["ESRCH", "EPERM"])("checks for disappearance after inspection fails (%s)", async (code) => {
+    vi.stubEnv("PATH", await directory());
+    const probe = vi.spyOn(process, "kill").mockReturnValueOnce(true)
+      .mockImplementation(() => { throw Object.assign(new Error(code), { code }); });
+    expect(await processTerminated(process.pid, 0)).toBe(code === "ESRCH");
+    expect(probe).toHaveBeenNthCalledWith(2, process.pid, 0);
   });
 });
