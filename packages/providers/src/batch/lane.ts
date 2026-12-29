@@ -176,6 +176,7 @@ export class BatchItemCancelledError extends Error {
 }
 
 interface Waiter {
+  submissionId: string | null;
   readonly item: BatchLaneItem;
   readonly itemId: string;
   readonly customId: string;
@@ -231,7 +232,7 @@ export class BatchLane {
         if (this.#waiters.get(customId)?.item === item) this.#waiters.delete(customId);
         finish(value);
       };
-      this.#waiters.set(customId, { item, itemId, customId, resolve: settle(resolve), reject: settle(reject) });
+      this.#waiters.set(customId, { submissionId: plan.attempt.submissionId, item, itemId, customId, resolve: settle(resolve), reject: settle(reject) });
     });
     const abort = (): void => { void this.#cancelItem(customId); };
     item.signal.addEventListener("abort", abort, { once: true });
@@ -326,7 +327,7 @@ export class BatchLane {
       try { reconciliationSupport = this.options.driver(submission.endpointId).declaration.reconciliation; } catch { /* reported as unknown */ }
       const items = await Promise.all(members.map(async ({ itemId, customId }) => {
         const record = await this.#item(itemId);
-        const attempt = record?.attempts.find((candidate) => candidate.customId === customId);
+        const attempt = record?.attempts.find((candidate) => candidate.customId === customId && candidate.submissionId === submission.id);
         return { itemId, customId, activityId: record?.activityId ?? null, traceId: record?.traceId ?? null, attempt: attempt?.attempt ?? null, state: attempt?.state ?? "absent" as const,
           estimatedTokens: attempt?.estimatedTokens ?? null, reservationTransferred: attempt?.reservationTransferred ?? false, usage: attempt?.usage ?? null,
           cancelRequested: attempt?.cancelRequested ?? false, late: attempt?.late ?? false, error: attempt?.error ?? null };
@@ -431,7 +432,8 @@ export class BatchLane {
       // A crash while `prepared` is provably unsent; `sending` is persisted before any byte leaves.
       await this.#serial(async () => {
         await this.#saveSubmission(submission);
-        await this.#updateMembers(submission, (attempt) => ({ ...attempt, submissionId: id }));
+        await this.#updateMembers(submission, (attempt) => ({ ...attempt, submissionId: id }), "link");
+        for (const member of members) member.submissionId = id;
         await this.#saveSubmission({ ...submission, state: "sending", sentAt: this.#now() });
       });
     } catch (error) { for (const member of members) member.reject(error); return; }
@@ -575,9 +577,10 @@ export class BatchLane {
     for (const member of submission.members) {
       const record = await this.#item(member.itemId);
       if (record === null) throw new Error(`BATCH_ITEM_STATE_LOST:${member.itemId}`);
+      if (!record.attempts.some((attempt) => attempt.customId === member.customId && attempt.submissionId === id)) continue;
       const attempts = [];
       for (const attempt of record.attempts) {
-        if (attempt.customId !== member.customId || !["queued", "submitted"].includes(attempt.state)) { attempts.push(attempt); continue; }
+        if (attempt.submissionId !== id || attempt.customId !== member.customId || !["queued", "submitted"].includes(attempt.state)) { attempts.push(attempt); continue; }
         const result = byCustomId.get(member.customId);
         const usage = result?.outcome === "succeeded" ? driver.usage(result.body) : null;
         if (usage !== null && attempt.reservationId !== null) await this.options.budget.recordActual(record.activityId, usage, attempt.reservationId);
@@ -596,10 +599,10 @@ export class BatchLane {
   async #deliverMembers(submission: BatchSubmissionRecord): Promise<void> {
     for (const member of submission.members) {
       const waiter = this.#waiters.get(member.customId);
-      if (waiter === undefined) continue;
+      if (waiter?.submissionId !== submission.id) continue;
       try {
         const record = await this.#item(member.itemId);
-        const attempt = record?.attempts.find(({ customId }) => customId === member.customId);
+        const attempt = record?.attempts.find(({ customId, submissionId }) => customId === member.customId && submissionId === submission.id);
         if (attempt === undefined) throw new Error(`BATCH_ITEM_STATE_LOST:${member.itemId}`);
         waiter.resolve(await this.#resultOf(waiter.item, member.itemId, attempt));
       } catch (error) { waiter.reject(error); }
@@ -662,7 +665,7 @@ export class BatchLane {
     const submission = await this.#submission(id);
     if (submission.state !== "submitted" || submission.cancelRequestedAt !== null) return;
     for (const member of submission.members) {
-      const attempt = (await this.#item(member.itemId))?.attempts.find(({ customId }) => customId === member.customId);
+      const attempt = (await this.#item(member.itemId))?.attempts.find(({ customId, submissionId }) => customId === member.customId && submissionId === submission.id);
       if (attempt !== undefined && !attempt.cancelRequested && ["queued", "submitted"].includes(attempt.state)) return;
     }
     await this.#requestCancel(id, "all_items_cancelled");
@@ -698,17 +701,25 @@ export class BatchLane {
     return next;
   }
 
-  async #updateMembers(submission: BatchSubmissionRecord, update: (attempt: BatchAttemptRecord) => BatchAttemptRecord): Promise<void> {
+  async #updateMembers(submission: BatchSubmissionRecord, update: (attempt: BatchAttemptRecord) => BatchAttemptRecord, mode: "link" | "owned" = "owned"): Promise<void> {
     for (const member of submission.members) {
       const record = await this.#item(member.itemId);
       if (record === null) throw new Error(`BATCH_ITEM_STATE_LOST:${member.itemId}`);
-      await this.#saveItem({ ...record, attempts: record.attempts.map((attempt) => attempt.customId === member.customId ? update(attempt) : attempt) });
+      const target = record.attempts.find((attempt) => attempt.customId === member.customId);
+      if (mode === "link") {
+        // Initial preparation alone may claim an unlinked, queued attempt.
+        if (target?.submissionId !== null || target.state !== "queued") throw new Error(`BATCH_ITEM_NOT_AVAILABLE:${member.itemId}`);
+      } else if (target?.submissionId !== submission.id) continue;
+      await this.#saveItem({ ...record, attempts: record.attempts.map((attempt) => attempt === target ? update(attempt) : attempt) });
     }
   }
 
-  #hasWaiters(submission: BatchSubmissionRecord): boolean { return submission.members.some(({ customId }) => this.#waiters.has(customId)); }
+  #hasWaiters(submission: BatchSubmissionRecord): boolean { return submission.members.some(({ customId }) => this.#waiters.get(customId)?.submissionId === submission.id); }
   #rejectMembers(submission: BatchSubmissionRecord, error: unknown): void {
-    for (const member of submission.members) this.#waiters.get(member.customId)?.reject(error);
+    for (const member of submission.members) {
+      const waiter = this.#waiters.get(member.customId);
+      if (waiter?.submissionId === submission.id) waiter.reject(error);
+    }
   }
   /** Durable state could not be read; no waiter can be answered truthfully. */
   #rejectAll(error: unknown): void {

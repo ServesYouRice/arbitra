@@ -310,3 +310,52 @@ it("reconciles an unreadable creation acknowledgement after restart without a se
   await expect(env.lane().execute(item("audit/a"))).resolves.toMatchObject({ provenance: { providerJobId: "found" } });
   expect(creations).toBe(1);
 });
+
+describe("submission attempt ownership", () => {
+  async function interrupted() {
+    const env = environment();
+    const save = env.backend.save.bind(env.backend);
+    const second = BatchLane.itemIdFor("audit/b");
+    env.backend.save = async (key, value) => {
+      if (key === "item/" + second && (value as BatchItemRecord).attempts[0]?.submissionId) throw new Error("interrupted link");
+      await save(key, value);
+    };
+    const firstLane = env.lane();
+    const results = await Promise.allSettled(["audit/a", "audit/b"].map((id) => firstLane.execute(item(id))));
+    expect(results.map(({ status }) => status)).toEqual(["rejected", "rejected"]);
+    env.backend.save = save;
+    const [old] = await env.lane().submissions();
+    if (!old || old.state !== "prepared") throw new Error("expected partial preparation");
+    expect((await env.lane().item("audit/a"))?.attempts[0]?.submissionId).toBe(old.id);
+    expect((await env.lane().item("audit/b"))?.attempts[0]?.submissionId).toBeNull();
+    env.driver.onSubmit = async () => { throw new BatchRequestError("NETWORK", "lost reply", "unknown", true); };
+    await expect(env.lane().execute(item("audit/b"))).rejects.toBeInstanceOf(BatchSubmissionUncertainError);
+    const before = await env.lane().item("audit/b");
+    expect(before?.attempts[0]?.submissionId).toEqual(expect.any(String));
+    expect(before?.attempts[0]?.submissionId).not.toBe(old.id);
+    return { env, old, before };
+  }
+
+  it("releases only owned links after interrupted preparation", async () => {
+    const { env, before } = await interrupted();
+    await env.lane().reconcile();
+    expect(await env.lane().item("audit/b")).toEqual(before);
+    expect((await env.lane().item("audit/a"))?.attempts[0]?.submissionId).toBeNull();
+    await expect(env.lane().execute(item("audit/b"))).rejects.toBeInstanceOf(BatchSubmissionUncertainError);
+    expect(env.driver.submits).toHaveLength(1);
+    env.driver.onSubmit = async () => ({ providerJobId: "job-a" });
+    await expect(env.lane().execute(item("audit/a"))).resolves.toMatchObject({ provenance: { providerJobId: "job-a" } });
+    expect(env.driver.submits.flatMap(({ items }) => items).filter(({ customId }) => customId === before?.attempts[0]?.customId)).toHaveLength(1);
+  });
+
+  it.each(["not_submitted", "abandon", "provider_job"] as const)("ignores a foreign attempt during %s resolution and collection", async (decision) => {
+    const { env, old, before } = await interrupted();
+    const stale: BatchSubmissionRecord = { ...old, state: "uncertain" };
+    await env.backend.save("submission/" + stale.id, stale);
+    await env.lane().resolveUncertain(stale.id, BatchLane.versionOf(stale),
+      decision === "provider_job" ? { decision, providerJobId: "job-old" } : { decision }, "operator");
+    if (decision === "provider_job") await env.lane().reconcile();
+    expect(await env.lane().item("audit/b")).toEqual(before);
+    expect(env.driver.submits).toHaveLength(1);
+  });
+});
