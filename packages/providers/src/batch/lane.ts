@@ -615,7 +615,7 @@ export class BatchLane {
           ? { code: "BATCH_RESULT_MISSING", message: "No result line for this item" }
           : { code: state, message: `Batch ${state} without a result for this item` });
         attempts.push({ ...attempt, state, body: result?.outcome === "succeeded" ? result.body : null, error, usage,
-          late: attempt.cancelRequested && state === "succeeded" });
+          late: state === "succeeded" && (attempt.cancelRequested || submission.cancelRequestedAt !== null) });
       }
       await this.#saveItem({ ...record, attempts });
     }

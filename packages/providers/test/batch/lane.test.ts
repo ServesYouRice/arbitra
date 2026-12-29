@@ -251,7 +251,7 @@ describe("batch lane", () => {
     expect(submission).toMatchObject({ state: "submitted", cancelReason: "deadline", providerStatus: "in_progress" });
     // Re-invocation attaches to the same job instead of submitting again.
     env.driver.onStatus = async () => ({ ended: true, providerStatus: "ended", jobFailure: null });
-    await expect(env.lane().execute(item("audit/a"))).resolves.toMatchObject({ provenance: { late: false, providerJobId: "job-1" } });
+    await expect(env.lane().execute(item("audit/a"))).resolves.toMatchObject({ provenance: { late: true, providerJobId: "job-1" } });
     expect(env.driver.submits).toHaveLength(1);
   });
 
@@ -686,4 +686,18 @@ it("does not retry cancellation during reconciliation while a resumed waiter is 
   resume();
   await expect(result).resolves.toMatchObject({ provenance: { providerJobId: "job-1" } });
   expect(env.driver.cancels).toEqual(["job-1"]);
+});
+
+it("persists deadline lateness through reconciliation, inspection and delivery without an item abort", async () => {
+  const env = environment();
+  env.driver.onStatus = async () => ({ ended: false, providerStatus: "running", jobFailure: null });
+  await expect(env.lane().execute(item("audit/a", { settings: { ...settings, maximumWaitMs: 500 } })))
+    .rejects.toMatchObject({ code: "BATCH_DEADLINE_EXCEEDED" });
+  env.driver.onStatus = async () => ({ ended: true, providerStatus: "ended", jobFailure: null });
+  await env.lane().reconcile();
+  const expected = { state: "succeeded", late: true, cancelRequested: false };
+  expect((await env.lane().item("audit/a"))?.attempts[0]).toMatchObject(expected);
+  expect((await env.lane().view())[0]?.items[0]).toMatchObject(expected);
+  await expect(env.lane().execute(item("audit/a"))).resolves.toMatchObject({ provenance: { late: true } });
+  expect(env.driver.submits).toHaveLength(1);
 });
