@@ -201,17 +201,26 @@ export class WorkflowRunner {
         const node = required(plan.nodes.get(nodeId), `Unknown node ${nodeId}`);
         const id = required(plan.activityIds.get(nodeId), `Missing activity id for ${nodeId}`);
         const wasCompleted = projection.completed.has(id);
-        const stage = wasCompleted ? undefined : this.#options.stageState?.(node);
-        if (stage !== undefined && stage !== currentState()) await append({ t: "run_transition", runId: config.runId, state: stage });
+        const enterStage = async (): Promise<void> => {
+          const stage = this.#options.stageState?.(node);
+          if (stage !== undefined && stage !== currentState()) await append({ t: "run_transition", runId: config.runId, state: stage });
+        };
+        if (!wasCompleted) await enterStage();
         await append({ t: "node_dispatched", runId: config.runId, nodeId, activityId: id });
         const inputs = new Map(required(plan.predecessors.get(nodeId), "Missing predecessors")
           .map((predecessor) => [predecessor, outputs.get(predecessor)] as const));
         const executor = this.#options.executors[node.kind];
         if (executor === undefined) throw new Error(`No executor registered for ${node.kind} node ${node.id}`);
-        const output = await runtime.activity(id, async () => executor({ runId: config.runId, node, inputs, signal: cancellation.signal }));
+        let executed = false;
+        const output = await runtime.activity(id, async () => {
+          // A completed journal entry may refer to an artifact that no longer exists.
+          if (wasCompleted) await enterStage();
+          executed = true;
+          return executor({ runId: config.runId, node, inputs, signal: cancellation.signal });
+        });
         outputs.set(nodeId, output);
         pending.delete(nodeId);
-        await append({ t: "node_completed", runId: config.runId, nodeId, activityId: id, replayed: wasCompleted });
+        await append({ t: "node_completed", runId: config.runId, nodeId, activityId: id, replayed: !executed });
       }));
       const failure = settled.find((item): item is PromiseRejectedResult => item.status === "rejected");
       if (failure !== undefined && !cancellation.cancelled) throw failure.reason;

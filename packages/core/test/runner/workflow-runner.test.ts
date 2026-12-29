@@ -269,3 +269,35 @@ class MemoryArtifacts {
     return this.values.get(ref.hash) as T;
   }
 }
+
+it.each([0, 1, 2])("records actual discovery execution on resume with %i missing results", async (missing) => {
+  const storage = new MemoryRuntimeStorage();
+  const first = createRunner(storage, async ({ node }) => {
+    if (node.id === "plan") throw new Error("interrupt");
+    return node.id;
+  }, phaseOf);
+  expect(await first.start(stagedGraph(), { runId: "recovery", concurrencyLimit: 2 }).result).toBe("FAILED");
+  const finders = ["find-a", "find-b"];
+  const removed = finders.slice(0, missing);
+  for (const [hash, value] of storage.artifacts.values) if (removed.includes(String(value))) storage.artifacts.values.delete(hash);
+  const start = storage.records.length;
+  const executions: string[] = [];
+  const during: string[] = [];
+  const resumed = createRunner(storage, async ({ node }) => {
+    executions.push(node.id);
+    during.push(...storage.records.slice(start).flatMap((event) => event.t === "run_transition" ? [event.state] : []).slice(-1));
+    return node.id;
+  }, phaseOf).resume("recovery");
+  expect(await resumed.result).toBe("COMPLETED");
+  const records = storage.records.slice(start);
+  // Parallel finders can start in either order. Planning follows both.
+  expect(executions.at(-1)).toBe("plan");
+  expect(executions.slice(0, -1).sort()).toEqual(removed);
+  expect(during).toEqual([...removed.map(() => "DISCOVERY_RUNNING"), "PLANNING"]);
+  expect(records.flatMap((event) => event.t === "run_transition" ? [event.state] : []))
+    .toEqual(["CREATED", ...(missing === 0 ? [] : ["DISCOVERY_RUNNING"]), "PLANNING", "COMPLETED"]);
+  for (const id of finders) {
+    const events = records.filter((event) => "nodeId" in event && event.nodeId === id);
+    expect(events).toMatchObject([{ t: "node_dispatched" }, { t: "node_completed", replayed: !removed.includes(id) }]);
+  }
+});

@@ -116,3 +116,12 @@ describe("a run's progress, read from its records", () => {
     expect(progress.tokens).toEqual({ used: 0, callsWithoutUsage: 0, limit: null });
   });
 });
+
+it("counts both execution intervals after artifact recovery but excludes a later replay", () => {
+  const events = [state("CREATED", 0), dispatched("auditor-a", 1), completed("auditor-a", 3), state("FAILED", 4),
+    state("CREATED", 10), dispatched("auditor-a", 11), state("DISCOVERY_RUNNING", 11), completed("auditor-a", 14), state("FAILED", 15),
+    state("CREATED", 20), dispatched("auditor-a", 21), completed("auditor-a", 22, true), state("COMPLETED", 23)];
+  expect(timeline(events, ["auditor-a"], "COMPLETED", false).stages[0]).toMatchObject({
+    status: "done", elapsedMs: 5 * 60_000, startedAt: at(1), endedAt: at(14),
+  });
+});
