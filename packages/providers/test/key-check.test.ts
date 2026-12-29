@@ -90,3 +90,24 @@ it("removes opaque keys before the provider message cutoff at every overlap", as
   expect(await check(503, key + " and " + key)).toBe("HTTP 503: <redacted> and <redacted>");
   expect(await check(401, "unknown account")).toBe("unknown account");
 });
+
+describe("models metadata permissions", () => {
+  for (const [transport, ids] of [["openai-chat", ["one", "two"]], ["anthropic-messages", []], ["gemini-native", ["one"]]] as const) {
+    it("distinguishes permission and authentication for " + transport, async () => {
+      for (const status of [403, 401]) {
+        const http = client(() => json(status, { error: { message: "denied " + KEY } }));
+        const result = await checkApiKey({ ...anthropic, transport }, ids, { credential, client: http });
+        expect(result).toMatchObject({ state: status === 403 ? "unchecked" : "refused", models: ids.map((modelId) => ({ modelId, known: null })) });
+        if (status === 403) expect(result?.detail).toMatch(/^HTTP 403/u);
+        expect(JSON.stringify(result)).not.toContain(KEY);
+        expect(http.requests.map(({ method }) => method)).toEqual(["GET"]);
+      }
+    });
+  }
+  it("continues after a forbidden model", async () => {
+    const http = client(({ url }) => url.endsWith("/one") ? json(403, {}) : json(200, {}));
+    expect(await checkApiKey(anthropic, ["one", "two"], { credential, client: http })).toMatchObject({
+      state: "accepted", models: [{ known: null }, { known: true }],
+    });
+  });
+});

@@ -432,6 +432,18 @@ describe("public runtime preflight", () => {
     expect(report.apiKeys?.map(({ endpointId, state, models }) => ({ endpointId, state, known: models.map(({ known }) => known) }))).toEqual([
       { endpointId: "anthropic", state: "accepted", known: [false] }, { endpointId: "gemini", state: "accepted", known: [true] }, { endpointId: "openai", state: "accepted", known: [true] }]);
   });
+
+  it("keeps preflight ready when only models metadata is forbidden", async () => {
+    const root = await repository();
+    const config = mutable(await template("audit-mixed-providers"));
+    for (const [id, modelId] of [["auditor-a", "gpt-5.5"], ["auditor-b", "claude-opus-9"], ["auditor-c", "gemini-3-pro"]] as const) {
+      Object.assign((config.models as Record<string, object>)[id] ?? {}, { modelId, family: modelId });
+    }
+    const keyCheckClient = { send: async () => ({ status: 403, headers: {}, body: {} }) };
+    const report = await new Orchestrator({ repository: root, providerOptions: { credential: () => "metadata-only-fixture" }, keyCheckClient }).preflight(config);
+    expect(report).toMatchObject({ valid: true, ready: true });
+    expect(report.diagnostics.map(({ code, severity }) => [code.split(":")[0], severity])).toEqual(Array(3).fill(["PROVIDER_KEY_UNCHECKED", "warning"]));
+  });
 });
 
 describe("advisor preflight", () => {

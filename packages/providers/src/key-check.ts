@@ -5,9 +5,9 @@ import { geminiNativeCodec } from "./transports/gemini-native.js";
 
 /**
  * Whether an API key endpoint will take a run's calls, asked before the run starts and without a generation: the
- * provider's models route, which costs nothing. `accepted`: the provider answered with the key; `refused`: it refused
+ * provider's models route, which costs nothing. `accepted`: the provider answered with the key; `refused`: HTTP 401 or an explicit invalid-key response rejected
  * the key; `missing`: the variable is not set, so nothing was asked; `unchecked`: the provider could not be reached or
- * gave another answer, so the first call will tell. Each model is `known` when the provider lists it for this key,
+ * denied metadata access (HTTP 403) or gave another inconclusive answer. Each model is `known` when the provider lists it for this key,
  * `false` when it says it has no such model, and null when that was not learnt.
  *
  * The models route proves the key and the model name only: it does not prove the account has credit, or that the
@@ -41,7 +41,7 @@ interface Route {
 }
 
 const bearer = (key: string) => ({ authorization: `Bearer ${key}` });
-const authRefused = ({ status }: HttpResponse) => status === 401 || status === 403;
+const authRefused = ({ status }: HttpResponse) => status === 401;
 const ROUTES: Readonly<Record<string, Route>> = {
   "anthropic-messages": { headers: anthropicMessagesCodec.authHeaders, ask: { kind: "each", path: (modelId) => `models/${encodeURIComponent(modelId)}` }, refused: authRefused },
   "gemini-native": { headers: geminiNativeCodec.authHeaders, ask: { kind: "each", path: (modelId) => `models/${encodeURIComponent(modelId.replace(/^models\//u, ""))}` },
