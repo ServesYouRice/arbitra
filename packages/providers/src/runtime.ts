@@ -1,5 +1,5 @@
 import { providerErrorDetail } from "./transports/json-transport.js";
-import { leftProcessesRunning, TransportError, withStreamTrace, type ProviderTransport, type StreamTrace, type TransportRequest, type TransportResponse } from "./transport-contract.js";
+import { leftProcessesRunning, TransportError, withStreamTrace, withUsage, type ProviderTransport, type StreamTrace, type TransportRequest, type TransportResponse } from "./transport-contract.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { RateLimitScheduler, type SchedulerLease } from "./scheduler.js";
 import { ContinuationStateStore } from "./continuation/store.js";
@@ -272,8 +272,9 @@ async function sendWithTimeout(transport: ProviderTransport, request: TransportR
   const timeout = new Promise<never>((_resolve, reject) => { rejectTimeout = reject; });
   const cancelTimeout = timer.timeout(milliseconds, () => {
     timedOut = true;
-    controller.abort("timeout");
+    // Queue the timeout first: an abort listener can synchronously resolve the send.
     rejectTimeout(new TransportError("TIMEOUT", `Provider stage timed out after ${milliseconds}ms`, true));
+    controller.abort("timeout");
   });
   let sent: Promise<TransportResponse> | undefined;
   try {
@@ -298,12 +299,20 @@ async function timedOutSend(sent: Promise<TransportResponse>, milliseconds: numb
   let cancelWait: () => void = () => {};
   const waited = new Promise<typeof STILL_RUNNING>((resolve) => { cancelWait = timer.timeout(STOP_AFTER_TIMEOUT_MS, () => resolve(STILL_RUNNING)); });
   try {
-    const outcome = await Promise.race([sent.then(() => null, (error: unknown) => error), waited, cancelled]);
-    if (leftProcessesRunning(outcome)) return outcome;
+    const settled = sent.then((response) => ({ response }), (error: unknown) => ({ error }));
+    const outcome = await Promise.race([settled, waited, cancelled]);
     if (outcome === STILL_RUNNING) return new TransportError("TIMEOUT", `Provider stage timed out after ${milliseconds}ms, and the call had not stopped ${STOP_AFTER_TIMEOUT_MS}ms after it was cancelled`, false);
-    const stopped = new TransportError("TIMEOUT", `Provider stage timed out after ${milliseconds}ms`, true);
-    // The stopped send's trace says whether anything was arriving when the time ran out.
-    return outcome instanceof TransportError && outcome.stream !== null ? withStreamTrace(stopped, outcome.stream) : stopped;
+    const message = `Provider stage timed out after ${milliseconds}ms`;
+    if ("response" in outcome) {
+      const { usage } = outcome.response;
+      return withUsage(new TransportError("TIMEOUT", message, true), usage.inputTokens === null || usage.outputTokens === null ? null : usage);
+    }
+    const { error } = outcome;
+    if (leftProcessesRunning(error)) return error;
+    if (!(error instanceof TransportError)) return new TransportError("TIMEOUT", message, true);
+    if (["QUOTA", "AUTH", "INVALID_REQUEST", "OUTPUT_LIMIT", "RATE_LIMIT"].includes(error.code)) return error;
+    const stopped = new TransportError("TIMEOUT", message, true, error.retryAfterMs, error.evidence, null, error.usage);
+    return error.stream === null ? stopped : withStreamTrace(stopped, error.stream);
   } finally { cancelWait(); }
 }
 function validateContext(value: ProviderInvocationContext): void {

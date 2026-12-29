@@ -351,3 +351,49 @@ it.each(["scheduler admission", "usage recording", "continuation saving"])("pres
   expect(reservation?.settlement?.kind).toBe(admission ? "released" : undefined);
   expect(reservation?.usage).toEqual(step === "continuation saving" ? successfulResponse().usage : null);
 });
+
+describe("settlement after a stage timeout", () => {
+  const usage = successfulResponse().usage;
+  const stream = { startedAt: "2026-01-01T00:00:00Z", stoppedAt: "2026-01-01T00:00:01Z", events: 0, lastEventAt: null, lastEventType: null, stderrTail: "" };
+  function late(outcome: TransportResponse | Error, immediate = false) {
+    const budget = new DurableTokenBudget(1000, { async load() { return null; }, async save() {} });
+    const traces = vi.fn();
+    const limits = scheduler();
+    const hint = vi.spyOn(limits, "respectRetryAfter");
+    const transport: ProviderTransport = { id: "fixture", send: (_request, signal) => new Promise((resolve, reject) => {
+      const finish = () => outcome instanceof Error ? reject(outcome) : resolve(outcome);
+      signal.addEventListener("abort", () => immediate ? finish() : queueMicrotask(finish), { once: true });
+    }) };
+    const runtime = new ProviderInvocationRuntime({ transports: { fixture: transport }, scheduler: limits, budget,
+      continuation: new ContinuationStateStore({ async save() {}, async load() { return null; } }, { enabled: false, now: () => 0 }),
+      traces: { record: traces }, timer: stageTimer() });
+    return { invoke: runtime.invoke(request(), context({ timeoutMs: 20 })), budget, traces, hint };
+  }
+
+  it.each([true, false])("charges a complete late answer without accepting it (immediate %s)", async (immediate) => {
+    const f = late(successfulResponse(), immediate);
+    await expect(f.invoke).rejects.toMatchObject({ causeCode: "TIMEOUT" });
+    expect((await f.budget.snapshot()).reservations[0]?.usage).toEqual(usage);
+    expect(f.traces).toHaveBeenCalledWith(expect.objectContaining({ errorCode: "TIMEOUT", usage }));
+  });
+
+  it.each(["QUOTA", "AUTH", "INVALID_REQUEST", "OUTPUT_LIMIT", "RATE_LIMIT"] as const)("keeps a late %s", async (code) => {
+    const f = late(new TransportError(code, "terminal", code === "RATE_LIMIT", 3000, undefined, stream, usage));
+    await expect(f.invoke).rejects.toMatchObject({ causeCode: code, ...(code === "QUOTA" ? { name: "ProviderUsageLimitError", retryAfterMs: 3000 } : {}) });
+    expect(f.traces).toHaveBeenCalledWith(expect.objectContaining({ errorCode: code, usage, stream }));
+    if (code === "RATE_LIMIT") expect(f.hint).toHaveBeenCalledWith("provider", 3000);
+  });
+
+  it("keeps cancellation evidence and the stream summary on a timeout", async () => {
+    const f = late(new TransportError("CANCELLED", "aborted", false, null, noUsage("not_dispatched"), stream));
+    await expect(f.invoke).rejects.toThrow("stream: no event");
+    expect(f.traces).toHaveBeenCalledWith(expect.objectContaining({ errorCode: "TIMEOUT", released: "not_dispatched", stream }));
+  });
+
+  it("keeps billed usage on a nonterminal error and treats ordinary exceptions as timeouts", async () => {
+    const f = late(new TransportError("HTTP", "aborted", false, null, undefined, stream, usage));
+    await expect(f.invoke).rejects.toMatchObject({ causeCode: "TIMEOUT" });
+    await expect(late(new Error("aborted")).invoke).rejects.toMatchObject({ causeCode: "TIMEOUT" });
+    expect((await f.budget.snapshot()).reservations[0]?.usage).toEqual(usage);
+  });
+});
