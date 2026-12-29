@@ -1,9 +1,10 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CliExecutable } from "@arbitra/providers/transports/cli/discovery.js";
 import { listCliModels, type CliModel } from "@arbitra/providers/transports/cli/models.js";
 import { probeCliReadiness, type CliProbe } from "@arbitra/providers/transports/cli/probe.js";
+import { runCliCommand } from "@arbitra/providers/transports/cli/transport.js";
 import { CLI_TRANSPORT_SUPPORT } from "@arbitra/providers/transports/cli/support.js";
 
 /** One subscription CLI as this machine has it, in words a tester can act on. */
@@ -57,13 +58,13 @@ export function arbitraBuild(root: string): string | null {
 export type ModelLister = (transport: string, executable: CliExecutable, lookup: (name: string) => string | undefined) => Promise<readonly CliModel[] | null>;
 
 /** Asks each CLI for its own list, without a model call. `agy models` prints one model a line, its ID and name split by a tab. */
-const cliModels: ModelLister = (transport, executable, lookup) => transport !== "antigravity-cli" ? listCliModels(transport, executable, { lookup }) : new Promise((resolve) => {
-  execFile(executable.path, ["models"], { encoding: "utf8", windowsHide: true, timeout: 20_000 }, (error, stdout) => {
-    if (error !== null) { resolve(null); return; }
-    resolve(stdout.split(/\r?\n/u).map((line) => line.split("\t")).filter((parts): parts is [string, string] => parts.length >= 2 && /^[\w.-]+$/u.test(parts[0] ?? ""))
-      .map(([id, name]) => ({ id, name: name.trim() })));
-  });
-});
+const cliModels: ModelLister = async (transport, executable, lookup) => {
+  if (transport !== "antigravity-cli") return listCliModels(transport, executable, { lookup });
+  const result = await runCliCommand(executable, ["models"], { lookup });
+  if (result.stopped !== null || result.exitCode !== 0 || !result.treeTerminated) return null;
+  return result.stdout.split(/\r?\n/u).map((line) => line.split("\t")).filter((parts): parts is [string, string] => parts.length >= 2 && /^[\w.-]+$/u.test(parts[0] ?? ""))
+    .map(([id, name]) => ({ id, name: name.trim() }));
+};
 
 const API_KEYS = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"] as const;
 
