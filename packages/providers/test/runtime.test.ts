@@ -1,3 +1,4 @@
+import { GeminiNativeTransport } from "../src/transports/gemini-native.js";
 import { AWAKE_SETTLE_MS, SuspendMonitor } from "../src/suspend.js";
 import { claudeCodeDialect } from "../src/transports/cli/dialects.js";
 import { classifyCliFailure } from "../src/transports/cli/classify.js";
@@ -396,4 +397,20 @@ describe("settlement after a stage timeout", () => {
     await expect(late(new Error("aborted")).invoke).rejects.toMatchObject({ causeCode: "TIMEOUT" });
     expect((await f.budget.snapshot()).reservations[0]?.usage).toEqual(usage);
   });
+});
+
+it("charges and retries a failed Gemini generation within the attempt limit", async () => {
+  let calls = 0;
+  const transport = new GeminiNativeTransport({ endpoint: "https://gemini.example", apiKeyEnv: "TEST_KEY" }, { async send() {
+    calls++;
+    return { status: 200, headers: {}, body: { candidates: [{ finishReason: "OTHER", content: { parts: [{ text: "partial" }] } }],
+      usageMetadata: { promptTokenCount: 30, candidatesTokenCount: 8 } } };
+  } }, () => "fixture");
+  const budget = new DurableTokenBudget(1000, { async load() { return null; }, async save() {} });
+  const runtime = new ProviderInvocationRuntime({ transports: { fixture: transport }, scheduler: scheduler(), budget,
+    continuation: new ContinuationStateStore({ async save() {}, async load() { return null; } }, { enabled: false, now: () => 0 }),
+    traces: { record() {} }, timer: { timeout: () => () => {}, sleep: async () => {} } });
+  await expect(runtime.invoke(request(), context({ maximumRetries: 1 }))).rejects.toMatchObject({ attempts: 2, causeCode: "MALFORMED_RESPONSE" });
+  expect(calls).toBe(2);
+  expect((await budget.snapshot()).reservations.map((entry) => entry.usage)).toMatchObject([{ inputTokens: 30, outputTokens: 8 }, { inputTokens: 30, outputTokens: 8 }]);
 });

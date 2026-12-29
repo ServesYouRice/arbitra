@@ -362,3 +362,24 @@ describe("provider round-trip state on tool calls", () => {
     expect((compatible.requests[1]?.body as { messages: { tool_calls?: unknown[] }[] }).messages[1]?.tool_calls?.[0]).toMatchObject({ id: "c2", extra_content: extra });
   });
 });
+
+describe("Gemini finish reasons", () => {
+  const partial = { parts: [{ text: "unfinished" }] };
+  const answer = (finishReason: string | undefined, content?: unknown) => http(200, {
+    candidates: [{ finishReason, content }], usageMetadata: { promptTokenCount: 30, candidatesTokenCount: 8 },
+  });
+  for (const [reason, retryable] of [["MALFORMED_FUNCTION_CALL", true], ["UNEXPECTED_TOOL_CALL", true], ["OTHER", true], ["LANGUAGE", false], ["NEW_REASON", false]] as const) {
+    it.each([undefined, {}, partial])("rejects " + reason + " with content %j", async (content) => {
+      const transport = factory(GeminiNativeTransport)(new ScriptedHttpClient([answer(reason, content)]));
+      await expect(transport.send(request(), signal())).rejects.toMatchObject({ code: "MALFORMED_RESPONSE", retryable,
+        message: expect.stringContaining(reason), usage: { inputTokens: 30, outputTokens: 8 } });
+    });
+  }
+  it("preserves normal stops, absent reasons, output limits and refusals", async () => {
+    const safety = ["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY"];
+    const transport = factory(GeminiNativeTransport)(new ScriptedHttpClient([answer("STOP", partial), answer(undefined, partial), answer("MAX_TOKENS", partial), ...safety.map((reason) => answer(reason))]));
+    for (let i = 0; i < 2; i++) expect((await transport.send(request(), signal())).text).toBe("unfinished");
+    await expect(transport.send(request(), signal())).rejects.toMatchObject({ code: "OUTPUT_LIMIT" });
+    for (const reason of safety) expect((await transport.send(request(), signal())).refusal).toBe(reason);
+  });
+});

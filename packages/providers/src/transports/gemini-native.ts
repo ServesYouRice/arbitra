@@ -1,5 +1,7 @@
-import type { HttpClient, TransportConfiguration } from "../transport-contract.js";
+import { TransportError, type HttpClient, type TransportConfiguration } from "../transport-contract.js";
 import { JsonProtocolTransport, assertOutputComplete, array, number, object, response, string, type ProtocolCodec } from "./json-transport.js";
+
+const RETRYABLE_FINISH_REASONS = new Set(["MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "OTHER"]);
 
 export const geminiNativeCodec: ProtocolCodec = {
   id: "gemini-native", path: (request) => {
@@ -33,6 +35,10 @@ export const geminiNativeCodec: ProtocolCodec = {
     const finishReason = string(candidate["finishReason"]);
     assertOutputComplete(finishReason === "MAX_TOKENS");
     const refusal = blocked ? blockReason : ["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY"].includes(finishReason ?? "") ? string(candidate["finishMessage"]) ?? finishReason : null;
+    if (refusal === null && finishReason !== null && finishReason !== "STOP") {
+      const reason = finishReason.slice(0, 64).replace(/[^a-z0-9_-]/giu, "_");
+      throw new TransportError("MALFORMED_RESPONSE", "Gemini generation stopped with finish reason " + reason, RETRYABLE_FINISH_REASONS.has(finishReason));
+    }
     const content = object(candidate["content"] ?? (refusal === null ? undefined : {}), "candidate content"); let text: string | null = null; const calls = [];
     for (const item of array(content["parts"])) {
       const part = object(item, "candidate part");
