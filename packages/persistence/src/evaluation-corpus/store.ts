@@ -16,7 +16,7 @@ import { ArtifactStore, contentAddress, type ArtifactFileSystem, type ArtifactRe
 import { canonicalJson } from "../canonical-json.js";
 import { DEFAULT_FSYNC_POLICY, fsync, type FsyncPolicy, type Fsyncable } from "../fsync.js";
 import { summarizeIndependence, summarizeOutcomes, type CorpusAggregateQuery, type IndependenceSummary, type OutcomeSummary } from "./query.js";
-import { buildCorpusReport, redactDeep, type CorpusRedactor, type CorpusReport } from "./report.js";
+import { buildCorpusReport, orderedForComparison, redactDeep, type CorpusRedactor, type CorpusReport } from "./report.js";
 import {
   CorpusState,
   CorpusView,
@@ -293,7 +293,7 @@ export class EvaluationCorpusStore {
 
   /**
    * Rebuild an exported report from the journal prefix and ground-truth artifacts it
-   * was computed from, and require byte equality with the saved artifact. Later
+   * was computed from, and compare values after normalizing legacy report ordering. Later
    * adjudications do not alter the rebuilt report; they are listed as superseded.
    */
   async reconstructReport(ref: ArtifactRef, redactor: CorpusRedactor): Promise<ReconstructedCorpusReport> {
@@ -305,7 +305,7 @@ export class EvaluationCorpusStore {
       const prefixDigest = await this.#prefixDigest(entry.asOfBatch);
       if (saved.journalPrefixDigest !== prefixDigest) throw new CorpusReportMismatchError("CORPUS_REPORT_HISTORY_CHANGED", `journal prefix through batch ${entry.asOfBatch} no longer matches the report`);
       const rebuilt = buildCorpusReport(new CorpusView(state, entry.asOfBatch), entry.query, prefixDigest, redactor);
-      if (canonicalJson(rebuilt) !== canonicalJson(saved)) throw new CorpusReportMismatchError("CORPUS_REPORT_RECONSTRUCTION_MISMATCH", "saved report differs from the report rebuilt from its journal prefix");
+      if (canonicalJson(orderedForComparison(rebuilt)) !== canonicalJson(orderedForComparison(saved))) throw new CorpusReportMismatchError("CORPUS_REPORT_RECONSTRUCTION_MISMATCH", "saved report differs from the report rebuilt from its journal prefix");
       if (redactDeep(saved, redactor).count !== 0) throw new CorpusReportMismatchError("CORPUS_REPORT_CONTAINS_UNREDACTED_SECRET", ref.relativePath);
       const current = new Map(new CorpusView(state, state.batches).entries(entry.query.corpus, entry.query.runIds)
         .map((value) => [observationKey(value.original.corpus, value.original.runId, value.original.findingId), value.judgmentVersion]));

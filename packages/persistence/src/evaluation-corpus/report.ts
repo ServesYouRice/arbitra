@@ -41,6 +41,21 @@ export interface CorpusReport {
   readonly redaction: { readonly version: string; readonly count: number };
 }
 
+function compareId(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+type TruthKey = Pick<CorpusReport["groundTruth"][number], "groundTruthId" | "version">;
+const compareTruth = (left: TruthKey, right: TruthKey) =>
+  compareId(left.groundTruthId, right.groundTruthId) || left.version - right.version;
+const compareObservation = (left: CorpusReportObservation, right: CorpusReportObservation) =>
+  compareId(left.runId, right.runId) || compareId(left.findingId, right.findingId);
+
+/** Older writers used the host locale for these two lists. Preserve every other array's order. */
+export function orderedForComparison(report: CorpusReport): CorpusReport {
+  return { ...report, groundTruth: [...report.groundTruth].sort(compareTruth), observations: [...report.observations].sort(compareObservation) };
+}
+
 /** Build the redacted report deterministically from a committed view. */
 export function buildCorpusReport(view: CorpusView, query: CorpusReportQuery, journalPrefixDigest: string, redactor: CorpusRedactor): CorpusReport {
   const aggregate = { runIds: query.runIds, groupBy: query.groupBy };
@@ -53,7 +68,7 @@ export function buildCorpusReport(view: CorpusView, query: CorpusReportQuery, jo
     return run;
   });
   const truthKeys = [...new Map(runs.flatMap(({ groundTruth }) => groundTruth === null ? [] : [[`${groundTruth.groundTruthId}@${groundTruth.version}`, groundTruth] as const])).values()]
-    .sort((left, right) => left.groundTruthId.localeCompare(right.groundTruthId) || left.version - right.version);
+    .sort(compareTruth);
   const groundTruth = truthKeys.map(({ groundTruthId, version }) => {
     const entry = view.groundTruth(groundTruthId, version);
     if (entry === null) throw new Error(`CORPUS_GROUND_TRUTH_MISSING:${groundTruthId}@${version}`);
@@ -74,7 +89,7 @@ export function buildCorpusReport(view: CorpusView, query: CorpusReportQuery, jo
         adjudicator: latest.adjudicator, rationale: latest.rationale, adjudicatedAt: latest.adjudicatedAt, groundTruthItem: latest.groundTruthItem,
       },
     };
-  }).sort((left, right) => left.runId.localeCompare(right.runId) || left.findingId.localeCompare(right.findingId));
+  }).sort(compareObservation);
 
   const unredacted = {
     schemaVersion: 1 as const, kind: "arbitra.evaluation-corpus-report" as const,

@@ -2,12 +2,13 @@ import { appendFile, mkdir, mkdtemp, open, readFile, readdir, rm, truncate, writ
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CorpusAdjudication, EvaluationRunProvenance, GroundTruthVersion } from "@arbitra/schemas/evaluation-corpus.js";
 
 import { canonicalJson } from "../../src/canonical-json.js";
 import { IncomparableCorpusAggregationError } from "../../src/evaluation-corpus/query.js";
+import * as reports from "../../src/evaluation-corpus/report.js";
 import type { CorpusRedactor } from "../../src/evaluation-corpus/report.js";
 import { CorpusIdentityConflictError } from "../../src/evaluation-corpus/state.js";
 import {
@@ -303,3 +304,57 @@ describe("durable evaluation corpus", () => {
 });
 
 function never(): never { throw new Error("fixture missing"); }
+
+describe("corpus report ordering", () => {
+  const request = { corpus: "real_world_outcomes", groupBy: ["groundTruth"] } as const;
+  async function fixture() {
+    const root = await makeRoot();
+    const store = storeAt(root);
+    const ids = ["ch", "d"];
+    await store.import({
+      groundTruth: ids.map((groundTruthId) => ({ ...truthV1, groundTruthId })),
+      runs: ids.map((id) => run(id, { groundTruth: { groundTruthId: id, version: 1 } })),
+      observations: ids.flatMap((runId) => ids.map((findingId) => ({
+        corpus: "real_world_outcomes" as const, runId, findingId, outcome: "fixed" as const, costUsd: 1, latencyMs: 10,
+      }))),
+    });
+    return { root, store };
+  }
+
+  it("exports identical bytes under English and Czech collation", async () => {
+    const { root, store } = await fixture();
+    const original = String.prototype.localeCompare;
+    const outputs = [];
+    for (const locale of ["en", "cs"]) {
+      const collator = new Intl.Collator(locale);
+      try {
+        String.prototype.localeCompare = function (other) { return collator.compare(String(this), other); };
+        const { ref } = await store.exportReport(request, redactor);
+        outputs.push(await readFile(join(root, ref.relativePath), "utf8"));
+      } finally { String.prototype.localeCompare = original; }
+    }
+    expect(outputs[1]).toBe(outputs[0]);
+  });
+
+  it.each(["legacy", "changed", "missing", "added"])("verifies a %s report after restart", async (kind) => {
+    const { root, store } = await fixture();
+    const build = reports.buildCorpusReport;
+    // Simulate an older writer, retaining the real artifact hash and committed export.
+    const writer = vi.spyOn(reports, "buildCorpusReport").mockImplementationOnce((...args) => {
+      const report = build(...args);
+      const observations = [...report.observations].reverse();
+      const first = observations[0];
+      if (first === undefined) throw new Error("Expected observations");
+      if (kind === "changed") observations[0] = { ...first, judgmentVersion: 7 };
+      if (kind === "missing") observations.pop();
+      if (kind === "added") observations.push(first);
+      return { ...report, observations, groundTruth: [...report.groundTruth].reverse() };
+    });
+    const exported = await store.exportReport(request, redactor).finally(() => writer.mockRestore());
+    const result = storeAt(root).reconstructReport(exported.ref, redactor);
+    if (kind === "legacy") {
+      expect((await result).report).toEqual(exported.report);
+      expect(await readFile(join(root, exported.ref.relativePath), "utf8")).toBe(canonicalJson(exported.report));
+    } else await expect(result).rejects.toThrow("CORPUS_REPORT_RECONSTRUCTION_MISMATCH");
+  });
+});
