@@ -36,7 +36,7 @@ export class BatchHttp {
     if (!["http:", "https:"].includes(base.protocol) || base.username || base.password || base.hash) throw new Error("INVALID_TRANSPORT_ENDPOINT");
     if (!base.pathname.endsWith("/")) base.pathname = `${base.pathname}/`;
     this.#base = base;
-    this.#client = options.client ?? new FetchHttpClient();
+    this.#client = options.client ?? new FetchHttpClient("null");
     this.#credential = options.credential ?? ((name) => process.env[name]);
   }
 

@@ -165,6 +165,9 @@ export interface HttpResponse {
 export interface HttpClient { send(request: HttpRequest): Promise<HttpResponse>; }
 
 export class FetchHttpClient implements HttpClient {
+  /** Batch acknowledgement and metadata checks interpret a missing body alongside its status. */
+  constructor(private readonly unreadableBody: "throw" | "null" = "throw") {}
+
   async send(request: HttpRequest): Promise<HttpResponse> {
     let response: Response;
     const method = request.method ?? "POST";
@@ -193,8 +196,24 @@ export class FetchHttpClient implements HttpClient {
       return { status: response.status, headers: {}, body: null };
     }
     const streamed = request.responseEncoding === "sse" && (response.headers.get("content-type") ?? "").includes("text/event-stream") && response.body !== null;
-    const parsed: unknown = streamed ? await eventStreamData(response, request.signal)
-      : request.responseEncoding === "text" ? await response.text().catch(() => null) : await response.json().catch(() => null);
+    let parsed: unknown = null;
+    try {
+      if (streamed) parsed = await eventStreamData(response, request.signal);
+      else {
+        const text = await response.text();
+        if (request.responseEncoding === "text") parsed = text;
+        else {
+          try { parsed = JSON.parse(text) as unknown; }
+          catch { /* Complete but malformed. The codec diagnoses this response. */ }
+        }
+      }
+    } catch (error) {
+      if (request.signal.aborted) throw new TransportError("CANCELLED", "Provider request cancelled", false);
+      if (response.ok && this.unreadableBody === "throw") {
+        // Headers already arrived. A later connection error cannot establish zero usage.
+        throw new TransportError("HTTP", error instanceof Error ? error.message : "Provider response interrupted", true);
+      }
+    }
     return { status: response.status, headers: Object.fromEntries(response.headers.entries()), body: parsed };
   }
 }
@@ -212,9 +231,11 @@ async function eventStreamData(response: Response, signal: AbortSignal): Promise
   const reader = (response.body as ReadableStream<Uint8Array>).getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let ended = false;
   try {
     for (;;) {
       const { done, value } = await reader.read();
+      ended = done;
       buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
       for (let end = /\r?\n\r?\n/u.exec(buffer); end !== null; end = /\r?\n\r?\n/u.exec(buffer)) {
         take(buffer.slice(0, end.index));
@@ -225,6 +246,10 @@ async function eventStreamData(response: Response, signal: AbortSignal): Promise
   } catch (error) {
     if (signal.aborted) throw new TransportError("CANCELLED", "Provider request cancelled", false);
     throw error;
+  } finally {
+    // Cancellation may never settle. Start it before retry without masking the read failure.
+    if (!ended) void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
   }
   if (buffer.trim() !== "") take(buffer);
   return events;

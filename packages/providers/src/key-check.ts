@@ -66,7 +66,7 @@ export async function checkApiKey(endpoint: KeyCheckEndpoint, modelIds: readonly
   const scrub = (text: string | null) => text === null ? null : text.split(key).join("<redacted>");
   const base = new URL(endpoint.endpoint);
   base.pathname = base.pathname.endsWith("/") ? base.pathname : `${base.pathname}/`;
-  const client = options.client ?? new FetchHttpClient();
+  const client = options.client ?? new FetchHttpClient("null");
   const get = async (path: string): Promise<HttpResponse | string> => {
     const signal = AbortSignal.any([AbortSignal.timeout(options.timeoutMs ?? 10_000), ...(options.signal === undefined ? [] : [options.signal])]);
     try { return await client.send({ url: new URL(path, base).toString(), method: "GET", headers: route.headers(key), body: undefined, signal }); }
