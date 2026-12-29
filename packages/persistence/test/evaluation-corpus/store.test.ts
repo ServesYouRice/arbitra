@@ -154,6 +154,8 @@ describe("durable evaluation corpus", () => {
     const recovery = await recovered.open();
     expect(recovery.discardedRecords).toBe(1);
     expect(recovery.truncatedBytes).toBe(Buffer.byteLength(uncommitted) + Buffer.byteLength(`{"v":1,"t":"observ`));
+    expect(await journal(root)).toBe(committed + uncommitted + '{"v":1,"t":"observ');
+    await recovered.import(bundle);
     expect(await journal(root)).toBe(committed);
     expect(await recovered.provenance("run-9")).toBeNull();
     expect(await recovered.observations("real_world_outcomes")).toHaveLength(2);
@@ -423,6 +425,8 @@ describe("corpus journal short writes", () => {
     const next = { runs: [run("run-2")] };
     await expect(store.import(next)).rejects.toThrow("CORPUS_INVALID_WRITE_COUNT");
     expect(await store.provenance("run-2")).toBeNull();
+    expect(await journal(root)).toHaveLength(before.length + 17);
+    await store.import({ runs: [run("run-1")] });
     expect(await journal(root)).toBe(before);
     expect((await store.import(next)).batch).toBe(2);
     expect(await storeAt(root).provenance("run-2")).toEqual(run("run-2"));
@@ -507,5 +511,57 @@ describe("corpus NFC identities", () => {
       observations: [{ corpus: "independence", runId: composed, findingId: decomposed, auditorIds: [composed, "CAFÉ"], independentlyFoundBy: [decomposed], accepted: true }],
     });
     expect(await storeAt(root).observations("independence", [decomposed])).toMatchObject([{ findingId: composed, independentlyFoundBy: [composed] }]);
+  });
+});
+
+describe("corpus directory writer", () => {
+  it.each([true, false])("refreshes a stale writer after another commit (identical %s)", async (identical) => {
+    const root = await makeRoot();
+    const first = storeAt(root);
+    const second = storeAt(root);
+    await Promise.all([first.open(), second.open()]);
+    expect(await readdir(root)).toEqual([]);
+    await first.import(bundle);
+    const result = await second.import(identical ? bundle : { runs: [run("run-3")] });
+    if (identical) expect(result.appended).toBe(0);
+    else expect(result.batch).toBe(2);
+    const reader = storeAt(root);
+    expect((await reader.open()).committedBatches).toBe(identical ? 1 : 2);
+    expect(await reader.provenance("run-1")).toEqual(run("run-1"));
+    if (!identical) expect(await reader.provenance("run-3")).toEqual(run("run-3"));
+  });
+
+  it("preserves an active append and reports the lock owner on both write paths", async () => {
+    const root = await makeRoot();
+    await storeAt(root).import(bundle);
+    const lock = join(root, "corpus.lock");
+    const owner = JSON.stringify({ pid: 12345, startedAt: 123456789 });
+    await writeFile(lock, owner);
+    await appendFile(join(root, CORPUS_JOURNAL_FILE), '{"batch":2');
+    const before = await journal(root);
+    const store = new EvaluationCorpusStore(root, { clock: counterClock(), lockTimeoutMs: 5 });
+    expect((await store.open()).committedBatches).toBe(1);
+    expect(await journal(root)).toBe(before);
+    await expect(store.import(bundle)).rejects.toThrow(/corpus\.lock.*12345.*123456789/u);
+    await expect(store.exportReport({ corpus: "real_world_outcomes", groupBy: [] }, redactor)).rejects.toThrow(lock);
+    expect(await readFile(lock, "utf8")).toBe(owner);
+    expect(await journal(root)).toBe(before);
+  });
+
+  it("holds the lock through append and removes it after a failed commit", async () => {
+    const root = await makeRoot();
+    const lock = join(root, "corpus.lock");
+    const other = new EvaluationCorpusStore(root, { clock: counterClock(), lockTimeoutMs: 0 });
+    const writer = storeAt(root, {
+      mkdir, readFile, truncate,
+      async open() {
+        expect(JSON.parse(await readFile(lock, "utf8"))).toMatchObject({ pid: process.pid, startedAt: expect.any(Number) });
+        await expect(other.import(bundle)).rejects.toThrow(lock);
+        throw new Error("append failed");
+      },
+    });
+    await expect(writer.import(bundle)).rejects.toThrow("append failed");
+    expect(await readdir(root)).not.toContain("corpus.lock");
+    expect((await other.import(bundle)).batch).toBe(1);
   });
 });

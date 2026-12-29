@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, open, readFile, truncate } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, stat, truncate, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
 import type {
@@ -60,11 +60,13 @@ export interface EvaluationCorpusStoreOptions {
   readonly clock: CorpusClock;
   readonly fsyncPolicy?: FsyncPolicy;
   readonly fileSystem?: CorpusFileSystem;
+  /** How long to retry a busy writer. A stale lock requires manual removal. */
+  readonly lockTimeoutMs?: number;
   readonly artifactFileSystem?: ArtifactFileSystem;
 }
 
 export interface CorpusRecovery {
-  /** Bytes removed from the journal tail: a torn line and/or complete records without a commit. */
+  /** Bytes ignored by readers and removed by the next writer from the journal tail: a torn line and/or complete records without a commit. */
   readonly truncatedBytes: number;
   /** Complete but uncommitted records rolled back. */
   readonly discardedRecords: number;
@@ -136,16 +138,15 @@ const nodeFileSystem: CorpusFileSystem = { mkdir, open, readFile, truncate };
  * content-addressed artifacts (ground-truth sets and exported reports).
  *
  * Every write is one batch terminated by a `commit` record and flushed as the
- * `expensive` durability class. On load, a torn tail and any complete records after the
- * last commit are truncated, so a crash mid-import leaves exactly the batches that
- * committed. One writer per corpus directory; loading a journal whose records conflict
- * fails closed.
+ * `expensive` durability class. Readers ignore incomplete batches. Writers take
+ * the directory lock before refreshing and trimming an uncommitted tail.
  */
 export class EvaluationCorpusStore {
   readonly directory: string;
   readonly journalPath: string;
 
   readonly #clock: CorpusClock;
+  readonly #lockTimeoutMs: number;
   readonly #fsyncPolicy: FsyncPolicy;
   readonly #fileSystem: CorpusFileSystem;
   readonly #artifacts: ArtifactStore;
@@ -158,6 +159,8 @@ export class EvaluationCorpusStore {
     this.directory = directory;
     this.journalPath = join(directory, CORPUS_JOURNAL_FILE);
     this.#clock = options.clock;
+    this.#lockTimeoutMs = options.lockTimeoutMs ?? 1_000;
+    if (!Number.isSafeInteger(this.#lockTimeoutMs) || this.#lockTimeoutMs < 0) throw new RangeError("INVALID_CORPUS_LOCK_TIMEOUT");
     this.#fsyncPolicy = options.fsyncPolicy ?? DEFAULT_FSYNC_POLICY;
     this.#fileSystem = options.fileSystem ?? nodeFileSystem;
     this.#artifacts = new ArtifactStore(directory, {
@@ -166,7 +169,7 @@ export class EvaluationCorpusStore {
     });
   }
 
-  /** Load (and if necessary recover) the journal; returns what the most recent load repaired. */
+  /** Load the journal without modifying it and report the ignored tail. */
   async open(): Promise<CorpusRecovery> {
     return this.#exclusive(async () => {
       await this.#loaded();
@@ -182,8 +185,7 @@ export class EvaluationCorpusStore {
    * import before anything is written.
    */
   async import(bundle: EvaluationCorpusImport): Promise<CorpusImportResult> {
-    return this.#exclusive(async () => {
-      const state = await this.#loaded();
+    return this.#write(async (state) => {
       const input = validateBundle(bundle);
       const draft = state.clone();
       const batch = state.batches + 1;
@@ -273,8 +275,7 @@ export class EvaluationCorpusStore {
    * is saved. Exporting unchanged data again returns the same artifact.
    */
   async exportReport(request: CorpusExportRequest, redactor: CorpusRedactor): Promise<CorpusExportResult> {
-    return this.#exclusive(async () => {
-      const state = await this.#loaded();
+    return this.#write(async (state) => {
       const query = normalizeReportQuery(request);
       const asOfBatch = state.lastDataBatch;
       const report = buildCorpusReport(new CorpusView(state, asOfBatch), query, await this.#prefixDigest(asOfBatch), redactor);
@@ -325,6 +326,32 @@ export class EvaluationCorpusStore {
     return result;
   }
 
+  #write<T>(operation: (state: CorpusState) => Promise<T>): Promise<T> {
+    return this.#exclusive(async () => {
+      await this.#fileSystem.mkdir(this.directory, { recursive: true });
+      const path = join(this.directory, "corpus.lock");
+      const lock = await acquireLock(path, this.#lockTimeoutMs);
+      try {
+        const { birthtimeMs } = await lock.stat();
+        await lock.writeFile(JSON.stringify({ pid: process.pid, startedAt: birthtimeMs }));
+        const size = await stat(this.journalPath).then((info) => info.size, (error: unknown) => {
+          if (isObject(error) && error.code === "ENOENT") return 0;
+          throw error;
+        });
+        if (this.#state === null || this.#commitOffsets.at(-1) !== size) await this.#load(true);
+        return await operation(await this.#loaded());
+      } finally {
+        try {
+          const held = await lock.stat();
+          const current = await lstat(path);
+          if (held.dev === current.dev && held.ino === current.ino) await unlink(path);
+        } finally {
+          await lock.close();
+        }
+      }
+    });
+  }
+
   async #loaded(): Promise<CorpusState> {
     if (this.#state === null) await this.#load();
     if (this.#state === null) throw new Error("CORPUS_NOT_LOADED");
@@ -340,7 +367,7 @@ export class EvaluationCorpusStore {
     }
   }
 
-  async #load(): Promise<void> {
+  async #load(writer = false): Promise<void> {
     const bytes = await this.#readJournal();
     const decoder = new TextDecoder("utf-8", { fatal: true });
     const lines: { readonly end: number; readonly record: CorpusRecord }[] = [];
@@ -380,7 +407,7 @@ export class EvaluationCorpusStore {
     }
     const committedLength = offsets.at(-1) ?? 0;
     const truncatedBytes = bytes.byteLength - committedLength;
-    if (truncatedBytes > 0) await this.#fileSystem.truncate(this.journalPath, committedLength);
+    if (writer && truncatedBytes > 0) await this.#fileSystem.truncate(this.journalPath, committedLength);
     this.#state = state;
     this.#commitOffsets = offsets;
     this.#recovery = Object.freeze({ truncatedBytes, discardedRecords: lines.length - (lastCommit + 1), committedBatches: state.batches });
@@ -431,7 +458,7 @@ export class EvaluationCorpusStore {
         await handle.close();
       }
     } catch (error) {
-      // The on-disk tail is unknown; the next operation reloads and truncates any uncommitted bytes.
+      // The on-disk tail is unknown; the next writer reloads and truncates any uncommitted bytes.
       this.#state = null;
       throw error;
     }
@@ -501,6 +528,33 @@ function normalizeAggregate(query: { readonly runIds?: readonly string[]; readon
 function normalizeReportQuery(request: CorpusExportRequest): CorpusReportQuery {
   if (!isObject(request)) throw new TypeError("INVALID_CORPUS_INPUT:query");
   return Object.freeze({ corpus: validateCorpusKind(request.corpus), ...normalizeAggregate(request) });
+}
+
+async function acquireLock(path: string, timeoutMs: number) {
+  let remaining = timeoutMs;
+  while (true) {
+    try { return await open(path, "wx", 0o600); }
+    catch (error) {
+      if (!isObject(error) || error.code !== "EEXIST") throw error;
+      if (remaining === 0) throw new Error(`CORPUS_WRITER_BUSY: ${path} (${await lockOwner(path)})`);
+      const delay = Math.min(25, remaining);
+      await new Promise((resume) => setTimeout(resume, delay));
+      remaining -= delay;
+    }
+  }
+}
+
+async function lockOwner(path: string): Promise<string> {
+  try {
+    const info = await lstat(path);
+    if (info.isFile() && info.size <= 512) {
+      const owner: unknown = JSON.parse(await readFile(path, "utf8"));
+      if (isObject(owner) && positiveInteger(owner.pid) && typeof owner.startedAt === "number") {
+        return `pid=${owner.pid}, startedAt=${owner.startedAt}`;
+      }
+    }
+  } catch { /* A contending writer can still be creating or releasing the lock. */ }
+  return "owner unavailable";
 }
 
 function parseRecord(bytes: Uint8Array, decoder: TextDecoder): CorpusRecord | "invalid" | "unsupported version" {
