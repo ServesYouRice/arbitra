@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TraceEntry, TracePage } from "@arbitra/schemas/trace-browser.js";
 import { AttemptDetails, TraceView } from "../../src/views/traces/TraceView.js";
@@ -150,4 +150,72 @@ describe("model trace inspection", () => {
     expect(screen.queryByLabelText("outcome")).toBeNull();
     expect(screen.queryByRole("navigation", { name: "trace pages" })).toBeNull();
   });
+});
+
+function heldPages() {
+  const requests: ((response: Response) => void)[] = [];
+  vi.stubGlobal("fetch", () => new Promise<Response>(resolve => { requests.push(resolve); }));
+  const finish = async (index: number, total: number, status = 200) => {
+    await act(async () => { requests[index]?.(json({ ...page, total, nextOffset: 25 }, status)); });
+  };
+  return { requests, finish };
+}
+
+it("shows each completed trace page during a continuous stream and coalesces bursts", async () => {
+  const { requests, finish } = heldPages();
+  const view = render(<TraceView runId="run-1" />);
+  const event = (refreshKey: number) => view.rerender(<TraceView runId="run-1" refreshKey={refreshKey} />);
+  for (let key = 1; key <= 10; key += 1) event(key);
+  expect(requests).toHaveLength(1);
+  await finish(0, 26);
+  screen.getByText(/26 matching/u);
+  const table = screen.getByRole("table");
+  expect(requests).toHaveLength(2);
+  event(11);
+  expect(requests).toHaveLength(2);
+  expect(screen.getByRole("table")).toBe(table);
+  await finish(1, 27);
+  screen.getByText(/27 matching/u);
+  expect(requests).toHaveLength(3);
+  await finish(2, 28);
+  screen.getByText(/28 matching/u);
+  expect(requests).toHaveLength(3);
+  expect(screen.getByRole("table")).toBe(table);
+});
+
+it("keeps trace rows on a failed refresh and recovers in place", async () => {
+  const { finish } = heldPages();
+  render(<TraceView runId="run-1" />);
+  await finish(0, 26);
+  const table = screen.getByRole("table");
+  fireEvent.click(screen.getByText("refresh traces"));
+  expect(screen.queryByRole("table")).toBe(table);
+  await finish(1, 0, 500);
+  expect(screen.getByRole("alert").textContent).toContain("TRACE_API_500");
+  expect(screen.getByRole("table")).toBe(table);
+  fireEvent.click(screen.getByText("refresh traces"));
+  await finish(2, 29);
+  expect(screen.queryByRole("alert")).toBeNull();
+  screen.getByText(/29 matching/u);
+  expect(screen.getByRole("table")).toBe(table);
+});
+
+it("ignores the prior trace page and its queued refresh after paging or unmounting", async () => {
+  const { requests, finish } = heldPages();
+  const view = render(<TraceView runId="run-1" />);
+  await finish(0, 26);
+  view.rerender(<TraceView runId="run-1" refreshKey={1} />);
+  view.rerender(<TraceView runId="run-1" refreshKey={2} />);
+  fireEvent.click(screen.getByText("next attempts"));
+  screen.getByText("loading traces");
+  expect(screen.queryByRole("table")).toBeNull();
+  await finish(2, 28);
+  await finish(1, 27);
+  screen.getByText(/28 matching/u);
+  expect(requests).toHaveLength(3);
+  view.rerender(<TraceView runId="run-1" refreshKey={3} />);
+  view.rerender(<TraceView runId="run-1" refreshKey={4} />);
+  view.unmount();
+  await finish(3, 29);
+  expect(requests).toHaveLength(4);
 });
