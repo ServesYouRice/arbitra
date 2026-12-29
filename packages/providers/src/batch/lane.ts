@@ -12,7 +12,7 @@ export interface BatchLaneSettings {
   readonly maximumItemsPerSubmission: number;
   /** How long concurrent items are collected into one submission. */
   readonly collectWindowMs: number;
-  /** Attempts per item. A new attempt only follows provider-confirmed non-processing. */
+  /** Maximum possibly submitted attempts per item. Confirmed unsent attempts do not count. */
   readonly maximumAttempts: number;
 }
 
@@ -369,8 +369,9 @@ export class BatchLane {
         throw new Error(`BATCH_STATE_INCONSISTENT:${submission.id}:${submission.state}`);
       }
       // cancelled, expired or not_submitted: the provider confirmed the item was not processed.
-      if (record !== null && record.attempts.length >= item.settings.maximumAttempts) {
-        throw new BatchItemFailedError("BATCH_ATTEMPTS_EXHAUSTED", `Item ended ${current.state} after ${record.attempts.length} attempt(s)`, false);
+      const used = record?.attempts.filter((attempt) => attempt.state !== "not_submitted").length ?? 0;
+      if (used >= item.settings.maximumAttempts) {
+        throw new BatchItemFailedError("BATCH_ATTEMPTS_EXHAUSTED", `Item ended ${current.state} after ${used} attempt(s)`, false);
       }
     }
     const attemptNumber = (record?.attempts.length ?? 0) + 1;

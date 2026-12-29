@@ -57,6 +57,7 @@ export const batchLaneSchema = z.object({
   maximumWaitMs: z.number().int().positive().max(2 * 24 * 60 * 60 * 1_000),
   maximumItemsPerSubmission: z.number().int().positive().max(10_000),
   collectWindowMs: z.number().int().min(0).max(600_000),
+  /** Maximum possibly submitted attempts per item. Confirmed unsent attempts do not count. */
   maximumAttempts: z.number().int().min(1).max(5).default(2),
 }).strict();
 

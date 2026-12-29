@@ -455,3 +455,50 @@ describe("terminal jobs without item lines", () => {
     });
   }
 });
+
+describe("batch submission attempt limit", () => {
+  const limited = () => item("audit/a", { settings: { ...settings, maximumAttempts: 1 } });
+
+  it("records each refusal without looping or exhausting the limit", async () => {
+    const env = environment();
+    env.driver.onSubmit = async () => { throw new BatchRequestError("AUTH", "denied", "no", false); };
+    for (let i = 1; i <= 3; i++) {
+      await expect(env.lane().execute(limited())).rejects.toMatchObject({ code: "BATCH_SUBMISSION_REJECTED_AUTH" });
+      expect(env.driver.submits).toHaveLength(i);
+    }
+    env.driver.onSubmit = async () => ({ providerJobId: "fixed" });
+    await expect(env.lane().execute(limited())).resolves.toMatchObject({ provenance: { attempt: 4 } });
+    const attempts = (await env.lane().item("audit/a"))?.attempts ?? [];
+    expect(attempts.map(({ attempt }) => attempt)).toEqual([1, 2, 3, 4]);
+    expect(new Set(attempts.map(({ customId }) => customId)).size).toBe(4);
+    expect((await env.budget()).reservations).toHaveLength(1);
+  });
+
+  it("does not count a cancellation during collection", async () => {
+    const env = environment();
+    const controller = new AbortController();
+    const lane = env.lane();
+    const waiting = lane.execute(item("audit/a", { settings: { ...settings, maximumAttempts: 1, collectWindowMs: 500 }, signal: controller.signal }));
+    await until(() => env.backend.values.has("item/" + BatchLane.itemIdFor("audit/a")));
+    controller.abort();
+    await expect(waiting).rejects.toBeInstanceOf(BatchItemCancelledError);
+    await env.timer.sleep(500); // Close the cancelled group on the manual clock.
+    await expect(lane.execute(limited())).resolves.toMatchObject({ provenance: { attempt: 2 } });
+    expect(env.driver.submits).toHaveLength(1);
+  });
+
+  it("excludes an operator-confirmed unsent attempt but counts the subsequent expiry", async () => {
+    const env = environment();
+    env.driver.onSubmit = async () => { throw new BatchRequestError("NETWORK", "lost", "unknown", true); };
+    await expect(env.lane().execute(limited())).rejects.toBeInstanceOf(BatchSubmissionUncertainError);
+    const [view] = await env.lane().view();
+    if (!view) throw new Error("missing submission");
+    await env.lane().resolveUncertain(view.id, view.version, { decision: "not_submitted" }, "operator");
+    env.driver.onSubmit = async () => ({ providerJobId: "expired" });
+    env.driver.onStatus = async () => ({ ended: true, terminalOutcome: "expired", providerStatus: "expired", jobFailure: null });
+    env.driver.onResults = async () => [];
+    await expect(env.lane().execute(limited())).rejects.toMatchObject({ code: "BATCH_ITEM_EXPIRED" });
+    await expect(env.lane().execute(limited())).rejects.toMatchObject({ code: "BATCH_ATTEMPTS_EXHAUSTED" });
+    expect(env.driver.submits).toHaveLength(2);
+  });
+});
