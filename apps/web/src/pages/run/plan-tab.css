@@ -23,7 +23,7 @@
 .plan-find__words input { width: min(16rem, 60vw); }
 
 .plan-tasks-list { display: grid; margin: 0; padding: 0; list-style: none; background: var(--surface); border: var(--hairline) solid var(--line); }
-.plan-task { display: grid; grid-template-columns: 2.5rem auto minmax(0, 1fr) auto; align-items: baseline; gap: var(--s1) var(--s3); min-height: var(--row-h); padding: var(--s2) var(--s4); font: 400 var(--t-micro)/var(--lh-tight) var(--font-data); }
+.plan-task { display: grid; grid-template-columns: 2.5rem auto minmax(0, 1fr) fit-content(36%); align-items: baseline; gap: var(--s1) var(--s3); min-height: var(--row-h); padding: var(--s2) var(--s4); font: 400 var(--t-micro)/var(--lh-tight) var(--font-data); }
 .plan-task + .plan-task { border-block-start: var(--hairline) solid var(--line-soft); }
 .plan-task[data-selected="true"] { background: var(--sunken); }
 .plan-task__n { color: var(--mute); font-variant-numeric: tabular-nums; }
