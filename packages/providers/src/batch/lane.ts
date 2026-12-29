@@ -401,7 +401,9 @@ export class BatchLane {
   // ---- submission --------------------------------------------------------------------------
 
   #enqueue(item: BatchLaneItem, customId: string): void {
-    const groupKey = `${item.endpointId}\u0000${item.modelId}`;
+    const { collectWindowMs, maximumItemsPerSubmission, pollIntervalMs, maximumWaitMs } = item.settings;
+    // The attempt limit is per item. Attached waiters use the persisted poll interval and deadline.
+    const groupKey = JSON.stringify([item.endpointId, item.modelId, collectWindowMs, maximumItemsPerSubmission, pollIntervalMs, maximumWaitMs]);
     let group = this.#groups.get(groupKey);
     if (group === undefined) {
       const created: Group = { endpointId: item.endpointId, modelId: item.modelId, settings: item.settings, customIds: [], cancelTimer: () => undefined };

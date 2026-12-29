@@ -502,3 +502,51 @@ describe("batch submission attempt limit", () => {
     expect(env.driver.submits).toHaveLength(2);
   });
 });
+
+describe("batch submission policy", () => {
+  for (const reverse of [false, true]) {
+    it.each([{ collectWindowMs: 50 }, { maximumItemsPerSubmission: 2 }, { pollIntervalMs: 123 }, { maximumWaitMs: 4567 }])(
+      "isolates %j (reverse " + reverse + ")", async (difference) => {
+        const env = environment();
+        const lane = env.lane();
+        env.driver.onResults = async (jobId) => env.driver.succeedAll(Number(jobId.slice(4)) - 1);
+        const policies = [settings, { ...settings, ...difference }];
+        if (reverse) policies.reverse();
+        const done = Promise.all(policies.map((policy, i) => lane.execute(item("audit/" + i, { settings: policy }))));
+        await until(() => env.backend.values.has("item/" + BatchLane.itemIdFor("audit/1")));
+        await env.timer.sleep(50);
+        await done;
+        expect(env.driver.submits.map(({ items }) => items.length)).toEqual([1, 1]);
+        const submissions = await lane.submissions();
+        for (const [i, policy] of policies.entries()) {
+          const owner = submissions.find(({ members }) => members[0]?.itemId === BatchLane.itemIdFor("audit/" + i));
+          expect(owner).toMatchObject({ pollIntervalMs: policy.pollIntervalMs, maximumWaitMs: policy.maximumWaitMs });
+          expect(owner?.deadlineAt).toBe((owner?.submittedAt ?? 0) + policy.maximumWaitMs);
+        }
+      });
+  }
+
+  it("shares a submission across different per-item attempt limits", async () => {
+    const env = environment();
+    const lane = env.lane();
+    await Promise.all([1, 3].map((maximumAttempts) => lane.execute(item("audit/" + maximumAttempts, { settings: { ...settings, maximumAttempts } }))));
+    expect(env.driver.submits).toHaveLength(1);
+    expect(env.driver.submits[0]?.items).toHaveLength(2);
+  });
+
+  it("flushes the immediate group while another waits and is cancelled", async () => {
+    const env = environment();
+    const lane = env.lane();
+    const controller = new AbortController();
+    const waiting = lane.execute(item("audit/wait", { signal: controller.signal, settings: { ...settings, collectWindowMs: 500 } }));
+    const immediate = lane.execute(item("audit/now", { settings: { ...settings, maximumItemsPerSubmission: 1 } }));
+    await until(() => env.backend.values.has("item/" + BatchLane.itemIdFor("audit/now")));
+    controller.abort();
+    await expect(waiting).rejects.toBeInstanceOf(BatchItemCancelledError);
+    await until(() => env.driver.submits.length === 1);
+    await immediate;
+    await env.timer.sleep(500);
+    expect(env.driver.submits).toHaveLength(1);
+    expect(env.driver.submits[0]?.items).toHaveLength(1);
+  });
+});
