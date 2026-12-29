@@ -53,7 +53,7 @@ export function observationKey(corpus: CorpusKind, runId: string, findingId: str
 }
 
 export function groundTruthKey(groundTruthId: string, version: number): string {
-  return `${groundTruthId}@${version}`;
+  return `${groundTruthId.normalize("NFC")}@${version}`;
 }
 
 /**
@@ -184,7 +184,7 @@ export class CorpusView {
   }
 
   run(runId: string): EvaluationRunProvenance | null {
-    const entry = this.state.runs.get(runId);
+    const entry = this.state.runs.get(runId.normalize("NFC"));
     return entry === undefined || entry.batch > this.asOfBatch ? null : entry.provenance;
   }
 
@@ -194,10 +194,11 @@ export class CorpusView {
   }
 
   entries(corpus: CorpusKind, runIds: readonly string[] | null): readonly CorpusEntryView[] {
+    const selected = runIds === null ? null : new Set(runIds.map((id) => id.normalize("NFC")));
     const result: CorpusEntryView[] = [];
     for (const [key, entry] of this.state.observations) {
       if (entry.batch > this.asOfBatch || entry.observation.corpus !== corpus) continue;
-      if (runIds !== null && !runIds.includes(entry.observation.runId)) continue;
+      if (selected !== null && !selected.has(entry.observation.runId)) continue;
       const adjudications = (this.state.adjudications.get(key) ?? []).filter(({ batch }) => batch <= this.asOfBatch);
       const latest = adjudications.at(-1);
       result.push(Object.freeze({

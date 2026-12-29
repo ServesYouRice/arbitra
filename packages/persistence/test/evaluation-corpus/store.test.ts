@@ -457,3 +457,55 @@ describe("complete corpus journal lines", () => {
     expect(await readFile(path)).toEqual(before);
   });
 });
+
+describe("corpus NFC identities", () => {
+  const composed = "café";
+  const decomposed = "cafe\u0301";
+
+  it("rejects colliding auditor and item IDs before appending", async () => {
+    const root = await makeRoot();
+    const store = storeAt(root);
+    await store.import(bundle);
+    const before = await journal(root);
+    const models = run("other").models.map((model, i) => ({ ...model, auditorId: i === 0 ? composed : decomposed }));
+    await expect(store.import({ runs: [run("other", { models })] })).rejects.toThrow("auditorId:duplicate");
+    const items = truthV1.items.map((item, i) => ({ ...item, id: i === 0 ? composed : decomposed }));
+    await expect(store.import({ groundTruth: [{ ...truthV1, version: 2, items }] })).rejects.toThrow("id:duplicate");
+    expect(await journal(root)).toBe(before);
+  });
+
+  it("deduplicates run and ground truth keys and resolves either spelling after reload", async () => {
+    const root = await makeRoot();
+    const store = storeAt(root);
+    const data = (id: string) => ({
+      groundTruth: [{ ...truthV1, groundTruthId: id }],
+      runs: [run(id, { groundTruth: { groundTruthId: id, version: 1 } })],
+    });
+    await store.import(data(decomposed));
+    expect(await store.import(data(composed))).toMatchObject({ appended: 0, unchanged: 2 });
+    await expect(store.import({ runs: [run(composed, { groundTruth: null })] })).rejects.toBeInstanceOf(CorpusIdentityConflictError);
+    await expect(store.import({ groundTruth: [{ ...truthV1, groundTruthId: composed, items: truthV1.items.slice(0, 1) }] })).rejects.toBeInstanceOf(CorpusIdentityConflictError);
+    for (const id of [composed, decomposed]) {
+      const reopened = storeAt(root);
+      expect((await reopened.provenance(id))?.runId).toBe(composed);
+      expect((await reopened.groundTruth(id, 1))?.groundTruthId).toBe(composed);
+    }
+  });
+
+  it("checks length after composition and expansion", async () => {
+    const store = storeAt(await makeRoot());
+    await expect(store.import({ runs: [run("\u0344".repeat(257), { groundTruth: null })] })).rejects.toThrow("run.runId");
+    await store.import({ runs: [run(decomposed.repeat(110), { groundTruth: null })] });
+    expect((await store.provenance(composed.repeat(110)))?.runId).toBe(composed.repeat(110));
+  });
+
+  it("uses normalized auditor membership and run filters", async () => {
+    const root = await makeRoot();
+    const models = run(composed).models.map((model, i) => ({ ...model, auditorId: i === 0 ? composed : "CAFÉ" }));
+    await storeAt(root).import({
+      runs: [run(decomposed, { models, groundTruth: null })],
+      observations: [{ corpus: "independence", runId: composed, findingId: decomposed, auditorIds: [composed, "CAFÉ"], independentlyFoundBy: [decomposed], accepted: true }],
+    });
+    expect(await storeAt(root).observations("independence", [decomposed])).toMatchObject([{ findingId: composed, independentlyFoundBy: [composed] }]);
+  });
+});

@@ -187,9 +187,11 @@ function exact(value: unknown, path: string, keys: readonly string[]): Record<st
 }
 
 function identifier(value: unknown, path: string): string {
+  if (typeof value !== "string") invalid(path);
+  const normalized = value.normalize("NFC");
   // eslint-disable-next-line no-control-regex -- identifiers must not carry control characters
-  if (typeof value !== "string" || value.trim() !== value || value.length === 0 || value.length > MAX_IDENTIFIER || /[\u0000-\u001f\u007f]/u.test(value)) invalid(path);
-  return value;
+  if (normalized.trim() !== normalized || normalized.length === 0 || normalized.length > MAX_IDENTIFIER || /[\u0000-\u001f\u007f]/u.test(normalized)) invalid(path);
+  return normalized;
 }
 
 function identifierList(value: unknown, path: string): readonly string[] {
