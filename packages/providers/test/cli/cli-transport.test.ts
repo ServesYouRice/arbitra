@@ -986,3 +986,24 @@ describe("Antigravity terminal outcome after a malformed function call", () => {
     expect(await send(f.transport)).toMatchObject({ text: step.answered });
   });
 });
+
+it.each([
+  ["%~dp0\\..\\pkg\\cli.js", true],
+  ["%~dp0/../pkg/cli.js", true],
+  ["%dp0%\\..\\pkg\\cli.js", true],
+  ["%~dp0%\\..\\pkg\\cli.js", true],
+  ["%dp0\\..\\pkg\\cli.js", false],
+  ["%~dp0\\..\\pkg\\missing.js", false],
+  ["%~dp0\\node.exe", false],
+] as const)("resolves Windows command shim target %s without execution", async (target, found) => {
+  const root = await mkdtemp(join(tmpdir(), "arbitra-shim-")); roots.push(root);
+  await mkdir(join(root, "bin"));
+  await mkdir(join(root, "pkg"));
+  const script = join(root, "pkg", "cli.js");
+  const shim = join(root, "bin", "gemini.cmd");
+  await writeFile(script, "");
+  await writeFile(shim, ['@IF EXIST "%~dp0\\node.exe" (', '  "%~dp0\\node.exe" "' + target + '" %*', ')', ''].join("\r\n"));
+  const support = requireCliTransportSupport("gemini-cli");
+  const result = await resolveCliExecutable(support, { platform: "win32", nodeExecutable: process.execPath, lookup: (name) => name === support.executableEnvVar ? shim : undefined });
+  expect(result).toMatchObject(found ? { found, executable: { command: process.execPath, prefixArguments: [script] } } : { found, reason: "not_found" });
+});

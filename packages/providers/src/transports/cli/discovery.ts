@@ -89,7 +89,7 @@ export async function cliExecutableAt(path: string, source: CliExecutable["sourc
 /** npm's generated shims invoke `"%dp0%\node_modules\<package>\<script>.js"`. */
 async function npmShimScript(path: string): Promise<string | null> {
   const content = await readFile(path, "utf8").catch(() => "");
-  const relative = /"%(?:~)?dp0%\\([^"%]+\.(?:c|m)?js)"/iu.exec(content)?.[1];
+  const relative = /"%(?:~dp0%?|dp0%)[\\/]([^"%]+\.(?:c|m)?js)"/iu.exec(content)?.[1];
   if (relative === undefined) return null;
   const script = join(dirname(path), ...relative.split(/[\\/]/u));
   return await stat(script).then((value) => value.isFile(), () => false) ? script : null;
