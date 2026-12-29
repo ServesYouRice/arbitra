@@ -90,7 +90,7 @@ export const CLI_TRANSPORT_SUPPORT: readonly CliTransportSupport[] = Object.free
   Object.freeze({
     transport: "antigravity-cli", vendor: "antigravity", displayName: "Antigravity CLI", endpoint: "cli://antigravity",
     executableEnvVar: "ARBITRA_ANTIGRAVITY_EXECUTABLE", command: "agy",
-    // 1.1.15 added `--input-format stream-json`, which carries the prompt on Windows and Linux.
+    // 1.1.15 added `--input-format stream-json`, which carries the prompt on every platform.
     versionRange: Object.freeze({ minimum: "1.1.15", below: "2.0.0" }),
     status: "live_verified", verifiedVersions: Object.freeze(["1.2.11", "1.3.3"]), evidence: "docs/qa/subscription-cli/README.md",
     authModes: Object.freeze(["subscription_login"] as const),

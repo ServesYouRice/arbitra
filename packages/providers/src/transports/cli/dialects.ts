@@ -427,14 +427,6 @@ export const ANTIGRAVITY_PROMPT_LIMIT = 190_000;
 export function promptByteLimit(transport: string): number | null { return transport === "antigravity-cli" ? ANTIGRAVITY_PROMPT_LIMIT : null; }
 
 /**
- * How the prompt reaches the Antigravity CLI. A command line cannot carry the limit above on
- * Windows (32,767 characters in all) or Linux (128 KiB per argument), so there the prompt is
- * one stream-json message on stdin (`--input-format stream-json`, agy 1.1.15 and later).
- * macOS keeps the `-p` argument, the path its live evidence was recorded on.
- */
-export function antigravityPromptChannel(platform: NodeJS.Platform): "argument" | "stdin" { return platform === "darwin" ? "argument" : "stdin"; }
-
-/**
  * stderr notices of a tool call soft-denied in headless mode (the run otherwise continues and exits 0). A notice names
  * the tool, command or action; an ordinary "permission denied" from the system (EACCES on a cache folder, a keyring
  * warning) is not one.
@@ -562,8 +554,8 @@ function answeredBeforeFunctionCallFailure(envelope: Record<string, unknown>, st
  * print mode with stream-json events. It has no documented system-prompt flag, so the engine
  * preamble and system text lead the prompt; `--sandbox` confines it, permissions are never
  * skipped, and tool steps in the stream or soft-denied tool notices on stderr fail the call.
- * The prompt travels as the `-p` argument or on stdin (`antigravityPromptChannel`); on stdin
- * a response schema goes in a file, so no model-sized text is on the command line. A tool turn
+ * A stream-json message on stdin keeps prompts out of process arguments on every platform.
+ * The CLI reads the response schema from a private file in the control directory. A tool turn
  * continues the conversation (`--conversation`) with the tool results alone. The CLI takes no
  * output ceiling (agy 1.4.7 has no flag for one), so the transport refuses a reply reported past
  * `maximumOutputTokens`; only the model's own limit, where the CLI's error step stops the call, and
@@ -589,18 +581,17 @@ export const antigravityDialect: CliDialect = {
     const bytes = Buffer.byteLength(prompt, "utf8");
     if (bytes > ANTIGRAVITY_PROMPT_LIMIT) throw new TransportError("INVALID_REQUEST", `CLI_PROMPT_TOO_LARGE: the Antigravity CLI keeps at most ${ANTIGRAVITY_PROMPT_LIMIT} bytes of a prompt (it silently drops the rest of a longer one); this request has ${bytes}. Lower limits.contextTokens for profiles on this endpoint (see docs/setup.md) or use another transport for this role`, false);
     const passthrough = Object.fromEntries(["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"].flatMap((name) => { const value = context.lookup(name); return value === undefined || value === "" ? [] : [[name, value]]; }));
-    const onStdin = antigravityPromptChannel(context.platform) === "stdin";
     const schemaPath = join(context.control, "schema.json");
-    if (onStdin && context.nativeSchema) await writeFile(schemaPath, JSON.stringify(context.request.responseSchema), { mode: 0o600 });
+    if (context.nativeSchema) await writeFile(schemaPath, JSON.stringify(context.request.responseSchema), { mode: 0o600 });
     return {
       // Effort is usually part of the model slug (gemini-3.8-flash-low); a bare slug such as
       // gemini-3.8-flash needs effort.params {"effort": ...} or the CLI refuses the selection.
-      arguments: [...(onStdin ? ["--input-format", "stream-json"] : ["-p", prompt]), "--output-format", "stream-json", ...(continued === null ? [] : ["--conversation", continued]),
+      arguments: ["--input-format", "stream-json", "--output-format", "stream-json", ...(continued === null ? [] : ["--conversation", continued]),
         "--model", context.request.modelId, ...(typeof effort["effort"] === "string" ? ["--effort", effort["effort"]] : []),
         "--sandbox", "--disable-slash-commands", "--print-timeout", `${Math.max(1, Math.ceil(context.timeoutMs / 1_000))}s`,
-        ...(context.nativeSchema ? ["--json-schema", onStdin ? schemaPath : JSON.stringify(context.request.responseSchema)] : [])],
+        ...(context.nativeSchema ? ["--json-schema", schemaPath] : [])],
       // One message per line; the CLI runs its single turn and exits when stdin ends.
-      environment: { ...context.base, ...passthrough }, stdin: onStdin ? `${JSON.stringify({ event: "user", message: { content: prompt } })}\n` : "",
+      environment: { ...context.base, ...passthrough }, stdin: `${JSON.stringify({ event: "user", message: { content: prompt } })}\n`,
     };
   },
   reader(context) {
