@@ -1,6 +1,7 @@
 import type { TransportConfiguration, TransportRequest, TransportResponse, TransportUsage } from "../transport-contract.js";
 import { geminiNativeCodec } from "../transports/gemini-native.js";
 import { statedUsage } from "../transports/json-transport.js";
+import { BatchRequestError } from "./contract.js";
 import type {
   BatchCapabilityDeclaration, BatchDriver, BatchJobStatus, BatchLookup, BatchRawItemResult, BatchSubmitInput,
 } from "./contract.js";
@@ -65,29 +66,31 @@ export class GeminiBatchDriver implements BatchDriver {
   async status(providerJobId: string, signal: AbortSignal): Promise<BatchJobStatus> {
     const operation = await this.#operation(providerJobId, signal);
     const state = stateOf(operation);
-    const error = operation["error"] === undefined ? null : record(operation["error"], "gemini operation error");
+    const error = operation["error"] == null ? null : record(operation["error"], "gemini operation error");
     return {
       ended: ENDED.has(state), providerStatus: state,
-      jobFailure: state === "FAILED" ? { code: String(error?.["code"] ?? "BATCH_FAILED"), message: text(error?.["message"]) ?? "Gemini batch failed" } : null,
+      jobFailure: error !== null || state === "FAILED" ? { code: String(error?.["code"] ?? "BATCH_FAILED"), message: text(error?.["message"]) ?? "Gemini batch failed" } : null,
     };
   }
 
   async results(providerJobId: string, signal: AbortSignal): Promise<readonly BatchRawItemResult[]> {
     const operation = await this.#operation(providerJobId, signal);
     const state = stateOf(operation);
+    if (!ENDED.has(state)) throw new BatchRequestError("NOT_READY", "Gemini batch results are not ready", "no", true);
     const metadata = record(operation["metadata"] ?? {}, "gemini batch metadata");
     const output = record(operation["response"] ?? metadata["output"] ?? {}, "gemini batch output");
     if (output["responsesFile"] !== undefined) throw new Error("GEMINI_BATCH_FILE_OUTPUT_UNSUPPORTED");
-    const inlined = record(output["inlinedResponses"] ?? {}, "gemini inlined responses")["inlinedResponses"];
-    return (Array.isArray(inlined) ? inlined : []).map((item): BatchRawItemResult => {
+    const container = output["inlinedResponses"];
+    const inlined = container === undefined ? undefined : record(container, "gemini inlined responses")["inlinedResponses"];
+    if (inlined === undefined && state !== "SUCCEEDED") return [];
+    if (!Array.isArray(inlined)) throw new BatchRequestError("MALFORMED_RESPONSE", "Expected Gemini inline response array", "no", false);
+    return inlined.map((item): BatchRawItemResult => {
       const entry = record(item, "gemini inlined response");
       const customId = requiredText(record(entry["metadata"] ?? {}, "gemini item metadata")["key"], "gemini item key");
-      if (entry["response"] !== undefined && entry["error"] === undefined) return { customId, outcome: "succeeded", body: entry["response"], error: null };
+      if (entry["response"] != null && entry["error"] == null) return { customId, outcome: "succeeded", body: entry["response"], error: null };
       const error = record(entry["error"] ?? {}, "gemini item error");
       const failure = { code: String(error["code"] ?? "errored"), message: text(error["message"]) ?? "Gemini batch item failed" };
-      if (state === "CANCELLED") return { customId, outcome: "cancelled", body: null, error: failure };
-      if (state === "EXPIRED") return { customId, outcome: "expired", body: null, error: failure };
-      return { customId, outcome: "errored", body: null, error: failure };
+      return { customId, outcome: itemFailure(state, entry["error"] == null ? null : error), body: null, error: failure };
     });
   }
 
@@ -117,6 +120,14 @@ function modelPath(modelId: string): string {
 /** Documented states use a `BATCH_STATE_` prefix; `JOB_STATE_` is accepted for older examples. */
 function stateOf(operation: Record<string, unknown>): string {
   const metadata = record(operation["metadata"] ?? {}, "gemini batch metadata");
-  const raw = text(metadata["state"]) ?? (operation["done"] === true ? (operation["error"] === undefined ? "SUCCEEDED" : "FAILED") : "PENDING");
-  return raw.replace(/^(?:BATCH|JOB)_STATE_/u, "");
+  const state = (text(metadata["state"]) ?? "PENDING").replace(/^(?:BATCH|JOB)_STATE_/u, "");
+  if (ENDED.has(state) || operation["done"] !== true) return state;
+  // Missing success output is diagnosed by results(), never polled indefinitely.
+  return operation["error"] == null ? "SUCCEEDED" : "FAILED";
+}
+
+function itemFailure(state: string, error: Record<string, unknown> | null): BatchRawItemResult["outcome"] {
+  if (state === "CANCELLED" && (error === null || error["code"] === 1)) return "cancelled";
+  if (state === "EXPIRED" && (error === null || error["code"] === 4)) return "expired";
+  return "errored";
 }

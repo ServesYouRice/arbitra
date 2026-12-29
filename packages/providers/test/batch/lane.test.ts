@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { GeminiBatchDriver } from "../../src/batch/gemini-batch.js";
 import { OpenAiBatchDriver } from "../../src/batch/openai-batch.js";
 import { BatchRequestError } from "../../src/batch/contract.js";
 import { BatchItemCancelledError, BatchItemFailedError, BatchLane, BatchSubmissionUncertainError, type BatchItemRecord, type BatchSubmissionRecord } from "../../src/batch/lane.js";
@@ -415,4 +416,17 @@ describe("batch acknowledgement recovery", () => {
     expect(env.driver.submits).toHaveLength(1);
     expect((await env.budget()).reservations).toHaveLength(1);
   });
+});
+
+it("retains the Gemini job and members when result retrieval is malformed", async () => {
+  const env = environment();
+  const driver = new GeminiBatchDriver({ endpoint: "https://gemini.example/", apiKeyEnv: "TEST_KEY" }, {
+    credential: () => "fixture", client: { async send() { return { status: 200, headers: {}, body: { done: true, response: {} } }; } },
+  });
+  env.driver.onResults = () => driver.results("batches/test", new AbortController().signal);
+  await expect(env.lane().execute(item("audit/a"))).rejects.toMatchObject({ code: "BATCH_POLL_FAILED" });
+  expect(await env.lane().view()).toMatchObject([{ state: "submitted", items: [{ state: "submitted" }] }]);
+  env.driver.onResults = async () => env.driver.succeedAll();
+  await expect(env.lane().execute(item("audit/a"))).resolves.toMatchObject({ provenance: { providerJobId: "job-1" } });
+  expect(env.driver.submits).toHaveLength(1);
 });

@@ -273,3 +273,40 @@ describe("billable batch acknowledgements", () => {
     expect(requests).toHaveLength(1);
   });
 });
+
+describe("Gemini operation completion", () => {
+  const driver = (body: unknown) => new GeminiBatchDriver(configuration("https://gemini.example/"), options({ async send() { return ok(body); } }));
+  const job = "batches/job";
+  it.each(["BATCH_STATE_RUNNING", "FUTURE_STATE"])("honors done despite %s metadata", async (state) => {
+    const metadata = { state };
+    await expect(driver({ metadata }).status(job, signal)).resolves.toMatchObject({ ended: false });
+    await expect(driver({ done: true, metadata, response: {} }).status(job, signal)).resolves.toMatchObject({ ended: true, providerStatus: "SUCCEEDED" });
+    await expect(driver({ done: true, metadata, error: { code: 3, message: "invalid" } }).status(job, signal))
+      .resolves.toMatchObject({ ended: true, jobFailure: { code: "3", message: "invalid" } });
+    await expect(driver({ done: true, metadata }).status(job, signal)).resolves.toMatchObject({ ended: true });
+  });
+
+  it("refuses a non-terminal second read", async () => {
+    await expect(driver({ done: false }).results(job, signal)).rejects.toMatchObject({ retryable: true, accepted: "no" });
+  });
+
+  it.each([undefined, {}, { inlinedResponses: {} }, { inlinedResponses: { inlinedResponses: null } }, { inlinedResponses: { inlinedResponses: "bad" } }])(
+    "rejects malformed successful output %j", async (response) => {
+      await expect(driver({ done: true, response }).results(job, signal)).rejects.toMatchObject({ code: "MALFORMED_RESPONSE" });
+    });
+
+  it.each(["CANCELLED", "EXPIRED", "FAILED"])("allows absent but not malformed lines for %s", async (state) => {
+    const metadata = { state };
+    await expect(driver({ metadata }).results(job, signal)).resolves.toEqual([]);
+    await expect(driver({ metadata, response: { inlinedResponses: { inlinedResponses: {} } } }).results(job, signal))
+      .rejects.toMatchObject({ code: "MALFORMED_RESPONSE" });
+  });
+
+  it.each(["CANCELLED", "EXPIRED"])("keeps independent item errors separate from %s", async (state) => {
+    const lines = [{ response: {} }, { error: { code: 3 } }, { error: { code: 1 } }, { error: { code: 4 } }, {}, { error: {} }]
+      .map((value, i) => ({ ...value, metadata: { key: String(i) } }));
+    const results = await driver({ metadata: { state }, response: { inlinedResponses: { inlinedResponses: lines } } }).results(job, signal);
+    expect(results.map(({ outcome }) => outcome)).toEqual(["succeeded", "errored", state === "CANCELLED" ? "cancelled" : "errored",
+      state === "EXPIRED" ? "expired" : "errored", state.toLowerCase(), "errored"]);
+  });
+});
