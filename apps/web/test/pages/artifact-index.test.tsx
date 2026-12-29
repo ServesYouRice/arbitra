@@ -25,6 +25,22 @@ function openGroup(label: string): void {
 }
 
 describe("the artifact index", () => {
+  it("recovers in the same panel when another artifact is selected after a render error", async () => {
+    stubBrowser();
+    stubControlPlane(routes({
+      "GET /runs/run-1/artifacts/artifact%3Apreflight": { ...LISTING[0], kind: null },
+      "GET /runs/run-1/artifacts/artifact%3Acanonical-issues": { ...LISTING[1], content: "second artifact", truncated: false, continuationArtifactId: null },
+    }));
+    visit("?run=run-1&view=activity&item=artifact%3Aartifact%3Apreflight");
+    render(<App />);
+    const failure = await screen.findByText(/^this item could not be shown/);
+    const panel = failure.closest("aside");
+    const list = await screen.findByRole("list", { name: "artifacts of run" });
+    fireEvent.click(within(list).getByRole("button", { name: "canonical-issues" }));
+    expect((await screen.findByText("second artifact")).closest("aside")).toBe(panel);
+    expect(failure.isConnected).toBe(false);
+  });
+
   it("lists a group's rows only once it is opened, fifty at a time", async () => {
     stubBrowser();
     stubControlPlane(routes());

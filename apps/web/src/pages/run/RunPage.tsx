@@ -127,6 +127,7 @@ export function RunPage({ runId, tab, item }: { readonly runId: string; readonly
     : <Records runId={runId} current={current}>{current === "activity" ? <ActivityTab runId={runId} mode={mode} run={resource} events={events} artifacts={artifacts} overview={overview.value} selection={selection} onSelect={select} /> : <EvaluationView api={apis.evaluation} runId={runId} />}</Records>;
 
   const details = selection === null || !settled ? null : (() => {
+    const resetKey = selectionItem(selection);
     const close = (): void => select(null);
     // Where the selected item stands in the list its tab shows; none when it was opened from elsewhere or that list leaves it out.
     const steps = (tab: RunTab, as: (id: string) => Selection): DetailsNavigation | null => {
@@ -138,16 +139,16 @@ export function RunPage({ runId, tab, item }: { readonly runId: string; readonly
     };
     if (selection.kind === "node") {
       const node = findNode(resource, artifacts, selection.id);
-      return <DetailsPanel title={node === null ? `node ${selection.id}` : recordLabel(node, mode, stepModels(overview.value))} onClose={close}>
+      return <DetailsPanel resetKey={resetKey} title={node === null ? `node ${selection.id}` : recordLabel(node, mode, stepModels(overview.value))} onClose={close}>
         {node === null ? <p className="state" data-state="unexamined">node {selection.id} is not in this run's graph</p> : <NodeDetails key={node.id} runId={runId} node={node} overview={overview.value} events={events} artifacts={artifacts} onSelect={select} />}
       </DetailsPanel>;
     }
-    if (selection.kind === "issue") return <DetailsPanel title={`issue ${selection.id}`} onClose={close} navigation={steps("issues", (id) => ({ kind: "issue", id }))}><IssuePanel eventCount={eventCount} key={selection.id} runId={runId} candidateId={selection.id} overview={overview.value} artifacts={artifacts} refreshKey={refreshKey} /></DetailsPanel>;
+    if (selection.kind === "issue") return <DetailsPanel resetKey={resetKey} title={`issue ${selection.id}`} onClose={close} navigation={steps("issues", (id) => ({ kind: "issue", id }))}><IssuePanel eventCount={eventCount} key={selection.id} runId={runId} candidateId={selection.id} overview={overview.value} artifacts={artifacts} refreshKey={refreshKey} /></DetailsPanel>;
     // An Audit's task opens in plain words; the traceability chain stays for Feature and Testing plans, and old links.
-    if (selection.kind === "trace" && selection.level === "task" && mode === "audit") return <DetailsPanel title={`task ${selection.id}`} onClose={close} navigation={steps("plan", (id) => ({ kind: "trace", level: "task", id }))}><TaskPanel key={selection.id} runId={runId} taskId={selection.id} refreshKey={refreshKey} /></DetailsPanel>;
-    if (selection.kind === "trace") return <DetailsPanel title={`${selection.level} ${selection.id}`} onClose={close}><TraceDetails api={apis.artifacts} runId={runId} level={selection.level} id={selection.id} refreshKey={refreshKey} onSelect={(level, id) => select({ kind: "trace", level, id })} /></DetailsPanel>;
-    if (selection.kind === "attempt") return <DetailsPanel title={`model attempt ${selection.id}`} onClose={close}><AttemptDetails key={selection.id} api={apis.traces} runId={runId} traceId={selection.id} /></DetailsPanel>;
-    return <DetailsPanel title="artifact" onClose={close}><ArtifactView key={selection.id} api={apis.artifacts} runId={runId} artifactId={selection.id} /></DetailsPanel>;
+    if (selection.kind === "trace" && selection.level === "task" && mode === "audit") return <DetailsPanel resetKey={resetKey} title={`task ${selection.id}`} onClose={close} navigation={steps("plan", (id) => ({ kind: "trace", level: "task", id }))}><TaskPanel key={selection.id} runId={runId} taskId={selection.id} refreshKey={refreshKey} /></DetailsPanel>;
+    if (selection.kind === "trace") return <DetailsPanel resetKey={resetKey} title={`${selection.level} ${selection.id}`} onClose={close}><TraceDetails api={apis.artifacts} runId={runId} level={selection.level} id={selection.id} refreshKey={refreshKey} onSelect={(level, id) => select({ kind: "trace", level, id })} /></DetailsPanel>;
+    if (selection.kind === "attempt") return <DetailsPanel resetKey={resetKey} title={`model attempt ${selection.id}`} onClose={close}><AttemptDetails key={selection.id} api={apis.traces} runId={runId} traceId={selection.id} /></DetailsPanel>;
+    return <DetailsPanel resetKey={resetKey} title="artifact" onClose={close}><ArtifactView key={selection.id} api={apis.artifacts} runId={runId} artifactId={selection.id} /></DetailsPanel>;
   })();
 
   return <div className="run-page">

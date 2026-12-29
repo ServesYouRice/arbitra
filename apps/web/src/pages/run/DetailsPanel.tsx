@@ -14,7 +14,7 @@ export interface DetailsNavigation { readonly position: number; readonly total: 
  * through that list in place, with Previous and Next or with k and j. A view that fails to render fails inside the
  * panel, so its title and close stay.
  */
-export function DetailsPanel({ title, onClose, navigation = null, children }: { readonly title: string; readonly onClose: () => void; readonly navigation?: DetailsNavigation | null; readonly children: ReactNode }): ReactElement {
+export function DetailsPanel({ title, resetKey = title, onClose, navigation = null, children }: { readonly title: string; readonly resetKey?: string; readonly onClose: () => void; readonly navigation?: DetailsNavigation | null; readonly children: ReactNode }): ReactElement {
   const overlay = useMediaQuery(DETAILS_OVERLAY_QUERY);
   const panel = useRef<HTMLElement>(null);
   const close = useRef<HTMLButtonElement>(null);
@@ -59,7 +59,7 @@ export function DetailsPanel({ title, onClose, navigation = null, children }: { 
           <button aria-label="close details" className="button" ref={close} type="button" onClick={onClose}>close</button>
         </div>
       </div>
-      <div className="details__body"><ViewBoundary resetKey={title} label="this item">{children}</ViewBoundary></div>
+      <div className="details__body"><ViewBoundary resetKey={resetKey} label="this item">{children}</ViewBoundary></div>
     </aside>
   </>;
 }
