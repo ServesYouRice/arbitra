@@ -620,3 +620,70 @@ it("allows a slow upload and creation that each finish before the request timeou
   await expect(env.lane().execute(item("audit/a"))).resolves.toMatchObject({ provenance: { providerJobId: "job" } });
   expect(env.driver.finds).toEqual([]);
 });
+
+describe("durable batch cancellation", () => {
+  const activity = () => item("audit/retry", { settings: { ...settings, maximumWaitMs: 500 } });
+  const running = async () => ({ ended: false, providerStatus: "running", jobFailure: null });
+  it.each(["resume", "reconcile"])("retries a failed cancellation once on %s", async (mode) => {
+    const env = environment();
+    env.driver.onStatus = running;
+    env.driver.cancel = async (id) => {
+      env.driver.cancels.push(id);
+      if (env.driver.cancels.length === 1) throw new Error("offline");
+    };
+    const failure = await env.lane().execute(activity()).catch((error: unknown) => error);
+    const [intent] = await env.lane().submissions();
+    expect(intent?.error?.code).toBe("BATCH_CANCEL_FAILED");
+    env.timer.now += 50;
+    const lane = env.lane();
+    if (mode === "resume") await expect(lane.execute(activity())).rejects.toMatchObject({ message: expect.stringContaining("cancellation requested") });
+    else await Promise.all([lane.reconcile(), lane.reconcile()]);
+    await env.lane().reconcile();
+    expect(env.driver.cancels).toEqual(["job-1", "job-1"]);
+    expect(failure).toMatchObject({ code: "BATCH_DEADLINE_EXCEEDED", message: expect.stringMatching(/cancellation failed.*will be retried/u) });
+    expect((await lane.submissions())[0]).toMatchObject({ cancelRequestedAt: intent?.cancelRequestedAt, cancelReason: "deadline", cancelAcknowledgedAt: env.timer.now, error: null });
+    expect(env.driver.submits).toHaveLength(1);
+  });
+
+  it.each([true, false])("recovers an interrupted intent after polling (ended %s)", async (ended) => {
+    const env = environment();
+    env.driver.onStatus = running;
+    await expect(env.lane().execute(activity())).rejects.toMatchObject({ code: "BATCH_DEADLINE_EXCEEDED" });
+    const [record] = await env.lane().submissions();
+    if (!record) throw new Error("missing record");
+    const stored = { ...record, cancelReason: "all_items_cancelled" };
+    Reflect.deleteProperty(stored, "cancelAcknowledgedAt");
+    await env.backend.save("submission/" + record.id, stored);
+    env.driver.cancels.length = 0;
+    env.driver.onStatus = async () => ({ ended, providerStatus: ended ? "ended" : "running", jobFailure: null });
+    const result = await env.lane().reconcile();
+    expect(ended ? result.ended : result.pending).toEqual([record.id]);
+    expect(env.driver.cancels).toEqual(ended ? [] : ["job-1"]);
+    expect((await env.lane().submissions())[0]?.cancelReason).toBe("all_items_cancelled");
+  });
+});
+
+it("does not retry cancellation during reconciliation while a resumed waiter is collecting", async () => {
+  const env = environment();
+  const activity = () => item("audit/live", { settings: { ...settings, maximumWaitMs: 500 } });
+  const running = { ended: false, providerStatus: "running", jobFailure: null };
+  env.driver.onStatus = async () => running;
+  env.driver.cancel = async (id) => { env.driver.cancels.push(id); throw new Error("offline"); };
+  await expect(env.lane().execute(activity())).rejects.toMatchObject({ code: "BATCH_DEADLINE_EXCEEDED" });
+  let resume!: () => void;
+  const blocked = new Promise<void>((resolve) => { resume = resolve; });
+  let waiting = false;
+  env.driver.onStatus = async () => {
+    if (waiting) return running;
+    waiting = true;
+    await blocked;
+    return { ended: true, providerStatus: "ended", jobFailure: null };
+  };
+  const lane = env.lane();
+  const result = lane.execute(activity());
+  await until(() => waiting);
+  await lane.reconcile();
+  resume();
+  await expect(result).resolves.toMatchObject({ provenance: { providerJobId: "job-1" } });
+  expect(env.driver.cancels).toEqual(["job-1"]);
+});

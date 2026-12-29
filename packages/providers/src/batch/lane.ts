@@ -127,6 +127,7 @@ export interface BatchSubmissionRecord {
   readonly deadlineAt: number | null;
   readonly lastPolledAt: number | null;
   readonly endedAt: number | null;
+  readonly cancelAcknowledgedAt?: number;
   readonly cancelRequestedAt: number | null;
   readonly cancelReason: "deadline" | "all_items_cancelled" | null;
   readonly reconciliation: { readonly attempts: number; readonly lastResult: string | null };
@@ -206,6 +207,7 @@ export class BatchLane {
   readonly #timer: RuntimeTimer;
   readonly #waiters = new Map<string, Waiter>();
   readonly #groups = new Map<string, Group>();
+  readonly #cancellations = new Map<string, Promise<boolean>>();
   readonly #pollers = new Map<string, Promise<void>>();
   #writes: Promise<unknown> = Promise.resolve();
 
@@ -257,7 +259,13 @@ export class BatchLane {
       if (submission.state === "prepared") submission = await this.#serial(() => this.#abandonUnsent(id));
       if (submission.state === "sending" || submission.state === "uncertain") submission = await this.#reconcileSubmission(id);
       if (submission.state === "submitted") {
-        try { submission = await this.#pollOnce(id); } catch { /* recorded as pending; retried on the next reconcile */ }
+        try {
+          submission = await this.#pollOnce(id);
+          if (submission.state === "submitted" && submission.cancelRequestedAt !== null && submission.cancelAcknowledgedAt == null
+            && submission.cancelReason !== null && !this.#hasWaiters(submission)) {
+            await this.#requestCancel(id, submission.cancelReason, true);
+          }
+        } catch { /* recorded as pending; retried on the next reconcile */ }
       }
       if (submission.state === "ended") ended.push(id);
       else if (submission.state === "uncertain") uncertain.push(id);
@@ -544,8 +552,9 @@ export class BatchLane {
       // Checked after a poll, so a resumed wait past its deadline still collects a finished job.
       const now = this.#now();
       if (submission.deadlineAt !== null && now >= submission.deadlineAt) {
-        await this.#requestCancel(id, "deadline");
-        this.#rejectMembers(submission, new BatchItemFailedError("BATCH_DEADLINE_EXCEEDED", `No result within the configured maximum wait; cancellation requested for ${submission.providerJobId ?? id}. Late results are collected on reconcile.`, true));
+        const accepted = await this.#requestCancel(id, "deadline");
+        const outcome = accepted ? "cancellation requested" : "cancellation failed and will be retried";
+        this.#rejectMembers(submission, new BatchItemFailedError("BATCH_DEADLINE_EXCEEDED", `No result within the configured maximum wait; ${outcome} for ${submission.providerJobId ?? id}. Late results are collected on reconcile.`, true));
         return;
       }
       const nextPoll = Math.min(now + submission.pollIntervalMs, submission.deadlineAt ?? Infinity);
@@ -682,7 +691,7 @@ export class BatchLane {
   /** Cancels the provider job once every unfinished member has asked to cancel. */
   async #cancelIfAbandoned(id: string): Promise<void> {
     const submission = await this.#submission(id);
-    if (submission.state !== "submitted" || submission.cancelRequestedAt !== null) return;
+    if (submission.state !== "submitted" || submission.cancelAcknowledgedAt != null) return;
     for (const member of submission.members) {
       const attempt = (await this.#item(member.itemId))?.attempts.find(({ customId, submissionId }) => customId === member.customId && submissionId === submission.id);
       if (attempt !== undefined && !attempt.cancelRequested && ["queued", "submitted"].includes(attempt.state)) return;
@@ -690,23 +699,41 @@ export class BatchLane {
     await this.#requestCancel(id, "all_items_cancelled");
   }
 
-  async #requestCancel(id: string, reason: "deadline" | "all_items_cancelled"): Promise<void> {
+  async #requestCancel(id: string, reason: "deadline" | "all_items_cancelled", onlyIfIdle = false): Promise<boolean> {
+    const existing = this.#cancellations.get(id);
+    if (existing) return existing;
+    const request = this.#sendCancel(id, reason, onlyIfIdle);
+    this.#cancellations.set(id, request);
+    try { return await request; }
+    finally { this.#cancellations.delete(id); }
+  }
+
+  async #sendCancel(id: string, reason: "deadline" | "all_items_cancelled", onlyIfIdle: boolean): Promise<boolean> {
     const submission = await this.#serial(async () => {
       const current = await this.#submission(id);
-      if (current.cancelRequestedAt !== null || current.state !== "submitted") return null;
+      if (current.cancelRequestedAt !== null || current.state !== "submitted") return current;
       const next = { ...current, cancelRequestedAt: this.#now(), cancelReason: reason };
       await this.#saveSubmission(next);
       return next;
     });
-    if (submission?.providerJobId == null) return;
-    const jobId = submission.providerJobId;
-    try { await this.options.driver(submission.endpointId).cancel(jobId, ...this.#request()); }
+    if (submission.cancelAcknowledgedAt != null) return true;
+    if (submission.state !== "submitted" || submission.providerJobId === null || (onlyIfIdle && this.#hasWaiters(submission))) return false;
+    try { await this.options.driver(submission.endpointId).cancel(submission.providerJobId, ...this.#request()); }
     catch (error) {
       await this.#serial(async () => {
         const current = await this.#submission(id);
-        await this.#saveSubmission({ ...current, error: { code: "BATCH_CANCEL_FAILED", message: error instanceof Error ? error.message : String(error) } });
+        if (current.state === "submitted" && current.cancelAcknowledgedAt == null) {
+          await this.#saveSubmission({ ...current, error: { code: "BATCH_CANCEL_FAILED", message: error instanceof Error ? error.message : String(error) } });
+        }
       });
+      return false;
     }
+    await this.#serial(async () => {
+      const current = await this.#submission(id);
+      await this.#saveSubmission({ ...current, cancelAcknowledgedAt: this.#now(),
+        error: current.error?.code === "BATCH_CANCEL_FAILED" ? null : current.error });
+    });
+    return true;
   }
 
   // ---- helpers -----------------------------------------------------------------------------
