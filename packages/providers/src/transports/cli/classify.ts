@@ -33,11 +33,13 @@ function classify(support: CliTransportSupport, text: string, exitCode: number |
     return new TransportError("INVALID_REQUEST", `CLI_MODEL_UNAVAILABLE: ${support.displayName} refused the configured model: the plan it is signed in to may not include it, or this copy of the CLI is older than the model and does not know it (update the CLI, then try again).${effort}${suffix}`, false, null, zero ? noUsage("cli_model_unavailable") : undefined);
   }
   if (OUTPUT_LIMIT_PATTERN.test(text)) return new TransportError("OUTPUT_LIMIT", `MODEL_OUTPUT_LIMIT_REACHED: ${support.displayName} stopped at the output ceiling${suffix}`, false);
-  if (QUOTA_PATTERN.test(text)) {
+  const rate = RATE_PATTERN.test(text);
+  const quota = QUOTA_PATTERN.test(text);
+  if ((quota || rate) && (PLAN_PATTERN.test(text) || (quota && !shortThrottle(text)))) {
     const reset = resetTime(text, now);
     return new TransportError("QUOTA", `CLI_USAGE_LIMIT_REACHED: the ${support.displayName} subscription's usage allowance is exhausted${reset === null ? "" : ` until ${new Date(reset).toISOString()}`}${suffix}`, false, reset === null ? null : Math.max(0, reset - now), zero && quotaRejected ? noUsage("cli_usage_limit_refused") : undefined);
   }
-  if (RATE_PATTERN.test(text)) return new TransportError("RATE_LIMIT", `CLI_RATE_LIMITED: ${support.displayName} was throttled${suffix}`, true, retryHint(text));
+  if (rate || quota) return new TransportError("RATE_LIMIT", `CLI_RATE_LIMITED: ${support.displayName} was throttled${suffix}`, true, retryHint(text));
   // Observed live (P20 pilot): the Antigravity CLI ended with "Eligibility check failed: ... UNAVAILABLE (code 503):
   // The service is currently unavailable." It was not recognised, so it was not retried and the run failed.
   if (/\bAPI Error: 5\d\d|\b5\d\d\b.*(?:Internal|Service Unavailable|Bad Gateway)|\((?:code|status) 5\d\d\)|service is (?:currently |temporarily )?unavailable|stream disconnected|ECONNRESET|ETIMEDOUT|ENOTFOUND|network error/iu.test(text)
@@ -53,6 +55,16 @@ const MODEL_PATTERN = /model is not supported when using|model_not_found|model[^
 const OUTPUT_LIMIT_PATTERN = /exceeded the \d+ output token maximum|exceeded the output token limit|max_output_tokens|Output token limit hit/iu;
 const QUOTA_PATTERN = /quota[^\n]{0,40}(?:exhausted|exceeded|reached|used up)|(?:exhausted|exceeded|reached|used up)[^\n]{0,40}quota|usage limit|hit your (?:usage )?limit|limit reached|out of (?:extra )?usage|exhausted your (?:daily )?quota|quota exceeded[^\n]*per ?day|daily (?:request )?limit|weekly limit|credit balance/iu;
 const RATE_PATTERN = /rate[ _-]?limit|too many requests|\b429\b|RESOURCE_EXHAUSTED|overloaded|\b529\b/iu;
+
+const PLAN_PATTERN = /usage limit|credit balance|out of (?:extra )?usage|daily|weekly|monthly|per[ _-]?(?:day|week|month)|\b(?:[2-9]|\d{2,})[ -]?(?:hours?|h)\b/iu;
+
+function shortThrottle(text: string): boolean {
+  if (/rate[ _-]?limit/iu.test(text)) return true;
+  // Google uses "quota exceeded" for both plan exhaustion and per-minute throttles.
+  if (!/exceeded[^\n]{0,40}quota|quota[^\n]{0,40}exceeded/iu.test(text)) return false;
+  const delay = retryHint(text);
+  return /per[ _-]?minute/iu.test(text) || (delay !== null && delay <= 60_000);
+}
 
 /** Bounded single-line failure text with anything credential-shaped removed. */
 export function cliFailureDetail(text: string): string {
@@ -82,8 +94,11 @@ export function retryHint(text: string): number | null {
 export function resetTime(text: string, now: number): number | null {
   const epoch = /\|(\d{10})\b/u.exec(text)?.[1] ?? /resets?(?:_?at)?["':\s]+(\d{10})\b/iu.exec(text)?.[1];
   if (epoch !== undefined) return Number(epoch) * 1_000;
-  const iso = /\b(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))\b/u.exec(text)?.[1];
-  if (iso !== undefined && Number.isFinite(Date.parse(iso))) return Date.parse(iso);
+  const stated = /\b(?:resets?(?:[ _]?at)?|try again at|until)["': \t]+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))\b/giu;
+  for (const match of text.matchAll(stated)) {
+    const reset = Date.parse(match[1] ?? "");
+    if (reset > now) return reset;
+  }
   const relative = retryHint(text);
   if (relative !== null) return now + relative;
   // Observed live (October 21, 2026): the Codex CLI said "You've hit your usage limit. ... try again at 9:33 PM."

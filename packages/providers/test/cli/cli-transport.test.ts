@@ -893,3 +893,42 @@ describe("Gemini event loss", () => {
     await expect(send(f.transport)).resolves.toMatchObject({ text: "first last" });
   });
 });
+
+describe("CLI throttle windows", () => {
+  const support = requireCliTransportSupport("gemini-cli");
+  const throttle = "Rate limit reached for model-x. Please try again in 1.9s";
+  it.each([throttle, "Exceeded your current quota per minute", "Quota exceeded. Retry in 23s"])("retries %s", (message) => {
+    expect(classifyCliFailure(support, message, 1).code).toBe("RATE_LIMIT");
+  });
+  it.each(["Usage limit reached", "Exceeded your current quota", "Weekly rate limit", "5-hour rate limit reached", "Rate limit per day. Retry in 1s"])("preserves plan refusal for %s", (message) => {
+    expect(classifyCliFailure(support, message, 1).code).toBe("QUOTA");
+  });
+  it("keeps throttles out of the subscription ledger", async () => {
+    const f = await fixture({ vendor: "claude-code", replies: [{ kind: "model_error", text: throttle }] });
+    const error = await failure(send(f.transport));
+    expect(await f.ledger.current(f.support.transport, Date.now(), "model-x")).toBeNull();
+    expect(error).toMatchObject({ code: "RATE_LIMIT", retryable: true, retryAfterMs: 1900 });
+  });
+  it("ignores log timestamps around a stated clock reset", () => {
+    const now = new Date(2026, 9, 21, 18, 32);
+    const log = now.toISOString() + " warn";
+    const hint = "usage limit reached, try again at 9:33 PM";
+    for (const message of [log + " " + hint, hint + "\n" + log]) {
+      expect(resetTime(message, now.getTime())).toBe(new Date(2026, 9, 21, 21, 33).getTime());
+    }
+  });
+  it("requires a stated future ISO reset", () => {
+    const now = Date.parse("2026-01-02T00:00:00Z");
+    const future = "2026-01-03T00:00:00Z";
+    expect(resetTime("resets at 2026-01-01T00:00:00Z", now)).toBeNull();
+    expect(resetTime(future + " warn: retry in 3s", now)).toBe(now + 3000);
+    for (const prefix of ["resets at ", "try again at ", '"resetsAt":"']) {
+      expect(resetTime(prefix + future, now)).toBe(Date.parse(future));
+    }
+  });
+  it("uses the stated relative reset in the ledger despite a log timestamp", async () => {
+    const f = await fixture({ vendor: "claude-code", replies: [{ kind: "model_error", text: "Usage limit reached. Retry in 3 hours. 2020-01-01T00:00:00Z warn" }] });
+    expect(await failure(send(f.transport))).toMatchObject({ code: "QUOTA", retryAfterMs: 10_800_000 });
+    expect(await f.ledger.current(f.support.transport, Date.now(), "model-x")).not.toBeNull();
+  });
+});
