@@ -96,7 +96,9 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
           if (!tools.includes(use.name)) throw new Error(`NATIVE_HARNESS_TOOL_NOT_PERMITTED:${use.name}`);
           if (state.toolCalls > node.maxToolTurns) throw new Error(`NATIVE_HARNESS_TOOL_LIMIT:${node.maxToolTurns}`);
           const kind = claudeCodeToolClass(use.name);
-          for (const target of claudeCodeToolPaths(use.input)) {
+          const targets = claudeCodeToolPaths(use.name, use.input);
+          if (targets === null) throw new NativeEventError(`tool_input:${use.name}`);
+          for (const target of targets) {
             const relativePath = inside(roots, target);
             if (relativePath === null) throw new Error(`NATIVE_HARNESS_TOOL_PATH_OUTSIDE_WORKTREE:${use.name}`);
             if (kind === "write" && !writable.has(relativePath)) throw new Error(`NATIVE_HARNESS_WRITE_OUTSIDE_LEASE:${relativePath}`);

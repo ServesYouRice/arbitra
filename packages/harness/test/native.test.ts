@@ -194,3 +194,31 @@ async function waitFor(check: () => Promise<boolean>): Promise<void> {
   for (let attempt = 0; attempt < 200; attempt += 1) { if (await check()) return; await new Promise((wake) => setTimeout(wake, 25)); }
   throw new Error("WAIT_TIMEOUT");
 }
+
+describe("native file tool targets", () => {
+  it.each([
+    ["Read", undefined], ["Read", { file_path: 1 }], ["Write", { target: "tests/a.test.ts" }],
+    ["Edit", { file_path: " " }], ["Edit", { file_path: "tests/a.test.ts", edits: [{ file_path: 7 }] }],
+    ["Edit", { file_path: "tests/a.test.ts", edits: [null] }], ["Grep", { pattern: "x", path: false }],
+    ["Glob", { pattern: 1 }], ["Grep", {}],
+  ] as const)("rejects malformed %s before completion", async (tool, input) => {
+    const { failure, events } = await run({ steps: [{ tool, input }] });
+    expect(failure?.code).toBe(`NATIVE_HARNESS_MALFORMED_EVENT:tool_input:${tool}`);
+    expect(events.some(({ type }) => type === "completed")).toBe(false);
+  });
+
+  it("accepts scoped file tools and searches in the working directory", async () => {
+    const { failure, events } = await run({ steps: [
+      { tool: "Glob", input: { pattern: "*.ts" } }, { tool: "Grep", input: { pattern: "test" } },
+      { tool: "Edit", input: { file_path: "tests/a.test.ts", edits: [{ old_string: "a", new_string: "b" }] } },
+      { tool: "Write", input: { file_path: "tests/a.test.ts" } },
+    ] });
+    expect(failure).toBeNull();
+    expect(events.at(-1)?.type).toBe("completed");
+  });
+
+  it("checks the lease on every nested target", async () => {
+    const { failure } = await run({ steps: [{ tool: "Edit", input: { file_path: "tests/a.test.ts", edits: [{ file_path: "src/a.ts" }] } }] });
+    expect(failure?.code).toBe("NATIVE_HARNESS_WRITE_OUTSIDE_LEASE:src/a.ts");
+  });
+});

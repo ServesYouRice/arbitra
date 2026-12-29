@@ -146,17 +146,35 @@ export function claudeCodeHostLoginEnvironment(input: { readonly host: HostEnvir
     ...(config === undefined || config === "" ? {} : { CLAUDE_CONFIG_DIR: config }), ...quiet(input.temporaryDirectory), CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" });
 }
 
-/** Paths a tool call names, for detection of reads outside the scratch copy and writes outside the lease (A8). */
-export function claudeCodeToolPaths(input: unknown): readonly string[] {
-  if (typeof input !== "object" || input === null) return [];
-  const record = input as Record<string, unknown>;
+/** A8. A malformed call must never turn into a successful check of zero targets. */
+export function claudeCodeToolPaths(name: string, input: unknown): readonly string[] | null {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return null;
+  const fields = input as Record<string, unknown>;
   const paths: string[] = [];
-  for (const key of ["file_path", "notebook_path", "path"]) {
-    const value = record[key];
-    if (typeof value === "string" && value.length > 0) paths.push(value);
+  const collect = (entry: Record<string, unknown>): boolean => {
+    for (const key of ["file_path", "notebook_path", "path"]) {
+      if (!Object.hasOwn(entry, key)) continue;
+      const value = entry[key];
+      if (typeof value !== "string" || value.trim() === "" || value.includes("\0")) return false;
+      paths.push(value);
+    }
+    return true;
+  };
+  if (!collect(fields)) return null;
+  if (name === "Glob" || name === "Grep") {
+    if (typeof fields["pattern"] !== "string") return null;
+    if (!Object.hasOwn(fields, "path")) paths.push(".");
+  } else {
+    const required = name === "NotebookEdit" ? "notebook_path" : name === "LS" ? "path" : "file_path";
+    if (!Object.hasOwn(fields, required)) return null;
   }
-  const edits = record["edits"];
-  if (Array.isArray(edits)) for (const edit of edits) if (typeof edit === "object" && edit !== null && typeof (edit as Record<string, unknown>)["file_path"] === "string") paths.push((edit as Record<string, string>)["file_path"] as string);
+  if (Object.hasOwn(fields, "edits")) {
+    const edits = fields["edits"];
+    if (!Array.isArray(edits)) return null;
+    for (const edit of edits) {
+      if (typeof edit !== "object" || edit === null || Array.isArray(edit) || !collect(edit as Record<string, unknown>)) return null;
+    }
+  }
   return paths;
 }
 
