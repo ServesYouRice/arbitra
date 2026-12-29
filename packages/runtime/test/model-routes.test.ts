@@ -1,3 +1,4 @@
+import { readFailure } from "../src/failure-kinds.js";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -32,7 +33,7 @@ type CliReply = { readonly text: string } | { readonly quotaInMs: number | null;
  * Opus 5.5 two ways: through an API key (`opus-api`, the Anthropic Messages API answered by `send`) and through Claude
  * Code on a subscription (`opus-cc`, a stand-in transport that answers in order from `cli`).
  */
-async function fixture(execution: Record<string, unknown> = {}, root?: string) {
+async function fixture(execution: Record<string, unknown> = {}, root?: string, extraSubscription = false) {
   const directory = root ?? await mkdtemp(join(tmpdir(), "arbitra-model-routes-"));
   if (root === undefined) directories.push(directory);
   const example = JSON.parse(await readFile(new URL("../../../examples/audit-balanced.json", import.meta.url), "utf8")) as Record<string, unknown>;
@@ -40,11 +41,11 @@ async function fixture(execution: Record<string, unknown> = {}, root?: string) {
   const template = original.models["auditor-a"];
   if (template === undefined) throw new Error("FIXTURE_MODEL_ABSENT");
   const opus = { ...template, provider: "anthropic", modelId: "claude-opus-5-5", family: "claude", independenceGroup: "anthropic", effort: { supported: ["low", "medium", "high", "xhigh", "max"], collapse: {}, params: {} } };
-  const config = runConfigSchema.parse({ ...original, models: { "opus-api": { ...opus, transport: "anthropic-messages" }, "opus-cc": { ...opus, transport: "claude-code-cli" } }, workflow: {
+  const config = runConfigSchema.parse({ ...original, models: { ...(extraSubscription ? { "second-cc": { ...opus, transport: "claude-code-cli" } } : {}), "opus-api": { ...opus, transport: "anthropic-messages" }, "opus-cc": { ...opus, transport: "claude-code-cli" } }, workflow: {
     modelExecution: {
       endpoints: [{ id: "anthropic-api", providerId: "anthropic", transport: "anthropic-messages", endpoint: "https://api.anthropic.example/v1", apiKeyEnvVar: "FIXTURE_KEY" },
         { id: "claude-code", providerId: "anthropic", transport: "claude-code-cli", endpoint: "cli://claude-code", auth: "subscription_login" }],
-      modelEndpoints: { "opus-api": "anthropic-api", "opus-cc": "claude-code" }, maximumOutputTokens: 10, maximumTokens: 10_000_000,
+      modelEndpoints: { ...(extraSubscription ? { "second-cc": "claude-code" } : {}), "opus-api": "anthropic-api", "opus-cc": "claude-code" }, maximumOutputTokens: 10, maximumTokens: 10_000_000,
       maximumRetries: 0, timeoutMs: 5_000, rateLimits: { anthropic: { rpm: 1000, tpm: 100_000_000, maxConcurrent: 8 } }, ...execution,
     },
   } });
@@ -514,4 +515,32 @@ describe("a call that waits in place for its subscription's usage limit to reset
     expect(f.cliCalls).toHaveLength(MAXIMUM_LIMIT_WAITS + 1);
     expect(clock.pending).toEqual([]);
   });
+});
+
+it.each([null, 300, 600])("preserves the earliest subscription reset with a capped final API (%s)", async (delay) => {
+  vi.useFakeTimers({ toFake: ["Date"], now: START });
+  try {
+    const multiple = delay === 600;
+    const fallbacks = multiple ? { "opus-cc": "second-cc", "second-cc": "opus-api" } : { "opus-cc": "opus-api" };
+    const f = await fixture({ fallbacks, fallbackWaitMs: 100, maximumCostUsd: { "opus-api": 1.5 } }, undefined, multiple);
+    f.cli.push({ quotaInMs: delay });
+    if (multiple) f.cli.push({ quotaInMs: 300 });
+    f.cli.push({ text: "available" });
+    const activities = f.create();
+    expect(await activities.invoke(request("critic/first", "opus-cc"))).toEqual({ answer: "api:critic/first" });
+    const paused: unknown = await activities.invoke(request("critic/second", "opus-cc")).catch((error: unknown) => error);
+    expect(f.send).toHaveBeenCalledTimes(1);
+    if (delay === null) {
+      expect(paused).toBeInstanceOf(ProviderBudgetSuspendedError);
+      expect(String(paused)).toContain("has no fallback");
+    } else {
+      expect(paused).toBeInstanceOf(ProviderUsageLimitError);
+      expect(paused).toMatchObject({ retryAfterMs: 300 });
+      expect(String(paused)).toContain("dollar cap");
+      expect(readFailure(String(paused))).toMatchObject({ rule: "usage-limit", resetsAt: iso(START + 300) });
+      vi.setSystemTime(START + 301);
+      expect(await activities.invoke(request("critic/third", "opus-cc"))).toEqual({ answer: "cc:critic/third" });
+      expect(f.send).toHaveBeenCalledTimes(1);
+    }
+  } finally { vi.useRealTimers(); }
 });

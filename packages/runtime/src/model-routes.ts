@@ -239,14 +239,15 @@ export class ModelRoutes {
     const state = this.#state ?? EMPTY;
     const chain: string[] = [];
     for (let id: string | undefined = requested; id !== undefined && !chain.includes(id); id = this.execution.fallbacks?.[id]) chain.push(id);
-    const capped = chain.find((id) => state.out[id]?.reason === "cost_cap");
-    if (capped !== undefined) {
-      return new ProviderBudgetSuspendedError(`MODEL_COST_CAP_REACHED:${capped}: ${capped} has spent $${(state.spentUsd[capped] ?? 0).toFixed(2)} of its $${(this.execution.maximumCostUsd?.[capped] ?? 0).toFixed(2)} cap${chain.length > 1 ? ", and the profiles it falls back to are out too" : " and has no fallback"}. The run pauses with its work kept; resume it with a higher cap, or start it again with a fallback.`);
-    }
     // Paused as rate limited, with the soonest reset in the words a wake-up reads ("until <ISO time>").
-    const resets = chain.flatMap((id) => { const until = state.out[id]?.until; return until === undefined || until === null ? [] : [until]; }).sort();
+    const resets = chain.flatMap((id) => { const out = state.out[id]; const until = out?.reason === "usage_limit" ? out.until : null; return until === undefined || until === null ? [] : [until]; }).sort();
     const until = resets[0];
-    return new ProviderUsageLimitError(`MODEL_ROUTES_EXHAUSTED:${requested}: ${chain.join(", ")} ${chain.length === 1 ? "is" : "are all"} out (${chain.map((id) => `${id}: ${state.out[id]?.reason ?? "unknown"}`).join("; ")})${until === undefined ? "" : `, the first until ${until}`}. The run pauses with its work kept; resume it once one of them can answer again.`, 0,
+    const capped = chain.find((id) => state.out[id]?.reason === "cost_cap");
+    if (capped !== undefined && until === undefined) {
+      return new ProviderBudgetSuspendedError(`MODEL_COST_CAP_REACHED:${capped}: ${capped} has spent $${(state.spentUsd[capped] ?? 0).toFixed(2)} of its $${(this.execution.maximumCostUsd?.[capped] ?? 0).toFixed(2)} cap${this.execution.fallbacks?.[capped] !== undefined ? ", and the profiles it falls back to are out too" : " and has no fallback"}. The run pauses with its work kept; resume it with a higher cap, or start it again with a fallback.`);
+    }
+    const capNote = capped === undefined ? "" : ` ${capped} reached its dollar cap. Raising that cap may allow an earlier resume.`;
+    return new ProviderUsageLimitError(`MODEL_ROUTES_EXHAUSTED:${requested}: ${chain.join(", ")} ${chain.length === 1 ? "is" : "are all"} out (${chain.map((id) => `${id}: ${state.out[id]?.reason ?? "unknown"}`).join("; ")})${until === undefined ? "" : `, the first until ${until}`}. The run pauses with its work kept; resume it once one of them can answer again.${capNote}`, 0,
       until === undefined ? null : Math.max(0, Date.parse(until) - this.now()));
   }
 
