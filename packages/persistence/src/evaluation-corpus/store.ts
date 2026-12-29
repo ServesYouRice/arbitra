@@ -44,7 +44,7 @@ const REPORT_EXTENSION = "corpus-report";
 export interface CorpusClock { now(): number }
 
 export interface CorpusFileHandle extends Fsyncable {
-  write(data: Uint8Array): Promise<unknown>;
+  write(data: Uint8Array): Promise<{ bytesWritten: number }>;
   close(): Promise<void>;
 }
 
@@ -415,7 +415,15 @@ export class EvaluationCorpusStore {
       await this.#fileSystem.mkdir(this.directory, { recursive: true });
       const handle = await this.#fileSystem.open(this.journalPath, "a");
       try {
-        await handle.write(bytes);
+        let offset = 0;
+        while (offset < bytes.byteLength) {
+          const remaining = bytes.subarray(offset);
+          const { bytesWritten } = await handle.write(remaining);
+          if (!Number.isInteger(bytesWritten) || bytesWritten <= 0 || bytesWritten > remaining.byteLength) {
+            throw new Error("CORPUS_INVALID_WRITE_COUNT");
+          }
+          offset += bytesWritten;
+        }
         await fsync(handle, this.#fsyncPolicy, "expensive");
       } finally {
         await handle.close();

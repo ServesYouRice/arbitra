@@ -386,3 +386,45 @@ it("syncs the published ground truth directory before committing the import", as
   await store.import(bundle);
   expect(events).toEqual(["published", "write", "commit"]);
 });
+
+describe("corpus journal short writes", () => {
+  function limitedWriter(count: () => number): CorpusFileSystem {
+    return {
+      mkdir, readFile, truncate,
+      async open(path, flags) {
+        const handle = await open(path, flags);
+        return {
+          async write(data) {
+            const limit = count();
+            return limit === 17 ? handle.write(data.subarray(0, limit)) : { bytesWritten: limit };
+          },
+          sync: () => handle.sync(),
+          close: () => handle.close(),
+        };
+      },
+    };
+  }
+
+  it("persists the full batch across repeated short writes", async () => {
+    const root = await makeRoot();
+    await storeAt(root, limitedWriter(() => 17)).import(bundle);
+    const reopened = storeAt(root);
+    expect((await reopened.open()).truncatedBytes).toBe(0);
+    expect(await reopened.observations("real_world_outcomes")).toHaveLength(2);
+    expect(await reopened.provenance("run-1")).toEqual(run("run-1"));
+  });
+
+  it.each([0, -1, 0.5, NaN, 1_000_000])("recovers a partial append after an invalid count of %s", async (invalid) => {
+    const root = await makeRoot();
+    await storeAt(root).import({ groundTruth: [truthV1], runs: [run("run-1")] });
+    const before = await journal(root);
+    let calls = 0;
+    const store = storeAt(root, limitedWriter(() => ++calls === 2 ? invalid : 17));
+    const next = { runs: [run("run-2")] };
+    await expect(store.import(next)).rejects.toThrow("CORPUS_INVALID_WRITE_COUNT");
+    expect(await store.provenance("run-2")).toBeNull();
+    expect(await journal(root)).toBe(before);
+    expect((await store.import(next)).batch).toBe(2);
+    expect(await storeAt(root).provenance("run-2")).toEqual(run("run-2"));
+  });
+});
