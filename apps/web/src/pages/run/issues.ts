@@ -1,8 +1,8 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { placeSpan } from "@arbitra/runtime/line-span.js";
 import { findersOf, issueVerdict } from "@arbitra/runtime/short-summary.js";
 import type { ArtifactDescriptor } from "../../api/artifacts.js";
-import { useLoaded, type Loaded, type RunOverview } from "../../api/runs.js";
+import type { Loaded, RunOverview } from "../../api/runs.js";
 import { useApis } from "../../app/apis.js";
 import { checkMethodWords, SEVERITIES, type Verdict } from "../../app/words.js";
 import type { PersistedFinding, PersistedIssue, PersistedIssueSet, PersistedLocation } from "../../views/issue-board/model.js";
@@ -270,30 +270,80 @@ export function useIssues(runId: string | null, overview: RunOverview | null, ar
 }
 
 export type CheckAttempts = ReadonlyMap<string, { readonly modelId: string; readonly level: string | null; readonly attempt: number }>;
-// The Issues tab and the details panel read the same attempts; one read per client serves both for a run event.
-const attemptCaches = new WeakMap<TraceApi, Map<string, Promise<CheckAttempts>>>();
-
-/** The verification stage's recorded attempts: for each activity, the model and effort level of its last attempt. */
-export function useCheckAttempts(traces: TraceApi, runId: string | null, refreshKey: unknown): Loaded<CheckAttempts> {
-  return useLoaded(runId === null ? null : `check-attempts:${runId}`, () => {
-    const attemptReads = attemptCaches.get(traces) ?? new Map<string, Promise<CheckAttempts>>();
-    attemptCaches.set(traces, attemptReads);
-    const key = `${runId ?? ""}\u0000${String(refreshKey)}`;
-    const known = attemptReads.get(key);
-    if (known !== undefined) return known;
-    const read = readCheckAttempts(traces, runId ?? "");
-    attemptReads.set(key, read);
-    read.catch(() => attemptReads.delete(key));
-    for (const oldest of attemptReads.keys()) { if (attemptReads.size <= 4) break; attemptReads.delete(oldest); }
-    return read;
-  }, refreshKey);
+type AttemptState = Loaded<CheckAttempts>;
+interface AttemptRead {
+  readonly controller: AbortController;
+  readonly listeners: Set<(state: AttemptState) => void>;
+  state: AttemptState;
+  refreshKey: unknown;
+  queued: boolean;
 }
 
-async function readCheckAttempts(traces: TraceApi, runId: string): Promise<CheckAttempts> {
+const attemptCaches = new WeakMap<TraceApi, Map<string, AttemptRead>>();
+const idle: AttemptState = { value: null, error: null, loading: false };
+
+function publish(read: AttemptRead, state: AttemptState): void {
+  read.state = state;
+  for (const notify of read.listeners) notify(state);
+}
+
+// A burst during a scan needs just one more pass, starting after the newest event.
+async function refreshAttempts(traces: TraceApi, runId: string, read: AttemptRead): Promise<void> {
+  if (read.state.loading) { read.queued = true; return; }
+  const { signal } = read.controller;
+  do {
+    read.queued = false;
+    publish(read, { value: read.state.value, error: null, loading: true });
+    try {
+      const value = await readCheckAttempts(traces, runId, signal);
+      if (signal.aborted) return;
+      publish(read, { value, error: null, loading: false });
+    } catch (cause) {
+      if (signal.aborted) return;
+      publish(read, { value: read.state.value, error: cause instanceof Error ? cause.message : String(cause), loading: false });
+    }
+  } while (read.queued && !signal.aborted);
+}
+
+/** The verification stage's recorded attempts: for each activity, the model and effort level of its last attempt. */
+export function useCheckAttempts(traces: TraceApi, runId: string | null, refreshKey: unknown): AttemptState {
+  const [current, setCurrent] = useState<{ traces: TraceApi; runId: string; state: AttemptState } | null>(null);
+  // A new event must not tear down the subscription or abort its current page.
+  useEffect(() => {
+    if (runId === null) { setCurrent(null); return; }
+    const runs = attemptCaches.get(traces) ?? new Map<string, AttemptRead>();
+    attemptCaches.set(traces, runs);
+    const read: AttemptRead = runs.get(runId) ?? {
+      controller: new AbortController(), listeners: new Set(), state: idle, refreshKey: Symbol(), queued: false,
+    };
+    runs.set(runId, read);
+    const notify = (state: AttemptState): void => setCurrent({ traces, runId, state });
+    read.listeners.add(notify);
+    notify(read.state);
+    return () => {
+      read.listeners.delete(notify);
+      if (read.listeners.size === 0) {
+        runs.delete(runId);
+        read.controller.abort();
+      }
+    };
+  }, [traces, runId]);
+  useEffect(() => {
+    if (runId === null) return;
+    const read = attemptCaches.get(traces)?.get(runId);
+    if (read === undefined || Object.is(read.refreshKey, refreshKey)) return;
+    read.refreshKey = refreshKey;
+    void refreshAttempts(traces, runId, read);
+  }, [traces, runId, refreshKey]);
+  if (runId === null) return idle;
+  return current?.traces === traces && current.runId === runId ? current.state : { ...idle, loading: true };
+}
+
+async function readCheckAttempts(traces: TraceApi, runId: string, signal: AbortSignal): Promise<CheckAttempts> {
   const attempts = new Map<string, { readonly modelId: string; readonly level: string | null; readonly attempt: number }>();
   // A run checks a few hundred issues; the pages stop at fifty, well past any run recorded.
-  for (let offset: number | null = 0, page = 0; offset !== null && page < 50; page += 1) {
-    const read = await traces.list(runId, { nodeId: "verification" }, offset, 100);
+  for (let offset: number | null = 0, page = 0; !signal.aborted && offset !== null && page < 50; page += 1) {
+    const read = await traces.list(runId, { nodeId: "verification" }, offset, 100, signal);
     for (const { trace } of read.entries) {
       // An attempt's activity carries its turn (`…/question/turn-0`); the operation names the activity.
       const activity = trace.activityId.replace(/\/turn-\d+$/u, "");
