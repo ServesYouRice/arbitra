@@ -101,15 +101,17 @@ export interface IssueView {
   readonly evidence: readonly GroupedEvidence[];
   /** Each finder by model and effort (a scripted run's by its detector). */
   readonly foundBy: readonly string[];
-  /** Who checked it, by model and effort as its recorded attempt ran, else as the configuration assigns it; null when nothing checked it. */
+  /** Who checked it, by model and effort as its recorded attempt ran, else as the configuration assigns it; null when no checker can be named. */
   readonly checkedBy: string | null;
   /** The check's method when it was not a model's question. */
   readonly method: string | null;
   /** The plan's tasks that fix it. */
   readonly tasks: readonly { readonly id: string; readonly title: string }[];
-  /** Below the plan's severity bar, so the check skipped it. */
-  readonly belowBar: boolean;
+  readonly checkStatus: "checked" | "reviewers" | "below" | "open" | "unknown";
 }
+
+export const REVIEW_REJECTION = "Rejected by the reviewers without a verification check.";
+export const UNNAMED_CHECK = "Checked. The record does not name the model.";
 
 interface VerificationOperation { readonly candidateId: string; readonly verification?: { readonly activityId?: string; readonly method?: string } }
 interface BelowPlanScope { readonly candidateIds?: readonly string[] }
@@ -233,10 +235,14 @@ export function useIssues(runId: string, overview: RunOverview | null, artifacts
         foundBy: scripted ? ["scripted detectors"] : [...new Set(findersOf(issue.sourceFindingIds).map((finder) => models.get(finder) ?? finder))],
         checkedBy, method: method === "single_model_question" ? null : method,
         tasks: (plan.value?.tasks ?? []).filter(({ addresses }) => addresses.issues.includes(issue.candidateId)).map(({ id, title }) => ({ id, title })),
-        belowBar: belowBar.has(issue.candidateId),
+        checkStatus: issue.verificationOutcome !== null || checkedBy !== null ? "checked"
+          : operations.state === "loading" || operations.state === "error" ? "unknown"
+          : issue.disposition === "rejected" ? "reviewers"
+          : below.state === "loading" || below.state === "error" ? "unknown"
+          : belowBar.has(issue.candidateId) ? "below" : "open",
       };
     });
-  }, [issueSet.value, findings.value, operations.value, below.value, plan.value, attempts.value, overview, configuration]);
+  }, [issueSet.value, findings.value, operations.value, operations.state, below.value, below.state, plan.value, attempts.value, overview, configuration]);
   const notices = {
     findings: recordNotice("the places and evidence", findings),
     operations: recordNotice("who checked each issue", operations),

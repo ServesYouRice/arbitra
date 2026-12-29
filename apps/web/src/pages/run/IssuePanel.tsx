@@ -7,7 +7,7 @@ import { counted, severityWord } from "../../app/words.js";
 import { CopyButton } from "../../controls/CopyButton.js";
 import { useRunArtifact } from "../../views/issue-board/run-artifacts.js";
 import { stepModels } from "./facts.js";
-import { placeRange, placeText, recordNotice, type RecordNotice, type IssuesData, useCheckAttempts, useIssues, type IssueView } from "./issues.js";
+import { placeRange, placeText, REVIEW_REJECTION, UNNAMED_CHECK, recordNotice, type RecordNotice, type IssuesData, useCheckAttempts, useIssues, type IssueView } from "./issues.js";
 import { dissentText, NO_REASONS } from "./IssuesTab.js";
 import { attemptLabel, listWords, profileLabel } from "./models.js";
 
@@ -50,7 +50,11 @@ function IssueRecord({ notices, runId, view, reasoned, overview, artifacts, refr
   const models = stepModels(overview);
   const configuration = overview?.configuration ?? null;
   const first = places[0];
-  const checked = checkedBy === null ? `Not checked: ${view.belowBar ? "below the plan's bar" : "left open"}.` : `Checked by ${checkedBy}${view.method === null ? " against the code" : ""}: ${verdict === "not checked" ? OUTCOME_WORDS[issue.verificationOutcome ?? ""] ?? "no outcome recorded" : verdict}.`;
+  const checked = view.checkStatus === "unknown" ? null
+    : view.checkStatus === "reviewers" ? REVIEW_REJECTION
+    : view.checkStatus !== "checked" ? `Not checked: ${view.checkStatus === "below" ? "below the plan's bar" : "left open"}.`
+    : checkedBy === null ? UNNAMED_CHECK
+    : `Checked by ${checkedBy}${view.method === null ? " against the code" : ""}: ${verdict === "not checked" ? OUTCOME_WORDS[issue.verificationOutcome ?? ""] ?? "no outcome recorded" : verdict}.`;
   const recorded = second?.second?.activityId === undefined ? undefined : attempts?.get(second.second.activityId);
   const secondModel = second === null ? null : recorded !== undefined ? attemptLabel(configuration, recorded.modelId, recorded.level) : profileLabel(configuration, second.modelProfileId, "secondOpinion") ?? second.modelProfileId;
   const secondSaid = second?.second?.outcome === "REJECTED" ? "also rejected it" : second?.second?.outcome === "CONFIRMED" ? "upheld it" : "could not settle it";
@@ -84,8 +88,8 @@ function IssueRecord({ notices, runId, view, reasoned, overview, artifacts, refr
       {notice(notices.operations)}
       {notices.operations !== null && issue.verificationOutcome !== null ? <p>Recorded outcome: {OUTCOME_WORDS[issue.verificationOutcome] ?? issue.verificationOutcome}.</p> : null}
       {notice(notices.below)}
-      {notices.operations === null && (checkedBy !== null || notices.below === null) ? <p>{checked}</p> : null}
-      {issue.verificationReason === undefined ? checkedBy === null ? null : <p className="note">{reasoned ? "The check recorded no reason for it." : NO_REASONS}</p> : <p className="prose">{issue.verificationReason}</p>}
+      {notices.operations === null && checked !== null ? <p>{checked}</p> : null}
+      {issue.verificationReason === undefined ? view.checkStatus !== "checked" ? null : <p className="note">{reasoned ? "The check recorded no reason for it." : NO_REASONS}</p> : <p className="prose">{issue.verificationReason}</p>}
       {notice(recordNotice("the second opinion", opinion))}
       {second === null ? null : second.unavailable !== undefined ? <p>No second model could be asked before rejecting it, so it stays open: {second.unavailable}.</p>
         : <p>Asked a second model before rejecting it: {secondModel} {secondSaid}.{second.askedFor === undefined ? null : ` It stood in for ${profileLabel(configuration, second.askedFor, "secondOpinion") ?? second.askedFor}, whose allowance was out.`}</p>}

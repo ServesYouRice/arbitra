@@ -6,7 +6,7 @@ import { Link, useNavigation, useScrollMemory, useViewState } from "../../app/ro
 import { counted, SEVERITIES, severityWord, VERDICTS, type Verdict } from "../../app/words.js";
 import { describeSuppressionCandidate, describeUnexaminedSurface, type PersistedIssueSet, type PersistedVote } from "../../views/issue-board/model.js";
 import { stepModels } from "./facts.js";
-import { bySeverity, findText, narrows, NO_FILTER, placeText, shownIssues, useIssues, type IssuesData, type IssueFilter, type IssueView } from "./issues.js";
+import { REVIEW_REJECTION, UNNAMED_CHECK, bySeverity, findText, narrows, NO_FILTER, placeText, shownIssues, useIssues, type IssuesData, type IssueFilter, type IssueView } from "./issues.js";
 import { listWords } from "./models.js";
 
 /** How many issues a group shows before "Show N more". */
@@ -20,7 +20,7 @@ export const NO_REASONS = "This run's check gave no reasons: runs before October
 const GROUP_NOTES: Readonly<Record<Verdict, string>> = Object.freeze({
   confirmed: "Checked against the code and upheld.",
   unsettled: "The check could not settle these from the code alone. The plan checks each one after its tasks and records what it found: on the plans carried out so far, between a third and two thirds of such issues held.",
-  rejected: "The check found these are not problems, each with its reason.",
+  rejected: "The reviewers or the verification check rejected these issues.",
   "not checked": "No model checked these: below the plan's bar, or left open. One in a task is checked as that task is carried out.",
 });
 
@@ -101,6 +101,9 @@ function IssueGroup({ notices, runId, verdict, views, listed, filter, onFilter, 
   const planned = views.filter(({ tasks }) => tasks.length > 0).length;
   // A run before the check gave reasons has none at all: said once here, not on every row.
   const reasoned = views.some(({ issue }) => issue.verificationReason !== undefined);
+  const groupNote = verdict === "not checked" && views.some((view) => view.checkStatus === "checked" || view.checkStatus === "unknown") ? null
+    : verdict === "rejected" && views.length > 0 && views.every((view) => view.checkStatus === "checked") && !reasoned ? `The check found these are not problems. ${NO_REASONS}`
+    : verdict === "unsettled" && views.length > 0 && !reasoned ? `${GROUP_NOTES[verdict]} ${NO_REASONS}` : GROUP_NOTES[verdict];
   const plan = planned === 0 ? null : planned === views.length ? "all in the plan" : `${planned.toLocaleString("en")} in the plan`;
   const toggle = (severity: string): void => onFilter({ ...filter, severities: filter.severities.includes(severity) ? filter.severities.filter((chosen) => chosen !== severity) : [...filter.severities, severity] });
   const finder = filter.finder === null ? "" : filter.finder === "alone" ? "alone" : `model:${filter.finder.model}`;
@@ -124,8 +127,7 @@ function IssueGroup({ notices, runId, verdict, views, listed, filter, onFilter, 
         <label className="find">Find<input placeholder="file or words" type="search" value={filter.query} onChange={(event) => onFilter({ ...filter, query: event.target.value })} /></label>
       </div>
     </div>
-    {verdict === "not checked" && (notices.operations !== null || notices.below !== null) ? null : <p className="note">{verdict === "rejected" && views.length > 0 && !reasoned ? `The check found these are not problems. ${NO_REASONS}`
-      : `${GROUP_NOTES[verdict]}${verdict === "unsettled" && views.length > 0 && !reasoned ? ` ${NO_REASONS}` : ""}`}</p>}
+    {groupNote === null ? null : <p className="note">{groupNote}</p>}
     {narrows(filter) ? <p className="data" role="status">{listed.length.toLocaleString("en")} of {views.length.toLocaleString("en")} match</p> : null}
     {shown.length === 0 ? <p className="state" data-state="unexamined">{views.length === 0 ? `No issue is ${verdict}.` : "No issue here matches."}</p>
       : <ol aria-label={`${verdict} issues, ${filter.order === "file" ? "by file" : "most severe first"}`} className="issue-rows">{shown.map((view) => <IssueRow notices={notices} key={view.issue.candidateId} runId={runId} view={view} reasoned={reasoned} selected={view.issue.candidateId === selectedId} onSelect={onSelect} models={models} />)}</ol>}
@@ -150,7 +152,7 @@ function IssueRow({ notices, runId, view, reasoned, selected, onSelect, models }
     : places.length > 1 ? `${placeText(first)} · and ${counted(places.length - 1, "more place")}`
     : firstReports > 1 ? `${placeText(first)} · 1 location · ${counted(firstReports, "report")}`
     : placeText(first);
-  const reason = verdict !== "rejected" && verdict !== "unsettled" ? null : issue.verificationReason ?? (reasoned && verdict === "rejected" ? "The check recorded no reason for it." : null);
+  const reason = view.checkStatus !== "checked" || (verdict !== "rejected" && verdict !== "unsettled") ? null : issue.verificationReason ?? (reasoned && verdict === "rejected" ? "The check recorded no reason for it." : null);
   return <li className="issue-row" data-candidate-id={issue.candidateId} data-selected={selected} data-severity={issue.severity}>
     <div className="issue-row__head">
       <button aria-pressed={selected} className="issue-row__title" type="button" onClick={() => onSelect(issue.candidateId)}>{issue.claim.title}</button>
@@ -159,12 +161,13 @@ function IssueRow({ notices, runId, view, reasoned, selected, onSelect, models }
     <p className="issue-row__facts">
       {notices.findings === null ? <span className="issue-row__place">{placeSummary}</span> : null}
       {foundBy.length === 0 ? null : <span>found by {listWords(foundBy)}</span>}
-      {notices.operations !== null || checkedBy === null ? null : <span>checked by {checkedBy}</span>}
+      {notices.operations !== null || view.checkStatus !== "checked" ? null : <span>{checkedBy === null ? UNNAMED_CHECK : `checked by ${checkedBy}`}</span>}
       <button aria-label={`Review evidence: ${issue.claim.title}`} aria-pressed={selected} className="link-button issue-row__action" type="button" onClick={() => onSelect(issue.candidateId)}>Review evidence</button>
     </p>
     {issue.dissent.length === 0 ? null : <p className="issue-row__dissent state" data-state="dissent">disputed · {issue.dissent.map((vote) => dissentText(vote, models)).join(" · ")}</p>}
     {reason === null ? null : <p className="issue-row__reason">{reason}</p>}
-    {verdict === "not checked" && notices.operations === null && notices.below === null ? <p className="issue-row__reason">not checked: {view.belowBar ? "below the plan's bar" : "left open"}</p> : null}
+    {view.checkStatus === "reviewers" ? <p className="issue-row__reason">{REVIEW_REJECTION}</p> : null}
+    {view.checkStatus === "below" || view.checkStatus === "open" ? <p className="issue-row__reason">not checked: {view.checkStatus === "below" ? "below the plan's bar" : "left open"}</p> : null}
     {issue.variantOf === undefined ? null : <p className="issue-row__variant">variant of <Link to={{ page: "run", runId, tab: "issues", item: `issue:${issue.variantOf}` }}>{issue.variantOf}</Link></p>}
   </li>;
 }

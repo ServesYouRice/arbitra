@@ -137,6 +137,42 @@ describe("the Issues tab", () => {
     expect(panel.textContent).not.toMatch(/reading |could not be read|second opinion/);
   });
 
+  for (const mixed of [false, true]) {
+    it.each([false, true])("attributes a reviewer rejection with below-bar flag %s in a " + (mixed ? "mixed" : "review-only") + " group", async (below) => {
+      stubBrowser();
+      const review = issue("peer", "Peer decision", "high", "rejected", null, []);
+      const issues = mixed ? [review, ...ISSUES] : [review];
+      stubControlPlane(routes(artifactRoutes("run-1", { ...CONTENT, "canonical-issues": { ...ISSUE_SET, issues }, "verification-below-plan-scope": { candidateIds: below ? ["peer"] : [] } })));
+      visit("?run=run-1&view=issues&item=issue:peer");
+      render(<App />);
+      const panel = await screen.findByRole("complementary", { name: "details · issue peer" });
+      await within(panel).findByText("What was found");
+      const group = screen.getByRole("tabpanel", { name: "rejected issues" });
+      for (const element of [panel, row("Peer decision")]) {
+        expect(element.textContent).toContain("Rejected by the reviewers without a verification check.");
+        expect(element.textContent).not.toMatch(/left open|below the plan's bar|no reason|checked by/i);
+      }
+      expect(group.textContent).not.toMatch(/The check found these|each with its reason|gave no reasons/);
+      if (mixed) expect(row("Admin route lacks a role check").textContent).toContain("checked by");
+    });
+  }
+
+  it.each([["accepted", "CONFIRMED"], ["rejected", "REJECTED"], ["needs_verification", "STILL_NEEDS_VERIFICATION"], ["single_source", "REJECTED"]] as const)("shows a check for %s with no named model", async (disposition, outcome) => {
+    stubBrowser();
+    const issues = [issue("unknown", "Unnamed verifier", "high", disposition, outcome, [])];
+    stubControlPlane(routes({ ...artifactRoutes("run-1", { "canonical-issues": { ...ISSUE_SET, issues } }), "GET /runs/run-1/overview": { ...OVERVIEW, configuration: null } }));
+    visit("?run=run-1&view=issues&item=issue:unknown");
+    render(<App />);
+    const panel = await screen.findByRole("complementary", { name: "details · issue unknown" });
+    await within(panel).findByText("What was found");
+    for (const element of [panel, row("Unnamed verifier")]) {
+      expect(element.textContent).toContain("Checked. The record does not name the model.");
+      expect(element.textContent).not.toMatch(/left open|by the reviewers/);
+    }
+    expect(panel.textContent).toContain("gave no reasons");
+    expect(screen.getByRole("tabpanel").textContent).not.toContain("left open");
+  });
+
   it("says an issue no model checked is in a task, not that it is fixed or unplanned", async () => {
     // Review of December 12, 2026 (finding 9): a scripted run's unchecked issues, all in tasks, read "not planned", and
     // the details said "fixed by" before anything was carried out.
