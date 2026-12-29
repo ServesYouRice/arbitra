@@ -227,11 +227,18 @@ export const claudeCodeDialect: CliDialect = {
       },
       finish(exitCode, stderr) {
         if (result === null) throw incomplete(CLAUDE, exitCode, `${rejected ?? ""}\n${stderr}`, { outputSeen, usage: null });
-        const reply = text(result["result"]) ?? lastText ?? "";
+        const resultText = text(result["result"]);
         if (result["is_error"] === true || exitCode !== 0) {
-          throw classifyCliFailure(CLAUDE, `${rejected ?? ""}\n${reply}\n${String(result["api_error_status"] ?? "")}\n${stderr}`, exitCode, undefined,
+          // A failed process can echo the audit answer as its result. Only CLI diagnostics
+          // can establish that the account needs attention or the plan is exhausted.
+          const diagnostic = result["is_error"] === true && resultText?.trim() !== lastText?.trim() ? resultText : null;
+          const errors = Array.isArray(result["errors"]) ? result["errors"] : [result["errors"]];
+          const details = [result["error"], ...errors].map((error) => text(error) ?? text(record(error)?.["message"]));
+          const failure = [rejected, ...details, result["subtype"], result["api_error_status"], diagnostic, stderr].join("\n");
+          throw classifyCliFailure(CLAUDE, failure, exitCode, undefined,
             { outputSeen: outputSeen || result["structured_output"] != null, usage: failureUsage("claude", result["usage"]), quotaRejected: rejected !== null });
         }
+        const reply = resultText ?? lastText ?? "";
         const usage = record(result["usage"]);
         const input = count(usage?.["input_tokens"]); const read = count(usage?.["cache_read_input_tokens"]); const write = count(usage?.["cache_creation_input_tokens"]);
         const complete = usage !== null && (usage["cache_read_input_tokens"] === undefined || read !== null) && (usage["cache_creation_input_tokens"] === undefined || write !== null);

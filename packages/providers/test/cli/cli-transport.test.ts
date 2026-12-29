@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NativeProcessPort, NativeProcessResult } from "../../src/process.js";
 import { ProviderRegistry, type ProviderEndpoint } from "../../src/registry.js";
 import { TransportError, type ProviderTransport, type TransportRequest } from "../../src/transport-contract.js";
@@ -292,7 +292,7 @@ describe("Claude Code specifics", { timeout: 30_000 }, () => {
  * call's stream from its index and arguments, and optionally how its process ended (`process`); `state` names the
  * version the CLI reports and keeps every call's arguments.
  */
-async function injected(answer: (call: number, argv: readonly string[]) => { readonly lines: readonly unknown[]; readonly exitCode: number; readonly process?: Partial<NativeProcessResult> }) {
+async function injected(answer: (call: number, argv: readonly string[]) => { readonly lines: readonly unknown[]; readonly exitCode: number; readonly process?: Partial<NativeProcessResult> }, limits: ReturnType<typeof fileLimitLedger> | null = null) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "arbitra-cli-port-"))); roots.push(root);
   const home = join(root, "home"); const temporary = join(root, "tmp"); const executable = join(root, "claude");
   await Promise.all([home, temporary].map((directory) => mkdir(directory)));
@@ -309,7 +309,7 @@ async function injected(answer: (call: number, argv: readonly string[]) => { rea
   const support = requireCliTransportSupport("claude-code-cli");
   const env: Record<string, string> = { HOME: home, USERPROFILE: home, [support.executableEnvVar]: executable };
   const registry = new ProviderRegistry([{ id: "sub", providerId: "anthropic", transport: support.transport, endpoint: support.endpoint, auth: "subscription_login" }],
-    { cli: { lookup: (name) => env[name], process: port, temporaryDirectory: temporary, limits: null } });
+    { cli: { lookup: (name) => env[name], process: port, temporaryDirectory: temporary, limits } });
   return { home, temporary, executable, registry, transport: registry.transports["sub"] as ProviderTransport, state };
 }
 
@@ -930,5 +930,36 @@ describe("CLI throttle windows", () => {
     const f = await fixture({ vendor: "claude-code", replies: [{ kind: "model_error", text: "Usage limit reached. Retry in 3 hours. 2020-01-01T00:00:00Z warn" }] });
     expect(await failure(send(f.transport))).toMatchObject({ code: "QUOTA", retryAfterMs: 10_800_000 });
     expect(await f.ledger.current(f.support.transport, Date.now(), "model-x")).not.toBeNull();
+  });
+});
+
+describe("Claude failure diagnostics", () => {
+  it.each([
+    ["Check the refresh token", false, true],
+    ["The server sends 401 Unauthorized", true, false],
+    ["Document the usage limit", true, false],
+    ["Explain the invalid api key response", true, true],
+  ] as const)("keeps assistant prose out of diagnostics: %s", async (prose, echoed, failed) => {
+    const root = await mkdtemp(join(tmpdir(), "arbitra-ledger-")); roots.push(root);
+    const ledger = fileLimitLedger(join(root, "limits.json"));
+    const record = vi.spyOn(ledger, "record");
+    const f = await injected(() => ({ exitCode: 1, lines: [
+      { type: "assistant", message: { content: [{ type: "text", text: prose }] } },
+      { type: "result", is_error: failed, result: echoed ? prose : undefined, usage: { input_tokens: 10, output_tokens: 5 } },
+    ] }), ledger);
+    const error = await failure(send(f.transport));
+    expect(record).not.toHaveBeenCalled();
+    expect(await ledger.current(f.transport.id, Date.now(), "model-x")).toBeNull();
+    expect(error).toMatchObject({ code: "HTTP", usage: { inputTokens: 10, outputTokens: 5 } });
+    expect(error.message).not.toContain(prose);
+  });
+  it("uses result errors even after model output", async () => {
+    const f = await injected(() => ({ exitCode: 1, lines: [
+      { type: "assistant", message: { content: [{ type: "text", text: "Check the refresh token" }] } },
+      { type: "result", is_error: true, errors: ["unknown model token=abc123"] },
+    ] }));
+    const error = await failure(send(f.transport));
+    expect(error.code).toBe("INVALID_REQUEST");
+    expect(error.message).not.toContain("abc123");
   });
 });
