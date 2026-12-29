@@ -281,9 +281,9 @@ export class EvaluationCorpusStore {
       const report = buildCorpusReport(new CorpusView(state, asOfBatch), query, await this.#prefixDigest(asOfBatch), redactor);
       if (redactDeep(report, redactor).count !== 0) throw new Error("CORPUS_REPORT_REDACTION_INCOMPLETE");
       const ref = contentAddress(report, REPORT_EXTENSION);
-      if (state.exports.has(ref.hash)) return Object.freeze({ ref, report, status: "unchanged" as const });
       const written = await this.#artifacts.put(report, REPORT_EXTENSION, { durability: "expensive" });
       if (written.hash !== ref.hash) throw new Error("CORPUS_REPORT_ADDRESS_MISMATCH");
+      if (state.exports.has(ref.hash)) return Object.freeze({ ref, report, status: "unchanged" as const });
       const draft = state.clone();
       const batch = state.batches + 1;
       draft.applyExport({ report: ref, asOfBatch, query, batch });
@@ -312,7 +312,18 @@ export class EvaluationCorpusStore {
       const current = new Map(new CorpusView(state, state.batches).entries(entry.query.corpus, entry.query.runIds)
         .map((value) => [observationKey(value.original.corpus, value.original.runId, value.original.findingId), value.judgmentVersion]));
       // Masked identifiers can collide. Match and order before redacting, as in the export.
-      const previous = [...historical.entries(entry.query.corpus, entry.query.runIds)]
+      const observations = historical.entries(entry.query.corpus, entry.query.runIds);
+      const checked = new Set<string>();
+      for (const { original } of observations) {
+        const reference = historical.run(original.runId)?.groundTruth;
+        if (!reference) continue;
+        const truth = historical.groundTruth(reference.groundTruthId, reference.version);
+        if (!truth) throw new CorpusJournalCorruptError("missing historical ground truth");
+        if (checked.has(truth.artifact.hash)) continue;
+        await this.#readGroundTruth({ ...reference, artifact: truth.artifact, digest: truth.digest });
+        checked.add(truth.artifact.hash);
+      }
+      const previous = [...observations]
         .sort((a, b) => compareObservation(a.original, b.original));
       const supersededJudgments = previous.flatMap(({ original, judgmentVersion }) => {
         const { corpus, runId, findingId } = original;
@@ -419,18 +430,23 @@ export class EvaluationCorpusStore {
     this.#recovery = Object.freeze({ truncatedBytes, discardedRecords: lines.length - (lastCommit + 1), committedBatches: state.batches });
   }
 
+  async #readGroundTruth(record: { groundTruthId: string; version: number; artifact: ArtifactRef; digest: string }): Promise<GroundTruthVersion> {
+    let value: GroundTruthVersion;
+    try { value = validateGroundTruth(await this.#artifacts.get<unknown>(record.artifact)); }
+    catch (error) { throw new CorpusJournalCorruptError(`ground-truth artifact ${record.artifact.relativePath} is missing or invalid`, { cause: error }); }
+    if (value.groundTruthId !== record.groundTruthId || value.version !== record.version || digestOf(value) !== record.digest) {
+      throw new CorpusJournalCorruptError(`ground-truth artifact ${record.artifact.relativePath} does not match its record`);
+    }
+    return value;
+  }
+
   async #replay(state: CorpusState, record: CorpusRecord): Promise<boolean> {
     const expectAppended = (status: "appended" | "unchanged"): void => {
       if (status !== "appended") throw new CorpusJournalCorruptError(`duplicate ${record.t} record in batch ${record.batch}`);
     };
     switch (record.t) {
       case "ground_truth": {
-        let value: GroundTruthVersion;
-        try { value = validateGroundTruth(await this.#artifacts.get<unknown>(record.artifact)); }
-        catch (error) { throw new CorpusJournalCorruptError(`ground-truth artifact ${record.artifact.relativePath} is missing or invalid`, { cause: error }); }
-        if (value.groundTruthId !== record.groundTruthId || value.version !== record.version || digestOf(value) !== record.digest) {
-          throw new CorpusJournalCorruptError(`ground-truth artifact ${record.artifact.relativePath} does not match its record`);
-        }
+        const value = await this.#readGroundTruth(record);
         expectAppended(state.applyGroundTruth(value, record.artifact, record.batch));
         return true;
       }

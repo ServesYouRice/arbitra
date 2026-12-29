@@ -591,3 +591,41 @@ it("matches superseded judgments by original identity when report IDs collide af
   expect(JSON.stringify(result)).not.toMatch(/run-[12]|F-[12]/u);
   expect(await readFile(path)).toEqual(bytes);
 });
+
+describe("corpus report artifact integrity", () => {
+  const query = { corpus: "real_world_outcomes", groupBy: [] } as const;
+
+  it.each(["missing", "corrupt"])("checks only required ground truth on a warm store (%s)", async (damage) => {
+    const root = await makeRoot();
+    const store = storeAt(root);
+    await store.import(bundle);
+    await store.import({ groundTruth: [{ ...truthV1, version: 2 }] });
+    const exported = await store.exportReport(query, redactor);
+    const view = await store.view();
+    const path = (version: number) => join(root, view.groundTruth(truthV1.groundTruthId, version)?.artifact.relativePath ?? never());
+    await unlink(path(2));
+    expect((await store.reconstructReport(exported.ref, redactor)).report).toEqual(exported.report);
+    if (damage === "missing") await unlink(path(1));
+    else await writeFile(path(1), "damaged");
+    await expect(store.reconstructReport(exported.ref, redactor)).rejects.toBeInstanceOf(CorpusJournalCorruptError);
+    if (damage === "missing") await expect(readFile(path(1))).rejects.toMatchObject({ code: "ENOENT" });
+    else expect(await readFile(path(1), "utf8")).toBe("damaged");
+  });
+
+  it.each(["missing", "corrupt"])("restores a %s report without another journal entry", async (damage) => {
+    const root = await makeRoot();
+    const store = storeAt(root);
+    await store.import(bundle);
+    const exported = await store.exportReport(query, redactor);
+    const path = join(root, exported.ref.relativePath);
+    const before = await journal(root);
+    const saved = await readFile(path);
+    if (damage === "missing") await unlink(path);
+    else await writeFile(path, "damaged");
+    const reopened = storeAt(root);
+    expect(await reopened.exportReport(query, redactor)).toMatchObject({ status: "unchanged", ref: exported.ref });
+    expect(await journal(root)).toBe(before);
+    expect(await readFile(path)).toEqual(saved);
+    expect((await reopened.reconstructReport(exported.ref, redactor)).report).toEqual(exported.report);
+  });
+});
