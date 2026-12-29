@@ -1,5 +1,6 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { HostLookup } from "./discovery.js";
 
 /**
@@ -24,34 +25,41 @@ export interface CliLimitLedger {
 }
 
 const UNKNOWN_RESET_WINDOW_MS = 5 * 60 * 60 * 1_000;
-/** A model's entry sits beside its transport's: `antigravity-cli:gemini-4-argon-high`. */
-const keyOf = (transport: string, modelId?: string): string => modelId === undefined ? transport : `${transport}:${modelId}`;
-
+/**
+ * Each key has its own atomic replacement in the .d directory. The previous
+ * single-file cache is ignored so clearing a limit cannot revive an old entry.
+ */
 export function fileLimitLedger(path: string): CliLimitLedger {
-  const load = async (): Promise<Record<string, CliUsageLimit>> => {
-    try { const value = JSON.parse(await readFile(path, "utf8")) as unknown; return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, CliUsageLimit> : {}; }
-    catch { return {}; }
-  };
-  const save = async (value: Record<string, CliUsageLimit>) => {
-    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-    const temporary = `${path}.${process.pid}.tmp`;
-    await writeFile(temporary, `${JSON.stringify(value)}\n`, { mode: 0o600 });
-    await rename(temporary, path);
+  const directory = path + ".d";
+  const entryPath = (transport: string, modelId?: string) => {
+    const key = JSON.stringify([transport, modelId]);
+    return join(directory, createHash("sha256").update(key).digest("hex") + ".json");
   };
   return {
-    async record(limit) { await save({ ...await load(), [keyOf(limit.transport, limit.modelId)]: { ...limit, message: limit.message.slice(0, 400) } }); },
+    async record(limit) {
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+      const temporary = join(directory, randomUUID() + ".tmp");
+      try {
+        await writeFile(temporary, JSON.stringify({ ...limit, message: limit.message.slice(0, 400) }) + "\n", { flag: "wx", mode: 0o600 });
+        await rename(temporary, entryPath(limit.transport, limit.modelId));
+      } catch (error) {
+        await rm(temporary, { force: true }).catch(() => undefined);
+        throw error;
+      }
+    },
     async clear(transport, modelId) {
-      const all = await load();
-      const keys = [keyOf(transport), ...(modelId === undefined ? [] : [keyOf(transport, modelId)])].filter((key) => Object.hasOwn(all, key));
-      if (keys.length === 0) return;
-      for (const key of keys) delete all[key];
-      await save(all);
+      const files = [entryPath(transport)];
+      if (modelId !== undefined) files.push(entryPath(transport, modelId));
+      await Promise.all(files.map((file) => rm(file, { force: true })));
     },
     async current(transport, now, modelId) {
-      const entry = (await load())[keyOf(transport, modelId)];
-      if (entry === undefined || typeof entry.observedAt !== "number") return null;
-      const active = typeof entry.resetsAt === "number" ? entry.resetsAt > now : now - entry.observedAt < UNKNOWN_RESET_WINDOW_MS;
-      return active ? entry : null;
+      try {
+        const entry = JSON.parse(await readFile(entryPath(transport, modelId), "utf8")) as CliUsageLimit;
+        if (entry.transport !== transport || entry.modelId !== modelId || !Number.isFinite(entry.observedAt)
+          || (entry.resetsAt !== null && !Number.isFinite(entry.resetsAt)) || typeof entry.message !== "string") return null;
+        const active = entry.resetsAt !== null ? entry.resetsAt > now : now - entry.observedAt < UNKNOWN_RESET_WINDOW_MS;
+        return active ? entry : null;
+      } catch { return null; }
     },
   };
 }
