@@ -323,3 +323,31 @@ it("does not invent a cooldown for a final rate limit without a hint", async () 
   await expect(runtime.invoke(request(), context())).rejects.toMatchObject({ attempts: 1 });
   expect(limits.snapshot("provider").blockedUntil).toBe(0);
 });
+
+it.each(["scheduler admission", "usage recording", "continuation saving"])("preserves the local cause of %s without retrying", async (step) => {
+  const cause = new Error("storage unavailable token=private-value");
+  const limits = scheduler();
+  const budget = new DurableTokenBudget(20_000, { async load() { return null; }, async save() {} });
+  const send = vi.fn(async () => ({ ...successfulResponse(), continuation: "session" }));
+  if (step === "usage recording") vi.spyOn(budget, "recordActual").mockRejectedValue(cause);
+  const runtime = new ProviderInvocationRuntime({
+    transports: { fixture: { id: "fixture", send } }, scheduler: limits, budget,
+    continuation: new ContinuationStateStore({ async load() { return null; }, async save() { throw cause; } }, { enabled: true, now: () => 0 }),
+    traces: { record() {} },
+  });
+  const admission = step === "scheduler admission";
+  const result: unknown = await runtime.invoke(request(), context({ estimatedTokens: admission ? 11_000 : 10, maximumRetries: 2 })).catch((error: unknown) => error);
+  expect(result).toBeInstanceOf(ProviderInvocationFailure);
+  if (!(result instanceof ProviderInvocationFailure)) throw new Error("expected failure");
+  expect(result.message).toContain(step);
+  expect(result.message).toContain(admission ? "REQUEST_EXCEEDS_PROVIDER_TPM" : "storage unavailable");
+  expect(result.message).not.toMatch(/private-value|Provider provider failed/u);
+  if (admission) expect(result.cause).toMatchObject({ message: "REQUEST_EXCEEDS_PROVIDER_TPM:provider" });
+  else expect(result.cause).toBe(cause);
+  expect(result.resumable).toBe(true);
+  expect(send).toHaveBeenCalledTimes(admission ? 0 : 1);
+  expect(limits.snapshot("provider").active).toBe(0);
+  const [reservation] = (await budget.snapshot()).reservations;
+  expect(reservation?.settlement?.kind).toBe(admission ? "released" : undefined);
+  expect(reservation?.usage).toEqual(step === "continuation saving" ? successfulResponse().usage : null);
+});

@@ -1,3 +1,4 @@
+import { providerErrorDetail } from "./transports/json-transport.js";
 import { leftProcessesRunning, TransportError, withStreamTrace, type ProviderTransport, type StreamTrace, type TransportRequest, type TransportResponse } from "./transport-contract.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { RateLimitScheduler, type SchedulerLease } from "./scheduler.js";
@@ -71,7 +72,7 @@ export class ProviderBudgetSuspendedError extends Error {
 export class ProviderInvocationFailure extends Error {
   readonly degradedCompleteness = true;
   readonly resumable = true;
-  constructor(message: string, readonly attempts: number, readonly causeCode: string, readonly transportCode: string | null = null) { super(message); this.name = "ProviderInvocationFailure"; }
+  constructor(message: string, readonly attempts: number, readonly causeCode: string, readonly transportCode: string | null = null, options?: ErrorOptions) { super(message, options); this.name = "ProviderInvocationFailure"; }
 }
 /** The code a transport leads its failure's message with (`CLI_MODEL_UNAVAILABLE: …`), or `HTTP_<status>` for `Provider HTTP <status>`. */
 function transportCode(error: TransportError): string | null {
@@ -152,8 +153,10 @@ export class ProviderInvocationRuntime {
       let retryDelay: number | null = null;
       let dispatched = false;
       let startedAt = 0;
+      let localStep: string | null = "scheduler admission";
       try {
         lease = await this.options.scheduler.acquire(context.providerId, context.estimatedTokens, context.signal);
+        localStep = null;
         // Admission can span a suspend. Keep this lease so the wait counts only once.
         try { await this.suspends.awake(context.signal); }
         catch (error) { if (!context.signal.aborted) throw error; }
@@ -162,11 +165,14 @@ export class ProviderInvocationRuntime {
         dispatched = true;
         startedAt = this.suspends.now();
         const result = await sendWithTimeout(transport, effectiveRequest, context.signal, context.timeoutMs, this.timer);
+        localStep = "usage recording";
         await this.options.budget.recordActual(context.activityId, result.usage, reservation.reservationId);
+        localStep = "continuation saving";
         if (result.continuation !== null) await this.options.continuation.save(context.activityId, sessionContinuationState({
           transport: context.transportId, modelId: context.modelId, activityId: context.activityId,
           opaque: result.continuation, expiresAt: null,
         }));
+        localStep = null;
         this.options.traces.record(trace(context, attempt, "completed", null, result.usage));
         return result;
       } catch (error) {
@@ -191,6 +197,11 @@ export class ProviderInvocationRuntime {
         this.options.traces.record({ ...trace(context, attempt, resend || retryable ? "retry" : "failed",
           error instanceof TransportError ? error.code : "UNKNOWN", usage), ...(released === undefined ? {} : { released }),
           ...(interruption === null ? {} : { suspended: { from: new Date(interruption.from).toISOString(), to: new Date(interruption.to).toISOString() } }), ...(stream === null ? {} : { stream }) });
+        if (localStep !== null && !(error instanceof TransportError)) {
+          const detail = providerErrorDetail({ error: { message: error instanceof Error ? error.message : String(error) } });
+          throw new ProviderInvocationFailure(`Arbitra could not complete ${localStep}${detail ? ": " + detail : ""}. The run can resume.`,
+            attempts, "UNKNOWN", null, { cause: error });
+        }
         // Sent again under the same attempt number, with no backoff: the wait for the computer to be awake is the wait.
         if (resend) { resent += 1; attempt -= 1; continue; }
         const hint = error instanceof TransportError ? error.retryAfterMs : null;
