@@ -430,3 +430,28 @@ it("retains the Gemini job and members when result retrieval is malformed", asyn
   await expect(env.lane().execute(item("audit/a"))).resolves.toMatchObject({ provenance: { providerJobId: "job-1" } });
   expect(env.driver.submits).toHaveLength(1);
 });
+
+describe("terminal jobs without item lines", () => {
+  for (const terminalOutcome of ["completed", "cancelled", "expired"] as const) {
+    it.each([false, true])(terminalOutcome + " handles absent lines (partial %s)", async (partial) => {
+      const env = environment();
+      env.driver.onStatus = async () => ({ ended: true, terminalOutcome, providerStatus: "fixture", jobFailure: null });
+      env.driver.onResults = async () => partial ? env.driver.succeedAll().slice(0, 1) : [];
+      const lane = env.lane();
+      const ids = ["audit/a", "audit/b"];
+      await Promise.allSettled(ids.map((id) => lane.execute(item(id))));
+      const expected = terminalOutcome === "completed" ? "missing" : terminalOutcome;
+      const states = await Promise.all(ids.map(async (id) => (await lane.item(id))?.attempts[0]?.state));
+      expect(states).toEqual([partial ? "succeeded" : expected, expected]);
+      env.driver.onResults = async () => env.driver.succeedAll();
+      const retry = env.lane().execute(item("audit/b"));
+      if (expected === "missing") {
+        await expect(retry).rejects.toMatchObject({ code: "BATCH_RESULT_MISSING" });
+        expect(env.driver.submits).toHaveLength(1);
+      } else {
+        await expect(retry).resolves.toMatchObject({ provenance: { attempt: 2 } });
+        expect(env.driver.submits).toHaveLength(2);
+      }
+    });
+  }
+});

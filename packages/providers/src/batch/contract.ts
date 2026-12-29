@@ -38,6 +38,8 @@ export type BatchLookup =
   | { readonly kind: "unsupported"; readonly reason: string };
 
 export interface BatchJobStatus {
+  /** Applies only to absent item lines. Older drivers can omit it. */
+  readonly terminalOutcome?: "completed" | "failed" | "cancelled" | "expired" | null;
   readonly ended: boolean;
   /** Provider's own status word, recorded verbatim. */
   readonly providerStatus: string;

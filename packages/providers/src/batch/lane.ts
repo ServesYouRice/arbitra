@@ -588,8 +588,11 @@ export class BatchLane {
         const result = byCustomId.get(member.customId);
         const usage = result?.outcome === "succeeded" ? driver.usage(result.body) : null;
         if (usage !== null && attempt.reservationId !== null) await this.options.budget.recordActual(record.activityId, usage, attempt.reservationId);
-        const error = result?.error ?? (result === undefined ? status.jobFailure ?? { code: "BATCH_RESULT_MISSING", message: "No result line for this item" } : null);
-        const state: AttemptState = result?.outcome ?? (status.jobFailure === null ? "missing" : "errored");
+        const state: AttemptState = result?.outcome ?? (status.jobFailure !== null ? "errored"
+          : status.terminalOutcome === "cancelled" || status.terminalOutcome === "expired" ? status.terminalOutcome : "missing");
+        const error = result !== undefined ? result.error : status.jobFailure ?? (state === "missing"
+          ? { code: "BATCH_RESULT_MISSING", message: "No result line for this item" }
+          : { code: state, message: `Batch ${state} without a result for this item` });
         attempts.push({ ...attempt, state, body: result?.outcome === "succeeded" ? result.body : null, error, usage,
           late: attempt.cancelRequested && state === "succeeded" });
       }

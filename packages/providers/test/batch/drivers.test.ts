@@ -54,7 +54,7 @@ describe("OpenAI batch driver", () => {
     expect(line).toMatchObject({ custom_id: "a1-first", method: "POST", url: "/v1/responses", body: { model: "configured-model", max_output_tokens: 10, text: { format: { type: "json_schema" } } } });
     expect(requests[1]?.body).toEqual({ input_file_id: "file-in", endpoint: "/v1/responses", completion_window: "24h", metadata: { arbitra_submission_key: "arbitra-key" } });
 
-    await expect(driver.status("batch_1", signal)).resolves.toEqual({ ended: true, providerStatus: "completed", jobFailure: null });
+    await expect(driver.status("batch_1", signal)).resolves.toEqual({ ended: true, terminalOutcome: "completed", providerStatus: "completed", jobFailure: null });
     const results = await driver.results("batch_1", signal);
     expect(results.map(({ customId, outcome }) => ({ customId, outcome }))).toEqual([
       { customId: "a1-second", outcome: "errored" }, { customId: "a1-first", outcome: "succeeded" },
@@ -77,7 +77,7 @@ describe("OpenAI batch driver", () => {
     const driver = new OpenAiBatchDriver(configuration(base), options(client));
     await expect(driver.find("arbitra-key", "model", signal)).resolves.toEqual({ kind: "found", providerJobId: "batch_b" });
     await expect(driver.find("missing", "model", signal)).resolves.toEqual({ kind: "not_found" });
-    await expect(driver.status("batch_f", signal)).resolves.toEqual({ ended: true, providerStatus: "failed", jobFailure: { code: "invalid_json_line", message: "line 1" } });
+    await expect(driver.status("batch_f", signal)).resolves.toEqual({ ended: true, terminalOutcome: "failed", providerStatus: "failed", jobFailure: { code: "invalid_json_line", message: "line 1" } });
   });
 
   it("classifies a lost creation acknowledgment as possibly accepted, and upload or validation failures as definitely not", async () => {
@@ -117,7 +117,7 @@ describe("Anthropic Message Batches driver", () => {
     await expect(driver.submit({ submissionKey: "k", modelId: "configured-model", items: [{ customId: "a1-a", request }] }, signal)).resolves.toEqual({ providerJobId: "msgbatch_1" });
     expect(requests[0]).toMatchObject({ headers: { "x-api-key": "secret-value", "anthropic-version": "2023-06-01" },
       body: { requests: [{ custom_id: "a1-a", params: { model: "configured-model", system: [{ type: "text", text: "be brief", cache_control: { type: "ephemeral" } }], max_tokens: 10, messages: [{ role: "user", content: "hello" }] } }] } });
-    await expect(driver.status("msgbatch_1", signal)).resolves.toEqual({ ended: true, providerStatus: "ended", jobFailure: null });
+    await expect(driver.status("msgbatch_1", signal)).resolves.toEqual({ ended: true, terminalOutcome: "completed", providerStatus: "ended", jobFailure: null });
     const results = await driver.results("msgbatch_1", signal);
     expect(results.map(({ customId, outcome, error }) => ({ customId, outcome, code: error?.code ?? null }))).toEqual([
       { customId: "a1-c", outcome: "cancelled", code: "canceled" }, { customId: "a1-b", outcome: "errored", code: "invalid_request_error" },
@@ -158,7 +158,7 @@ describe("Gemini batch driver", () => {
     expect(requests[0]).toMatchObject({ headers: { "x-goog-api-key": "secret-value" }, body: { batch: { displayName: "arbitra-key", inputConfig: { requests: { requests: [
       { metadata: { key: "a1-a" }, request: { contents: [{ role: "user", parts: [{ text: "hello" }] }], systemInstruction: { parts: [{ text: "be brief" }] } } },
     ] } } } } });
-    await expect(driver.status("batches/abc", signal)).resolves.toEqual({ ended: true, providerStatus: "SUCCEEDED", jobFailure: null });
+    await expect(driver.status("batches/abc", signal)).resolves.toEqual({ ended: true, terminalOutcome: "completed", providerStatus: "SUCCEEDED", jobFailure: null });
     const results = await driver.results("batches/abc", signal);
     expect(results.map(({ customId, outcome }) => ({ customId, outcome }))).toEqual([{ customId: "a1-b", outcome: "errored" }, { customId: "a1-a", outcome: "succeeded" }]);
     expect(driver.parse(results[1]?.body, request)).toMatchObject({ text: "hi", usage: { inputTokens: 4, outputTokens: 2 } });
@@ -344,4 +344,12 @@ describe("OpenAI item diagnostics", () => {
       { customId: "last", outcome: "succeeded" }]);
     expect(driver.parse(result[2]?.body, request).text).toBe("hello");
   });
+});
+
+it.each(["cancelled", "expired"] as const)("normalizes %s OpenAI and Gemini job statuses", async (state) => {
+  const config = configuration("https://batch.example/");
+  const openai = new OpenAiBatchDriver(config, options({ async send() { return ok({ status: state }); } }));
+  const gemini = new GeminiBatchDriver(config, options({ async send() { return ok({ metadata: { state: "BATCH_STATE_" + state.toUpperCase() } }); } }));
+  await expect(openai.status("batch_1", signal)).resolves.toMatchObject({ ended: true, terminalOutcome: state });
+  await expect(gemini.status("batches/one", signal)).resolves.toMatchObject({ ended: true, terminalOutcome: state });
 });

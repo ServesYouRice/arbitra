@@ -69,6 +69,8 @@ export class GeminiBatchDriver implements BatchDriver {
     const error = operation["error"] == null ? null : record(operation["error"], "gemini operation error");
     return {
       ended: ENDED.has(state), providerStatus: state,
+      terminalOutcome: state === "SUCCEEDED" ? "completed" : state === "FAILED" ? "failed"
+        : state === "CANCELLED" ? "cancelled" : state === "EXPIRED" ? "expired" : null,
       jobFailure: error !== null || state === "FAILED" ? { code: String(error?.["code"] ?? "BATCH_FAILED"), message: text(error?.["message"]) ?? "Gemini batch failed" } : null,
     };
   }
