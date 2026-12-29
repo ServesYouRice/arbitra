@@ -144,6 +144,22 @@ describe("a live run's progress, on its stages", () => {
 });
 
 describe("what a live run has found so far", () => {
+  it("shows each live finding's severity in words, including expanded items", async () => {
+    stubBrowser();
+    const items = (["critical", "high", "medium", "low", "informational"] as const).map((severity, index) =>
+      ({ title: `Issue ${index}`, severity, path: null, line: null, auditorId: "auditor-a" }));
+    const bySeverity = { critical: 1, high: 1, medium: 1, low: 1, informational: 1 };
+    stubControlPlane(routes(discoveryProgress({ found: { total: items.length, bySeverity, items } }), "DISCOVERY_RUNNING"));
+    visit("?run=run-1");
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "All 5, not checked yet" }));
+    const rows = within(screen.getByRole("list", { name: "issues found so far" })).getAllByRole("listitem");
+    expect(rows.map((row) => row.dataset.severity)).toEqual(items.map(({ severity }) => severity));
+    rows.forEach((row, index) => {
+      expect(within(row).getByText(["critical", "high", "medium", "low", "info"][index] ?? "")).toBeTruthy();
+    });
+  });
+
   it("opens a long list twenty at a time, or all at once, and closes it again", async () => {
     stubBrowser();
     const items = Array.from({ length: 50 }, (_, index) => ({ title: `Issue ${index + 1}`, severity: "medium" as const, path: "src/a.ts", line: index + 1, auditorId: "auditor-a" }));

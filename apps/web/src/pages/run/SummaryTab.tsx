@@ -275,7 +275,7 @@ function FoundSoFar({ found }: { readonly found: RunProgress["found"] }): ReactE
     </div>
     {found.total === 0 ? <p className="note">Nothing found yet. Issues appear here as each part of the project is read.</p> : <>
       <ul aria-label="issues found so far" className="found-list">{shown.map((item, index) => <li className="found-item" data-severity={item.severity} key={`${index}:${item.title}`}>
-        <span className="found-item__title">{item.title}</span>
+        <span className="found-item__title"><strong>{severityWord(item.severity)}</strong> · <span>{item.title}</span></span>
         <span className="found-item__place">{item.path === null ? "no place recorded" : `${item.path}${item.line === null ? "" : `:${item.line}`}`}</span>
       </li>)}</ul>
       {left === 0 && shown.length <= FOUND_FIRST ? null : <div className="actions">
