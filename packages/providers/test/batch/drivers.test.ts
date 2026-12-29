@@ -353,3 +353,58 @@ it.each(["cancelled", "expired"] as const)("normalizes %s OpenAI and Gemini job 
   await expect(openai.status("batch_1", signal)).resolves.toMatchObject({ ended: true, terminalOutcome: state });
   await expect(gemini.status("batches/one", signal)).resolves.toMatchObject({ ended: true, terminalOutcome: state });
 });
+
+describe("batch request timers", () => {
+  const config = configuration("https://batch.example/");
+  const input = { submissionKey: "key", modelId: request.modelId, items: [{ customId: "a1-first", request }] };
+  const policy = { requestTimeoutMs: 100 };
+
+  it("gives upload, creation, result lookup and each download a fresh timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const bodies = [{ id: "upload" }, { id: "job" }, { output_file_id: "a", error_file_id: "b" }, "", ""];
+      const signals: AbortSignal[] = [];
+      const driver = new OpenAiBatchDriver(config, options({ async send(req) {
+        signals.push(req.signal);
+        await new Promise((resolve) => setTimeout(resolve, 90));
+        return ok(bodies.shift());
+      } }));
+      const work = driver.submit(input, signal, policy).then(({ providerJobId }) => driver.results(providerJobId, signal, policy));
+      await vi.advanceTimersByTimeAsync(450);
+      await expect(work).resolves.toEqual([]);
+      expect(new Set(signals).size).toBe(5);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each([true, false])("stops a client ignoring abort (upload %s)", async (upload) => {
+    vi.useFakeTimers();
+    try {
+      const requests: HttpRequest[] = [];
+      const driver = new OpenAiBatchDriver(config, options({ async send(req) {
+        requests.push(req);
+        if (!upload && req.url.endsWith("/files")) return ok({ id: "file" });
+        await new Promise((resolve) => setTimeout(resolve, 110));
+        return ok({ id: "late" });
+      } }));
+      const outcome = driver.submit(input, signal, policy).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(await outcome).toMatchObject({ code: "TIMEOUT", accepted: upload ? "no" : "unknown", retryable: true });
+      expect(requests).toHaveLength(upload ? 1 : 2);
+      expect(requests.at(-1)?.signal.aborted).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("stops after caller cancellation even if the upload client completes", async () => {
+    const controller = new AbortController();
+    let count = 0;
+    const driver = new OpenAiBatchDriver(config, options({ async send() {
+      count++;
+      controller.abort();
+      return ok({ id: "file" });
+    } }));
+    await expect(driver.submit(input, controller.signal, policy)).rejects.toMatchObject({ code: "CANCELLED", accepted: "no" });
+    expect(count).toBe(1);
+  });
+});

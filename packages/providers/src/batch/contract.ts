@@ -57,16 +57,22 @@ export interface BatchRawItemResult {
   readonly error: { readonly code: string; readonly message: string } | null;
 }
 
+/** Each HTTP exchange, including its response body, gets this full budget. */
+export interface BatchCallOptions {
+  readonly requestTimeoutMs: number;
+  readonly timer?: Pick<import("../runtime.js").RuntimeTimer, "timeout">;
+}
+
 /** Provider-specific batch API behind the registry. Drivers translate; the lane decides policy. */
 export interface BatchDriver {
   readonly id: string;
   readonly transport: string;
   readonly declaration: BatchCapabilityDeclaration;
-  submit(input: BatchSubmitInput, signal: AbortSignal): Promise<{ readonly providerJobId: string }>;
-  find(submissionKey: string, modelId: string, signal: AbortSignal): Promise<BatchLookup>;
-  status(providerJobId: string, signal: AbortSignal): Promise<BatchJobStatus>;
-  results(providerJobId: string, signal: AbortSignal): Promise<readonly BatchRawItemResult[]>;
-  cancel(providerJobId: string, signal: AbortSignal): Promise<void>;
+  submit(input: BatchSubmitInput, signal: AbortSignal, options?: BatchCallOptions): Promise<{ readonly providerJobId: string }>;
+  find(submissionKey: string, modelId: string, signal: AbortSignal, options?: BatchCallOptions): Promise<BatchLookup>;
+  status(providerJobId: string, signal: AbortSignal, options?: BatchCallOptions): Promise<BatchJobStatus>;
+  results(providerJobId: string, signal: AbortSignal, options?: BatchCallOptions): Promise<readonly BatchRawItemResult[]>;
+  cancel(providerJobId: string, signal: AbortSignal, options?: BatchCallOptions): Promise<void>;
   parse(body: unknown, request: TransportRequest): TransportResponse;
   /** Usage reported for a succeeded item, one whose answer `parse` refuses included; null when the body does not say what it read and wrote. */
   usage(body: unknown): TransportUsage | null;

@@ -3,7 +3,7 @@ import { geminiNativeCodec } from "../transports/gemini-native.js";
 import { statedUsage } from "../transports/json-transport.js";
 import { BatchRequestError } from "./contract.js";
 import type {
-  BatchCapabilityDeclaration, BatchDriver, BatchJobStatus, BatchLookup, BatchRawItemResult, BatchSubmitInput,
+  BatchCallOptions, BatchCapabilityDeclaration, BatchDriver, BatchJobStatus, BatchLookup, BatchRawItemResult, BatchSubmitInput,
 } from "./contract.js";
 import { BatchHttp, creationAcknowledgement, assertBatchId, encodeBeforeSend, record, requiredText, text, type BatchHttpOptions } from "./http.js";
 
@@ -32,24 +32,24 @@ export class GeminiBatchDriver implements BatchDriver {
     this.#http = new BatchHttp(configuration, (key) => ({ "x-goog-api-key": key }), options);
   }
 
-  async submit(input: BatchSubmitInput, signal: AbortSignal): Promise<{ readonly providerJobId: string }> {
+  async submit(input: BatchSubmitInput, signal: AbortSignal, options?: BatchCallOptions): Promise<{ readonly providerJobId: string }> {
     const model = encodeBeforeSend(() => modelPath(input.modelId));
     const requests = encodeBeforeSend(() => input.items.map(({ customId, request }) => ({ request: geminiNativeCodec.encode(request), metadata: { key: customId } })));
     const response = await this.#http.call({
       path: `${model}:batchGenerateContent`, billable: true,
       body: { batch: { displayName: input.submissionKey, inputConfig: { requests: { requests } } } },
-    }, signal);
+    }, signal, options);
     return creationAcknowledgement(() => {
       const operation = record(response, "gemini batch operation");
       return assertBatchId(requiredText(operation["name"], "gemini batch name"), BATCH_NAME, "gemini batch name");
     });
   }
 
-  async find(submissionKey: string, _modelId: string, signal: AbortSignal): Promise<BatchLookup> {
+  async find(submissionKey: string, _modelId: string, signal: AbortSignal, options?: BatchCallOptions): Promise<BatchLookup> {
     let pageToken: string | null = null;
     for (let page = 0; page < MAXIMUM_LISTING_PAGES; page += 1) {
       const query = new URLSearchParams({ pageSize: "100", ...(pageToken === null ? {} : { pageToken }) });
-      const listing = record(await this.#http.call({ path: `batches?${query.toString()}`, method: "GET" }, signal), "gemini batch list");
+      const listing = record(await this.#http.call({ path: `batches?${query.toString()}`, method: "GET" }, signal, options), "gemini batch list");
       for (const item of Array.isArray(listing["operations"]) ? listing["operations"] : []) {
         const operation = record(item, "gemini batch operation");
         const metadata = record(operation["metadata"] ?? {}, "gemini batch metadata");
@@ -63,8 +63,8 @@ export class GeminiBatchDriver implements BatchDriver {
     return { kind: "inconclusive", reason: `Submission key not found in ${MAXIMUM_LISTING_PAGES} listing pages` };
   }
 
-  async status(providerJobId: string, signal: AbortSignal): Promise<BatchJobStatus> {
-    const operation = await this.#operation(providerJobId, signal);
+  async status(providerJobId: string, signal: AbortSignal, options?: BatchCallOptions): Promise<BatchJobStatus> {
+    const operation = await this.#operation(providerJobId, signal, options);
     const state = stateOf(operation);
     const error = operation["error"] == null ? null : record(operation["error"], "gemini operation error");
     return {
@@ -75,8 +75,8 @@ export class GeminiBatchDriver implements BatchDriver {
     };
   }
 
-  async results(providerJobId: string, signal: AbortSignal): Promise<readonly BatchRawItemResult[]> {
-    const operation = await this.#operation(providerJobId, signal);
+  async results(providerJobId: string, signal: AbortSignal, options?: BatchCallOptions): Promise<readonly BatchRawItemResult[]> {
+    const operation = await this.#operation(providerJobId, signal, options);
     const state = stateOf(operation);
     if (!ENDED.has(state)) throw new BatchRequestError("NOT_READY", "Gemini batch results are not ready", "no", true);
     const metadata = record(operation["metadata"] ?? {}, "gemini batch metadata");
@@ -96,8 +96,8 @@ export class GeminiBatchDriver implements BatchDriver {
     });
   }
 
-  async cancel(providerJobId: string, signal: AbortSignal): Promise<void> {
-    await this.#http.call({ path: `${assertBatchId(providerJobId, BATCH_NAME, "gemini batch name")}:cancel`, body: {} }, signal);
+  async cancel(providerJobId: string, signal: AbortSignal, options?: BatchCallOptions): Promise<void> {
+    await this.#http.call({ path: `${assertBatchId(providerJobId, BATCH_NAME, "gemini batch name")}:cancel`, body: {} }, signal, options);
   }
 
   parse(body: unknown, request: TransportRequest): TransportResponse {
@@ -108,8 +108,8 @@ export class GeminiBatchDriver implements BatchDriver {
     return statedUsage(geminiNativeCodec, body);
   }
 
-  async #operation(providerJobId: string, signal: AbortSignal): Promise<Record<string, unknown>> {
-    return record(await this.#http.call({ path: assertBatchId(providerJobId, BATCH_NAME, "gemini batch name"), method: "GET" }, signal), "gemini batch operation");
+  async #operation(providerJobId: string, signal: AbortSignal, options?: BatchCallOptions): Promise<Record<string, unknown>> {
+    return record(await this.#http.call({ path: assertBatchId(providerJobId, BATCH_NAME, "gemini batch name"), method: "GET" }, signal, options), "gemini batch operation");
   }
 }
 

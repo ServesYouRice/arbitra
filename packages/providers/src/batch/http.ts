@@ -1,6 +1,6 @@
 import { FetchHttpClient, type HttpClient, type HttpResponse, type TransportConfiguration } from "../transport-contract.js";
 import { isQuotaRefusal, providerErrorDetail } from "../transports/json-transport.js";
-import { BatchRequestError } from "./contract.js";
+import { BatchRequestError, type BatchCallOptions } from "./contract.js";
 
 export interface BatchHttpOptions {
   readonly client?: HttpClient;
@@ -48,26 +48,50 @@ export class BatchHttp {
     } catch { return null; }
   }
 
-  async call(call: BatchCall, signal: AbortSignal): Promise<unknown> {
+  async call(call: BatchCall, signal: AbortSignal, options?: BatchCallOptions): Promise<unknown> {
     const billable = call.billable ?? false;
     const apiKey = this.#credential(this.configuration.apiKeyEnv);
     if (apiKey === undefined || apiKey.length === 0) {
       throw new BatchRequestError("AUTH", `Credential environment variable ${this.configuration.apiKeyEnv} is not set`, "no", false);
     }
     const url = /^https?:\/\//u.test(call.path) ? call.path : new URL(call.path, this.#base).toString();
+    if (signal.aborted) throw new BatchRequestError("CANCELLED", "Batch request cancelled before sending", "no", false);
+    const controller = new AbortController();
+    const acceptance = billable ? "unknown" : "no";
+    let rejectRequest!: (error: BatchRequestError) => void;
+    const stopped = new Promise<never>((_resolve, reject) => { rejectRequest = reject; });
+    const stop = (reason: BatchRequestError) => {
+      rejectRequest(reason);
+      controller.abort(reason);
+    };
+    const abort = () => stop(new BatchRequestError("CANCELLED", "Batch request cancelled", acceptance, true));
+    signal.addEventListener("abort", abort, { once: true });
+    let cancelTimer: (() => void) | undefined;
     let response: HttpResponse;
     try {
-      response = await this.#client.send({
-        url, headers: this.authHeaders(apiKey), body: call.body ?? null, signal,
+      if (options !== undefined) {
+        const { requestTimeoutMs, timer } = options;
+        const timeout = () => stop(new BatchRequestError("TIMEOUT", `Batch API request timed out after ${requestTimeoutMs}ms`, acceptance, true));
+        if (timer) cancelTimer = timer.timeout(requestTimeoutMs, timeout);
+        else {
+          const handle = setTimeout(timeout, requestTimeoutMs);
+          cancelTimer = () => clearTimeout(handle);
+        }
+      }
+      // A client may ignore abort. Reject the await too, preventing a later creation.
+      response = await Promise.race([stopped, this.#client.send({
+        url, headers: this.authHeaders(apiKey), body: call.body ?? null, signal: controller.signal,
         method: call.method ?? "POST",
         ...(call.bodyEncoding === undefined ? {} : { bodyEncoding: call.bodyEncoding }),
         ...(call.responseEncoding === undefined ? {} : { responseEncoding: call.responseEncoding }),
-      });
+      })]);
     } catch (error) {
-      // The request may have reached the provider. For a billable submission that is
-      // exactly the lost-acknowledgment window.
+      if (error instanceof BatchRequestError && error === controller.signal.reason) throw error;
       const message = error instanceof Error ? error.message : String(error);
-      throw new BatchRequestError(signal.aborted ? "CANCELLED" : "NETWORK", message, billable ? "unknown" : "no", true);
+      throw new BatchRequestError(signal.aborted ? "CANCELLED" : "NETWORK", message, acceptance, true);
+    } finally {
+      signal.removeEventListener("abort", abort);
+      cancelTimer?.();
     }
     if (response.status >= 200 && response.status < 300) return response.body;
     // The provider's own error class (bounded, redacted), so a schema rejection is distinguishable from an outage.

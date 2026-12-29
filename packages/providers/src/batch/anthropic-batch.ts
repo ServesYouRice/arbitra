@@ -2,7 +2,7 @@ import type { TransportConfiguration, TransportRequest, TransportResponse, Trans
 import { anthropicMessagesCodec } from "../transports/anthropic-messages.js";
 import { statedUsage } from "../transports/json-transport.js";
 import type {
-  BatchCapabilityDeclaration, BatchDriver, BatchJobStatus, BatchLookup, BatchRawItemResult, BatchSubmitInput,
+  BatchCallOptions, BatchCapabilityDeclaration, BatchDriver, BatchJobStatus, BatchLookup, BatchRawItemResult, BatchSubmitInput,
 } from "./contract.js";
 import { BatchHttp, creationAcknowledgement, encodeBeforeSend, jsonLines, record, requiredText, text, type BatchHttpOptions } from "./http.js";
 
@@ -27,9 +27,9 @@ export class AnthropicBatchDriver implements BatchDriver {
     this.#http = new BatchHttp(configuration, (key) => ({ "x-api-key": key, "anthropic-version": "2023-06-01" }), options);
   }
 
-  async submit(input: BatchSubmitInput, signal: AbortSignal): Promise<{ readonly providerJobId: string }> {
+  async submit(input: BatchSubmitInput, signal: AbortSignal, options?: BatchCallOptions): Promise<{ readonly providerJobId: string }> {
     const requests = encodeBeforeSend(() => input.items.map(({ customId, request }) => ({ custom_id: customId, params: anthropicMessagesCodec.encode(request) })));
-    const response = await this.#http.call({ path: "messages/batches", billable: true, body: { requests } }, signal);
+    const response = await this.#http.call({ path: "messages/batches", billable: true, body: { requests } }, signal, options);
     return creationAcknowledgement(() => {
       const batch = record(response, "anthropic batch");
       return requiredText(batch["id"], "anthropic batch id");
@@ -40,19 +40,19 @@ export class AnthropicBatchDriver implements BatchDriver {
     return { kind: "unsupported", reason: "Anthropic Message Batches accept no client submission key or metadata; confirm in the provider console whether the batch exists" };
   }
 
-  async status(providerJobId: string, signal: AbortSignal): Promise<BatchJobStatus> {
-    const batch = await this.#batch(providerJobId, signal);
+  async status(providerJobId: string, signal: AbortSignal, options?: BatchCallOptions): Promise<BatchJobStatus> {
+    const batch = await this.#batch(providerJobId, signal, options);
     const status = requiredText(batch["processing_status"], "anthropic processing_status");
     return { ended: status === "ended", terminalOutcome: status === "ended" ? "completed" : null, providerStatus: status, jobFailure: null };
   }
 
-  async results(providerJobId: string, signal: AbortSignal): Promise<readonly BatchRawItemResult[]> {
-    const batch = await this.#batch(providerJobId, signal);
+  async results(providerJobId: string, signal: AbortSignal, options?: BatchCallOptions): Promise<readonly BatchRawItemResult[]> {
+    const batch = await this.#batch(providerJobId, signal, options);
     const advertised = text(batch["results_url"]);
     // Credentials are only ever sent to the configured origin.
     const url = advertised === null ? `messages/batches/${encodeURIComponent(providerJobId)}/results` : this.#http.sameOrigin(advertised);
     if (url === null) throw new Error("BATCH_RESULTS_URL_UNTRUSTED");
-    const content = await this.#http.call({ path: url, method: "GET", responseEncoding: "text" }, signal);
+    const content = await this.#http.call({ path: url, method: "GET", responseEncoding: "text" }, signal, options);
     return jsonLines(content, "anthropic batch results").map((line): BatchRawItemResult => {
       const customId = requiredText(line["custom_id"], "anthropic custom_id");
       const result = record(line["result"], "anthropic result");
@@ -66,8 +66,8 @@ export class AnthropicBatchDriver implements BatchDriver {
     });
   }
 
-  async cancel(providerJobId: string, signal: AbortSignal): Promise<void> {
-    await this.#http.call({ path: `messages/batches/${encodeURIComponent(providerJobId)}/cancel`, body: {} }, signal);
+  async cancel(providerJobId: string, signal: AbortSignal, options?: BatchCallOptions): Promise<void> {
+    await this.#http.call({ path: `messages/batches/${encodeURIComponent(providerJobId)}/cancel`, body: {} }, signal, options);
   }
 
   parse(body: unknown, request: TransportRequest): TransportResponse {
@@ -79,7 +79,7 @@ export class AnthropicBatchDriver implements BatchDriver {
     return statedUsage(anthropicMessagesCodec, body);
   }
 
-  async #batch(providerJobId: string, signal: AbortSignal): Promise<Record<string, unknown>> {
-    return record(await this.#http.call({ path: `messages/batches/${encodeURIComponent(providerJobId)}`, method: "GET" }, signal), "anthropic batch");
+  async #batch(providerJobId: string, signal: AbortSignal, options?: BatchCallOptions): Promise<Record<string, unknown>> {
+    return record(await this.#http.call({ path: `messages/batches/${encodeURIComponent(providerJobId)}`, method: "GET" }, signal, options), "anthropic batch");
   }
 }

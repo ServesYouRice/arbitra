@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { ProviderBudgetSuspendedError, type InvocationBudget, type RuntimeTimer, type TraceSink } from "../runtime.js";
 import { TransportError, type TransportRequest, type TransportResponse, type TransportUsage } from "../transport-contract.js";
-import { BatchRequestError, type BatchCapabilityDeclaration, type BatchDriver, type BatchJobStatus, type BatchRawItemResult } from "./contract.js";
+import { BatchRequestError, type BatchCapabilityDeclaration, type BatchCallOptions, type BatchDriver, type BatchJobStatus, type BatchRawItemResult } from "./contract.js";
 
 /** Operator policy for one batch lane. Validated by the run configuration schema. */
 export interface BatchLaneSettings {
@@ -290,7 +290,7 @@ export class BatchLane {
       if (!PROVIDER_JOB_ID.test(jobId)) throw new Error("INVALID_PROVIDER_JOB_ID");
       const bound = (await this.submissions()).find((other) => other.id !== submissionId && other.providerJobId === jobId);
       if (bound !== undefined) throw new Error(`BATCH_PROVIDER_JOB_ALREADY_BOUND:${jobId}:${bound.id}`);
-      try { providerStatus = (await this.#withTimeout((signal) => this.options.driver(decided.endpointId).status(jobId, signal))).providerStatus; }
+      try { providerStatus = (await this.options.driver(decided.endpointId).status(jobId, ...this.#request())).providerStatus; }
       catch (error) { throw new Error(`BATCH_PROVIDER_JOB_UNVERIFIED:${jobId}: ${error instanceof Error ? error.message : String(error)}`); }
     }
     return this.#serial(async () => {
@@ -446,9 +446,9 @@ export class BatchLane {
     } catch (error) { for (const member of members) member.reject(error); return; }
     let providerJobId: string;
     try {
-      ({ providerJobId } = await this.#withTimeout((signal) => driver.submit({
+      ({ providerJobId } = await driver.submit({
         submissionKey: submission.key, modelId: group.modelId, items: members.map(({ customId, item }) => ({ customId, request: item.request })),
-      }, signal)));
+      }, ...this.#request()));
     } catch (error) {
       if (error instanceof BatchRequestError && error.accepted === "no") {
         await this.#serial(async () => {
@@ -485,7 +485,7 @@ export class BatchLane {
     if (submission.state !== "sending" && submission.state !== "uncertain") return submission;
     const driver = this.options.driver(submission.endpointId);
     let lookup: Awaited<ReturnType<BatchDriver["find"]>>;
-    try { lookup = await this.#withTimeout((signal) => driver.find(submission.key, submission.modelId, signal)); }
+    try { lookup = await driver.find(submission.key, submission.modelId, ...this.#request()); }
     catch (error) { lookup = { kind: "inconclusive", reason: error instanceof Error ? error.message : String(error) }; }
     return this.#serial(async () => {
       const current = await this.#submission(id);
@@ -567,7 +567,7 @@ export class BatchLane {
     if (submission.state !== "submitted" || submission.providerJobId === null) return submission;
     const jobId = submission.providerJobId;
     const driver = this.options.driver(submission.endpointId);
-    const status = await this.#withTimeout((signal) => driver.status(jobId, signal));
+    const status = await driver.status(jobId, ...this.#request());
     if (!status.ended) {
       return this.#serial(async () => {
         const next = { ...(await this.#submission(id)), providerStatus: status.providerStatus, lastPolledAt: this.#now() };
@@ -575,7 +575,7 @@ export class BatchLane {
         return next;
       });
     }
-    const results = await this.#withTimeout((signal) => driver.results(jobId, signal));
+    const results = await driver.results(jobId, ...this.#request());
     return this.#serial(() => this.#collect(id, driver, status, results));
   }
 
@@ -700,7 +700,7 @@ export class BatchLane {
     });
     if (submission?.providerJobId == null) return;
     const jobId = submission.providerJobId;
-    try { await this.#withTimeout((signal) => this.options.driver(submission.endpointId).cancel(jobId, signal)); }
+    try { await this.options.driver(submission.endpointId).cancel(jobId, ...this.#request()); }
     catch (error) {
       await this.#serial(async () => {
         const current = await this.#submission(id);
@@ -745,16 +745,8 @@ export class BatchLane {
     for (const waiter of this.#waiters.values()) waiter.reject(error);
   }
 
-  async #withTimeout<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
-    const controller = new AbortController();
-    let rejectTimeout: (error: Error) => void = () => undefined;
-    const timeout = new Promise<never>((_resolve, reject) => { rejectTimeout = reject; });
-    const cancel = this.#timer.timeout(this.options.requestTimeoutMs, () => {
-      controller.abort("timeout");
-      rejectTimeout(new BatchRequestError("TIMEOUT", `Batch API request timed out after ${this.options.requestTimeoutMs}ms`, "unknown", true));
-    });
-    try { return await Promise.race([operation(controller.signal), timeout]); }
-    finally { cancel(); }
+  #request(): [AbortSignal, BatchCallOptions] {
+    return [new AbortController().signal, { requestTimeoutMs: this.options.requestTimeoutMs, timer: this.#timer }];
   }
 
   async #item(itemId: string): Promise<BatchItemRecord | null> {

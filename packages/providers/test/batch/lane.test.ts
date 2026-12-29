@@ -585,3 +585,38 @@ describe("batch polling deadline", () => {
     expect(env.driver.cancels).toEqual([]);
   });
 });
+
+it("uses fresh upload and creation timers and reconciles a timed out creation only once", async () => {
+  const env = environment();
+  let creations = 0;
+  const driver = new OpenAiBatchDriver({ endpoint: "https://batch.example/", apiKeyEnv: "TEST_KEY" }, {
+    credential: () => "fixture", client: { async send({ url }) {
+      if (url.endsWith("/files")) {
+        await env.timer.sleep(4_900);
+        return { status: 200, headers: {}, body: { id: "file" } };
+      }
+      creations++;
+      await env.timer.sleep(5_100);
+      return { status: 200, headers: {}, body: { id: "late" } };
+    } },
+  });
+  Object.assign(env.driver, { submit: driver.submit.bind(driver) });
+  await expect(env.lane().execute(item("audit/a"))).rejects.toBeInstanceOf(BatchSubmissionUncertainError);
+  await expect(env.lane().execute(item("audit/a"))).rejects.toBeInstanceOf(BatchSubmissionUncertainError);
+  expect(creations).toBe(1);
+  expect(env.driver.finds).toHaveLength(2);
+});
+
+it("allows a slow upload and creation that each finish before the request timeout", async () => {
+  const env = environment();
+  const driver = new OpenAiBatchDriver({ endpoint: "https://batch.example/", apiKeyEnv: "TEST_KEY" }, {
+    credential: () => "fixture", client: { async send({ url }) {
+      await env.timer.sleep(4_900);
+      return { status: 200, headers: {}, body: { id: url.endsWith("/files") ? "file" : "job" } };
+    } },
+  });
+  Object.assign(env.driver, { submit: driver.submit.bind(driver) });
+  env.driver.onResults = async () => [{ customId: "a1-" + BatchLane.itemIdFor("audit/a"), outcome: "succeeded", body: { text: "ok" }, error: null }];
+  await expect(env.lane().execute(item("audit/a"))).resolves.toMatchObject({ provenance: { providerJobId: "job" } });
+  expect(env.driver.finds).toEqual([]);
+});

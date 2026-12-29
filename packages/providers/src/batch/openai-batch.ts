@@ -2,7 +2,7 @@ import type { TransportConfiguration, TransportRequest, TransportResponse, Trans
 import { openAiResponsesCodec } from "../transports/openai-responses.js";
 import { providerErrorDetail, statedUsage } from "../transports/json-transport.js";
 import {
-  type BatchCapabilityDeclaration, type BatchDriver, type BatchJobStatus, type BatchLookup,
+  type BatchCallOptions, type BatchCapabilityDeclaration, type BatchDriver, type BatchJobStatus, type BatchLookup,
   type BatchRawItemResult, type BatchSubmitInput,
 } from "./contract.js";
 import { BatchHttp, creationAcknowledgement, encodeBeforeSend, jsonLines, record, requiredText, text, type BatchHttpOptions } from "./http.js";
@@ -33,30 +33,30 @@ export class OpenAiBatchDriver implements BatchDriver {
     this.#http = new BatchHttp(configuration, (key) => ({ authorization: `Bearer ${key}` }), options);
   }
 
-  async submit(input: BatchSubmitInput, signal: AbortSignal): Promise<{ readonly providerJobId: string }> {
+  async submit(input: BatchSubmitInput, signal: AbortSignal, options?: BatchCallOptions): Promise<{ readonly providerJobId: string }> {
     const lines = encodeBeforeSend(() => input.items.map(({ customId, request }) => JSON.stringify({
       custom_id: customId, method: "POST", url: "/v1/responses", body: openAiResponsesCodec.encode(request),
     })));
     const file = record(await this.#http.call({
       path: "files", bodyEncoding: "multipart",
       body: { fields: { purpose: "batch" }, file: { field: "file", filename: `${input.submissionKey}.jsonl`, contentType: "application/jsonl", content: `${lines.join("\n")}\n` } },
-    }, signal), "openai file");
+    }, signal, options), "openai file");
     const inputFileId = requiredText(file["id"], "openai file id");
     const response = await this.#http.call({
       path: "batches", billable: true,
       body: { input_file_id: inputFileId, endpoint: "/v1/responses", completion_window: "24h", metadata: { [METADATA_KEY]: input.submissionKey } },
-    }, signal);
+    }, signal, options);
     return creationAcknowledgement(() => {
       const batch = record(response, "openai batch");
       return requiredText(batch["id"], "openai batch id");
     });
   }
 
-  async find(submissionKey: string, _modelId: string, signal: AbortSignal): Promise<BatchLookup> {
+  async find(submissionKey: string, _modelId: string, signal: AbortSignal, options?: BatchCallOptions): Promise<BatchLookup> {
     let after: string | null = null;
     for (let page = 0; page < MAXIMUM_LISTING_PAGES; page += 1) {
       const query = new URLSearchParams({ limit: String(LISTING_PAGE_LIMIT), ...(after === null ? {} : { after }) });
-      const listing = record(await this.#http.call({ path: `batches?${query.toString()}`, method: "GET" }, signal), "openai batch list");
+      const listing = record(await this.#http.call({ path: `batches?${query.toString()}`, method: "GET" }, signal, options), "openai batch list");
       const data = Array.isArray(listing["data"]) ? listing["data"] : [];
       for (const item of data) {
         const batch = record(item, "openai batch");
@@ -70,8 +70,8 @@ export class OpenAiBatchDriver implements BatchDriver {
     return { kind: "inconclusive", reason: `Submission key not found in the newest ${MAXIMUM_LISTING_PAGES * LISTING_PAGE_LIMIT} batches` };
   }
 
-  async status(providerJobId: string, signal: AbortSignal): Promise<BatchJobStatus> {
-    const batch = await this.#batch(providerJobId, signal);
+  async status(providerJobId: string, signal: AbortSignal, options?: BatchCallOptions): Promise<BatchJobStatus> {
+    const batch = await this.#batch(providerJobId, signal, options);
     const status = requiredText(batch["status"], "openai batch status");
     const errorData = record(batch["errors"] ?? {}, "openai batch errors")["data"];
     const first = Array.isArray(errorData) && errorData.length > 0 ? record(errorData[0], "openai batch error") : null;
@@ -82,19 +82,19 @@ export class OpenAiBatchDriver implements BatchDriver {
     };
   }
 
-  async results(providerJobId: string, signal: AbortSignal): Promise<readonly BatchRawItemResult[]> {
-    const batch = await this.#batch(providerJobId, signal);
+  async results(providerJobId: string, signal: AbortSignal, options?: BatchCallOptions): Promise<readonly BatchRawItemResult[]> {
+    const batch = await this.#batch(providerJobId, signal, options);
     const results: BatchRawItemResult[] = [];
     for (const fileId of [text(batch["output_file_id"]), text(batch["error_file_id"])]) {
       if (fileId === null) continue;
-      const content = await this.#http.call({ path: `files/${encodeURIComponent(fileId)}/content`, method: "GET", responseEncoding: "text" }, signal);
+      const content = await this.#http.call({ path: `files/${encodeURIComponent(fileId)}/content`, method: "GET", responseEncoding: "text" }, signal, options);
       for (const line of jsonLines(content, "openai batch results")) results.push(outcomeOf(line));
     }
     return results;
   }
 
-  async cancel(providerJobId: string, signal: AbortSignal): Promise<void> {
-    await this.#http.call({ path: `batches/${encodeURIComponent(providerJobId)}/cancel`, body: {} }, signal);
+  async cancel(providerJobId: string, signal: AbortSignal, options?: BatchCallOptions): Promise<void> {
+    await this.#http.call({ path: `batches/${encodeURIComponent(providerJobId)}/cancel`, body: {} }, signal, options);
   }
 
   parse(body: unknown, request: TransportRequest): TransportResponse {
@@ -107,8 +107,8 @@ export class OpenAiBatchDriver implements BatchDriver {
     return statedUsage(openAiResponsesCodec, record(body, "openai batch item")["body"]);
   }
 
-  async #batch(providerJobId: string, signal: AbortSignal): Promise<Record<string, unknown>> {
-    return record(await this.#http.call({ path: `batches/${encodeURIComponent(providerJobId)}`, method: "GET" }, signal), "openai batch");
+  async #batch(providerJobId: string, signal: AbortSignal, options?: BatchCallOptions): Promise<Record<string, unknown>> {
+    return record(await this.#http.call({ path: `batches/${encodeURIComponent(providerJobId)}`, method: "GET" }, signal, options), "openai batch");
   }
 }
 
