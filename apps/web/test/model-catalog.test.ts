@@ -1,3 +1,4 @@
+import { modelProfileSchema } from "@arbitra/schemas/model-profile.js";
 import { describe, expect, it } from "vitest";
 import { effortChoices, optionName, seatOptions, withSeatModel, withThirdFinder } from "../src/pages/new-run/assign.js";
 import { withDepth } from "../src/pages/new-run/depth.js";
@@ -136,5 +137,34 @@ describe("Antigravity automatic choices", () => {
     expect(withStrongestOffered(audit, {})).toBe(audit);
     expect(otherLimitModel(cli, carbon, list(argon))).toBeUndefined();
     expect(offeredCatalog(cli, list(neon, carbon))?.map(model => model.modelId)).toContain(carbon);
+  });
+});
+
+describe("reported effort for catalog models", () => {
+  const sol = "gpt-6.1-sol";
+  const offered = { "codex-cli": [listed(sol, "Sol", "", ["high", "low", "ultra"]), listed("gpt-5.6-luna", "Luna", "", ["medium"])] };
+  const expected = { supported: ["low", "high"], collapse: { medium: "low", xhigh: "high", max: "high" },
+    params: { low: { effort: "low" }, high: { effort: "high" } } };
+  const audit = template("subscription-audit");
+  const finder = { kind: "finder", alias: "auditor-b" } as const;
+  it("writes the CLI levels on manual selection without mutating defaults", () => {
+    const luna = withSeatModel(audit, finder, "codex-cli", "gpt-5.6-luna", offered);
+    const profile = modelProfileSchema.parse(getIn(luna, ["models", finder.alias]));
+    expect(profile.effort.supported).toEqual(["medium"]);
+    expect(profile.effort.params).toEqual({ medium: { effort: "medium" } });
+    expect(recommendedModel("codex-cli", offered)).toEqual({ ...MODEL_CATALOG["codex-cli"]?.[0], efforts: ["low", "high"] });
+    expect(recommendedModel("codex-cli", { "codex-cli": [{ id: sol, name: "Sol" }] })?.efforts).toEqual(EFFORTS);
+    expect(recommendedModel("codex-cli", { "codex-cli": [listed(sol, "Sol", "", ["ultra"])] })?.efforts).toBeUndefined();
+    expect(MODEL_CATALOG["codex-cli"]?.[0]?.efforts).toEqual(EFFORTS);
+  });
+  it("uses the same effort for recommended models, depth, route switches and fallback", () => {
+    const api = withRoute(audit, "api");
+    const fallback = withFallback(api, finder.alias, true, offered);
+    const target = String(getIn(fallback, ["workflow", "modelExecution", "fallbacks", finder.alias]));
+    expect.soft(getIn(fallback, ["models", target, "effort"])).toEqual(expected);
+    for (const draft of [withRecommendedModels(audit, (id) => id === sol, offered), withDepth(audit, "deep", offered),
+      withRoute(api, "cli", offered), withSeatModel(audit, finder, "codex-cli", sol, offered)]) {
+      expect.soft(modelProfileSchema.parse(getIn(draft, ["models", finder.alias])).effort).toEqual(expected);
+    }
   });
 });

@@ -155,7 +155,7 @@ export function withFallback(draft: Draft, alias: string, how: FallbackKind | bo
   let next = setIn(draft, [...EXECUTION, "fallbacks", alias], undefined);
   if (Object.keys(fallbacksOf(next)).length === 0) next = setIn(next, [...EXECUTION, "fallbacks"], undefined);
   if (typeof existing === "string" && exclusiveTarget(draft, alias, existing)) next = removeTarget(next, existing);
-  if (kind === "route") next = withFallbackProfile(next, alias);
+  if (kind === "route") next = withFallbackProfile(next, alias, offered);
   if (kind === "model" && target !== undefined) next = withSameRouteProfile(next, alias, target);
   const replacement = fallbacksOf(next)[alias];
   if (typeof cap === "number" && typeof replacement === "string" && paidRoute(next, replacement)) next = withCostCap(next, replacement, cap);
@@ -240,7 +240,7 @@ export function withSyncedFallbacks(draft: Draft, offered: OfferedModels = {}): 
       // A fallback from a previous vendor is not consent to use this vendor's API key.
       const other = vendor.cli === transport ? vendor.api : vendor.cli;
       if (target["transport"] === other) {
-        const model = routeModel(profile, other);
+        const model = routeModel(profile, other, offered);
         if (model !== undefined && model.modelId === target["modelId"]) continue;
         if (model !== undefined && !notListed(other, model.modelId, offered)) kept = "route";
       }
@@ -253,18 +253,18 @@ export function withSyncedFallbacks(draft: Draft, offered: OfferedModels = {}): 
   return next === draft || JSON.stringify(next) === JSON.stringify(draft) ? draft : next;
 }
 
-function routeModel(profile: Draft, other: string) {
+function routeModel(profile: Draft, other: string, offered: OfferedModels) {
   const modelId = String(profile["modelId"] ?? "");
   const level = /-(low|medium|high)$/u.exec(modelId)?.[1] ?? "high";
-  return equivalentModel(modelId, other, level);
+  return equivalentModel(modelId, other, level, offered);
 }
 
-function withFallbackProfile(draft: Draft, alias: string): Draft {
+function withFallbackProfile(draft: Draft, alias: string, offered: OfferedModels): Draft {
   const profile = profileOf(draft, alias);
   const transport = String(profile["transport"] ?? ""); const vendor = vendorOf(transport);
   if (vendor === undefined) return draft;
   const other = vendor.cli === transport ? vendor.api : vendor.cli;
-  const model = routeModel(profile, other);
+  const model = routeModel(profile, other, offered);
   if (model === undefined) return draft;
   const added = withEndpoint(draft, other);
   if (added === undefined) return draft;

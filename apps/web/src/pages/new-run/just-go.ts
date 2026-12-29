@@ -1,3 +1,4 @@
+import type { OfferedModels } from "./model-catalog.js";
 import { counted, tokenWords } from "../../app/words.js";
 import type { ReadFile } from "../../api/runs.js";
 import { findersOf, isDepthLineup, withDepth, withFinders, type Depth } from "./depth.js";
@@ -109,11 +110,11 @@ export function chooseLineup(environment: DetectedEnvironment | null, failure: s
 }
 
 /** The lineup as Just go starts it: the chosen depth (none chosen yet keeps the lineup's), two finders, the project's instructions sent. */
-export function justGoDraft(draft: Draft, depth: Depth | null): Draft {
+export function justGoDraft(draft: Draft, depth: Depth | null, offered: OfferedModels = {}): Draft {
   let next = withInstructionsSent(draft, true);
   if (!isDepthLineup(next)) return next;
-  if (findersOf(next) === 3) next = withFinders(next, 2);
-  return depth === null || next["auditDepth"] === depth ? next : withDepth(next, depth);
+  if (findersOf(next) === 3) next = withFinders(next, 2, offered);
+  return depth === null || next["auditDepth"] === depth ? next : withDepth(next, depth, offered);
 }
 
 /** What the check leaves out by itself, in words: the tests, and each generated file it suggested. */

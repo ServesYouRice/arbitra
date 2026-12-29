@@ -31,9 +31,9 @@ export function usageInput(draft: Draft, lines: number | null): Omit<UsageInput,
 }
 
 /** A changed card still has a depth name, but its models and efforts no longer have that preset's measurements. */
-export function changedDepth(draft: Draft): boolean {
+export function changedDepth(draft: Draft, offered: OfferedModels = {}): boolean {
   const depth = String(draft["auditDepth"] ?? "deep");
-  return DEPTH_NAMES.includes(depth as Depth) && stableJson(withDepth(draft, depth as Depth)) !== stableJson(draft);
+  return DEPTH_NAMES.includes(depth as Depth) && stableJson(withDepth(draft, depth as Depth, offered)) !== stableJson(draft);
 }
 
 /** The tokens the chosen depth's card says a run will use ("≈ 1.1M–1.3M tokens"), or null where no run has measured it. */
@@ -60,19 +60,19 @@ export function HowThorough({ draft, setDraft, lines, offered, antigravity, wind
   const route = routeOf(draft);
   const depth = String(draft["auditDepth"] ?? "deep");
   const input = usageInput(draft, lines);
-  const edited = depths && changedDepth(draft);
+  const edited = depths && changedDepth(draft, offered);
   const estimateFor = (name: string) => usage({ ...input, depth: edited && name === depth ? "unmeasured" : name });
   const measured = usageWords(estimateFor("deep"));
   // What the chosen depth would take of a vendor's window, with the meter as read now when it has been; a lineup the depths are not written for is not measured.
   const pauses = pauseWords(estimateFor(depths ? depth : "unmeasured"), typeof windows === "string" ? null : windows);
   return <div className="thorough">
-    {depths && route !== null ? <RouteChoice draft={draft} route={route} setDraft={setDraft} /> : null}
+    {depths && route !== null ? <RouteChoice offered={offered} draft={draft} route={route} setDraft={setDraft} /> : null}
     {depths ? <div aria-label="how thorough" className="lineup-cards" role="radiogroup">
       {DEPTH_NAMES.map((name) => {
         const chosen = name === depth;
         const changed = chosen && edited;
-        return <LineupCard key={name} name={CARDS[name].name} when={changed ? "The models or efforts differ from the preset." : CARDS[name].when} draft={chosen ? draft : withDepth(draft, name)} chosen={chosen} changed={changed}
-          estimate={usageWords(estimateFor(name))} viaApi={route === "api"} onChoose={() => setDraft(withDepth(draft, name))} />;
+        return <LineupCard key={name} name={CARDS[name].name} when={changed ? "The models or efforts differ from the preset." : CARDS[name].when} draft={chosen ? draft : withDepth(draft, name, offered)} chosen={chosen} changed={changed}
+          estimate={usageWords(estimateFor(name))} viaApi={route === "api"} onChoose={() => setDraft(withDepth(draft, name, offered))} />;
       })}
     </div> : <div className="lineup-cards"><LineupCard name="This lineup" when="Its models are its own: the depths are written for a Claude and a GPT finder." draft={draft} chosen changed={false}
       estimate={usageWords(usage({ ...input, depth: "unmeasured" }))} viaApi={false} /></div>}
@@ -86,7 +86,7 @@ export function HowThorough({ draft, setDraft, lines, offered, antigravity, wind
   </div>;
 }
 
-function RouteChoice({ draft, route, setDraft }: { readonly draft: Draft; readonly route: Route; readonly setDraft: (next: Draft) => void }): ReactElement {
+function RouteChoice({ draft, route, setDraft, offered }: { readonly offered: OfferedModels; readonly draft: Draft; readonly route: Route; readonly setDraft: (next: Draft) => void }): ReactElement {
   const execution = record(getIn(draft, ["workflow", "modelExecution"]));
   const bindings = record(execution["modelEndpoints"]);
   const bound = new Set(Object.keys(record(draft["models"])).map(alias => bindings[alias]));
@@ -96,7 +96,7 @@ function RouteChoice({ draft, route, setDraft }: { readonly draft: Draft; readon
     : `Claude Code and Codex use your subscriptions. Other models or fallbacks may incur API charges using keys from ${keys.join(", ")}.`;
   return <div aria-label="models run through" className="route" role="radiogroup">
     <span className="route__label">Models run through</span>
-    <label className="choice-inline"><input aria-label="the CLIs on this computer" checked={route === "cli"} name="route" type="radio" onChange={() => setDraft(withRoute(draft, "cli"))} />the CLIs on this computer</label>
+    <label className="choice-inline"><input aria-label="the CLIs on this computer" checked={route === "cli"} name="route" type="radio" onChange={() => setDraft(withRoute(draft, "cli", offered))} />the CLIs on this computer</label>
     <label className="choice-inline"><input aria-label="API keys" checked={route === "api"} name="route" type="radio" onChange={() => setDraft(withRoute(draft, "api"))} />API keys</label>
     <span className="field__hint">{route === "cli" ? cliHint : `Each vendor's API, billed by the vendor, with the key arbitra finds in ${keys.join(", ")}.`}</span>
   </div>;

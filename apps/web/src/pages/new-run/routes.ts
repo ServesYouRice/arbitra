@@ -3,7 +3,7 @@ import subscriptionAudit from "../../../../../examples/model-backed/subscription
 import subscriptionAuditGemini from "../../../../../examples/model-backed/subscription-audit-gemini.json" with { type: "json" };
 import { record } from "../run/models.js";
 import { getIn, roleSlots, setIn, type Draft } from "./draft.js";
-import { MODEL_CATALOG, modelSettings, type CatalogModel } from "./model-catalog.js";
+import { MODEL_CATALOG, modelSettings, offeredCatalog, type OfferedModels, type CatalogModel } from "./model-catalog.js";
 
 /**
  * How a lineup reaches its models: through the vendors' CLIs signed in on this computer, or through each vendor's API
@@ -76,10 +76,11 @@ const LEVEL_IN_ID = /-(low|medium|high)$/u;
  * same IDs through the CLI and the API; Gemini through Antigravity carries its thinking level in the ID
  * (`gemini-3.8-flash-high`), which its API takes as a setting instead. An Argon model is offered by Antigravity only.
  */
-export function equivalentModel(modelId: string, transport: string, level = "high"): CatalogModel | undefined {
+export function equivalentModel(modelId: string, transport: string, level = "high", offered: OfferedModels = {}): CatalogModel | undefined {
   const catalog = MODEL_CATALOG[transport] ?? [];
-  return catalog.find((model) => model.modelId === modelId) ?? catalog.find((model) => model.modelId === modelId.replace(LEVEL_IN_ID, ""))
+  const equivalent = catalog.find((model) => model.modelId === modelId) ?? catalog.find((model) => model.modelId === modelId.replace(LEVEL_IN_ID, ""))
     ?? catalog.find((model) => model.modelId === `${modelId}-${level}`);
+  return offeredCatalog(transport, offered)?.find((model) => model.modelId === equivalent?.modelId) ?? equivalent;
 }
 
 /**
@@ -123,7 +124,7 @@ export function withoutUnboundEndpoints(draft: Draft): Draft {
  * with the same model where that route offers it. A model the route does not offer (an Argon model through an API key)
  * keeps its ID, and the page says so on its card and before Start.
  */
-export function withRoute(draft: Draft, route: Route): Draft {
+export function withRoute(draft: Draft, route: Route, offered: OfferedModels = {}): Draft {
   if (routeOf(draft) === route || routeOf(draft) === null) return draft;
   // A fallback takes the other route, and a dollar cap holds for an API key only: a change of route sets them afresh.
   let next = draft;
@@ -138,7 +139,7 @@ export function withRoute(draft: Draft, route: Route): Draft {
     if (added === undefined) continue;
     next = added.draft;
     const level = /-(low|medium|high)$/u.exec(String(profile["modelId"] ?? ""))?.[1] ?? "high";
-    next = setIn(next, ["models", alias], profileFor(transport, equivalentModel(String(profile["modelId"] ?? ""), transport, level), profile));
+    next = setIn(next, ["models", alias], profileFor(transport, equivalentModel(String(profile["modelId"] ?? ""), transport, level, offered), profile));
     next = setIn(next, ["workflow", "modelExecution", "modelEndpoints", alias], added.endpoint);
   }
   return withoutUnboundEndpoints(next);

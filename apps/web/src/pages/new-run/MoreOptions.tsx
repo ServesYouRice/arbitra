@@ -1,3 +1,4 @@
+import type { OfferedModels } from "./model-catalog.js";
 import { useEffect, useMemo, useState, type ReactElement } from "react";
 import type { AuthoredGraph, GraphListing } from "../../api/workflows.js";
 import { tokens } from "../../app/token-limit.js";
@@ -43,8 +44,8 @@ function ReviewRounds({ rounds, edit }: { readonly rounds: number; readonly edit
  * Everything one level down: what to read when it is not the whole project, the leave-outs as paths, the review
  * round's settings, when to ask, where to stop, the steps as a graph, and the lineup as a file.
  */
-export function MoreOptions({ draft, edit, setDraft, listing, recommendedLimit, onUseLimit, onImport }: {
-  readonly draft: Draft; readonly edit: Edit; readonly setDraft: (next: Draft) => void; readonly listing: GraphListing | null;
+export function MoreOptions({ draft, offered = {}, edit, setDraft, listing, recommendedLimit, onUseLimit, onImport }: {
+  readonly offered?: OfferedModels; readonly draft: Draft; readonly edit: Edit; readonly setDraft: (next: Draft) => void; readonly listing: GraphListing | null;
   readonly recommendedLimit: number | null; readonly onUseLimit: (value: number) => void; readonly onImport: (file: File) => void;
 }): ReactElement {
   const audit = draft["mode"] === "audit";
@@ -72,7 +73,7 @@ export function MoreOptions({ draft, edit, setDraft, listing, recommendedLimit, 
     {audit && modelBacked ? <label className="tick"><input aria-label="check every place of a rejected merged issue" checked={getIn(draft, ["verification", "reaskMergedPlaces"]) === "always"} type="checkbox" onChange={(event) => edit(["verification", "reaskMergedPlaces"], event.target.checked ? "always" : undefined)} />
       <span>Check every place of a rejected merged issue, also within one file <span className="field__hint">Slower. Within one file it took 10 to 16% of a run&apos;s tokens and confirmed 7 of 50, none of them a planted defect.</span></span></label> : null}
     {audit && !isSubscriptionAudit(draft) && modelBacked ? <label className="field">depth of a step without its own effort
-      <select aria-label="depth" value={String(draft["auditDepth"] ?? "balanced")} onChange={(event) => setDraft(withDepth(draft, event.target.value as Depth))}>
+      <select aria-label="depth" value={String(draft["auditDepth"] ?? "balanced")} onChange={(event) => setDraft(withDepth(draft, event.target.value as Depth, offered))}>
         {(Object.keys(DEPTHS) as Depth[]).map((key) => <option key={key} value={key}>{key}</option>)}
       </select>
     </label> : null}

@@ -314,9 +314,9 @@ export function withCustomModel(draft: Draft, seat: Seat, custom: CustomModel, o
  * (fallback.ts); a person can take that away under "when a model runs out".
  */
 export function withThirdFinder(draft: Draft, choice: { readonly transport: string; readonly modelId: string } | "default" | null, offered: OfferedModels): Draft {
-  if (choice === null) { const two = withFinders(draft, 2); return models(two)["auditor-c"] === undefined ? withFallback(two, "auditor-c", false) : two; }
+  if (choice === null) { const two = withFinders(draft, 2, offered); return models(two)["auditor-c"] === undefined ? withFallback(two, "auditor-c", false) : two; }
   const added = findersOf(draft) !== 3 || models(draft)["auditor-c"] === undefined;
-  const three = added ? withFinders(draft, 3) : draft;
+  const three = added ? withFinders(draft, 3, offered) : draft;
   const same = choice === "default" || transportOf(three, "auditor-c") === choice.transport && baseModel(choice.transport, modelIdOf(three, "auditor-c")) === baseModel(choice.transport, choice.modelId);
   const placed = same ? three : withSeatModel(three, { kind: "finder", alias: "auditor-c" }, choice.transport, choice.modelId, offered);
   return added ? withUsageLimitFallbacks(placed, offered, ["auditor-c"]) : placed;

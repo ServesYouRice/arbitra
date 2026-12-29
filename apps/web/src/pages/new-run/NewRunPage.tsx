@@ -318,7 +318,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
   const depthToSet = chosenDepth?.depth ?? null;
   useEffect(() => {
     if (!justGo || loaded === null || dirty) return;
-    const next = withSyncedFallbacks(justGoDraft(loaded.draft, depthToSet), offeredRef.current);
+    const next = withSyncedFallbacks(justGoDraft(loaded.draft, depthToSet, offeredRef.current), offeredRef.current);
     if (stableJson(next) !== stableJson(loaded.draft)) { setLoaded({ ...loaded, draft: next }); setDraft(next); }
   }, [justGo, loaded, dirty, depthToSet]);
   // A choice changed from Just go opens the full form at its section.
@@ -533,7 +533,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
 
     {justGo ? null : <details className="more" id="more">
       <summary>More options · {optionsSummary(draft)}</summary>
-      <MoreOptions draft={draft} edit={edit} setDraft={setDraft} listing={listing.value} recommendedLimit={lines === null || auditors === null ? null : recommendedTokenLimit(lines, auditors)}
+      <MoreOptions offered={offered} draft={draft} edit={edit} setDraft={setDraft} listing={listing.value} recommendedLimit={lines === null || auditors === null ? null : recommendedTokenLimit(lines, auditors)}
         onUseLimit={(value) => edit(TOKEN_LIMIT, value)} onImport={(file) => { void importFile(file); }} />
     </details>}
 

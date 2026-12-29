@@ -164,7 +164,15 @@ export function offeredCatalog(transport: string, offered: OfferedModels): reado
   if (base === undefined || listed === undefined) return base;
   const list = CLI_LISTS[transport];
   if (list !== undefined) {
-    const known = base.filter(({ modelId }) => !notListed(transport, modelId, offered));
+    const known = base.filter(({ modelId }) => !notListed(transport, modelId, offered)).map((model) => {
+      const reported = listed.find(({ id }) => id === model.modelId)?.efforts;
+      if (reported === undefined) return model;
+      const efforts = CLI_EFFORTS.filter((level) => reported.includes(level));
+      const choice = { ...model };
+      if (efforts.length === 0) delete choice.efforts;
+      else choice.efforts = efforts;
+      return choice;
+    });
     const every = [...known.map(({ modelId }) => modelId), ...listed.map(({ id }) => id)];
     return [...known, ...listed.filter(({ id }) => !base.some(({ modelId }) => modelId === id) && !superseded(id, every)).map((model) => listedModel(model, list))];
   }
@@ -246,12 +254,12 @@ export function modelSettings(model: CatalogModel): readonly (readonly [readonly
 }
 
 /** A configuration with the recommended model in every profile that still holds a placeholder model ID. */
-export function withRecommendedModels(config: Draft, placeholder: (modelId: string) => boolean): Draft {
+export function withRecommendedModels(config: Draft, placeholder: (modelId: string) => boolean, offered: OfferedModels = {}): Draft {
   const models = config["models"];
   if (typeof models !== "object" || models === null) return config;
   let result = config;
   for (const [alias, profile] of Object.entries(models as Record<string, { modelId?: unknown; transport?: unknown }>)) {
-    const model = typeof profile.transport === "string" ? MODEL_CATALOG[profile.transport]?.[0] : undefined;
+    const model = typeof profile.transport === "string" ? recommendedModel(profile.transport, offered) : undefined;
     if (model === undefined || typeof profile.modelId !== "string" || !placeholder(profile.modelId)) continue;
     for (const [path, value] of modelSettings(model)) result = setIn(result, ["models", alias, ...path], value);
   }

@@ -1,6 +1,6 @@
 import { record } from "../run/models.js";
 import { getIn, setIn, type Draft } from "./draft.js";
-import { MODEL_CATALOG, modelSettings } from "./model-catalog.js";
+import { MODEL_CATALOG, modelSettings, offeredCatalog, type OfferedModels } from "./model-catalog.js";
 import { fallbackAliases, profileFor, routeOf, transportFor, vendorOf, withEndpoint, withoutUnboundEndpoints } from "./routes.js";
 
 /**
@@ -89,7 +89,7 @@ export function findersOf(draft: Draft): FinderCount {
  * a profile the depth no longer uses (one cheap or balanced added) is removed with its endpoint binding. Any other
  * configuration keeps its models and efforts, and only its depth label (the level a stage left unset runs at) changes.
  */
-export function withDepth(draft: Draft, depth: Depth): Draft {
+export function withDepth(draft: Draft, depth: Depth, offered: OfferedModels = {}): Draft {
   let next = setIn(draft, ["auditDepth"], depth);
   if (!isDepthLineup(draft)) return next;
   const preset = DEPTHS[depth];
@@ -103,7 +103,9 @@ export function withDepth(draft: Draft, depth: Depth): Draft {
     }
   }
   for (const [alias, modelId] of Object.entries(preset.models)) {
-    const model = MODEL_CATALOG[String(transportOf(next, alias))]?.find((entry) => entry.modelId === modelId);
+    const transport = String(transportOf(next, alias));
+    const model = offeredCatalog(transport, offered)?.find((entry) => entry.modelId === modelId)
+      ?? MODEL_CATALOG[transport]?.find((entry) => entry.modelId === modelId);
     if (model === undefined) throw new Error(`DEPTH_MODEL_NOT_IN_CATALOG:${modelId}`);
     for (const [path, value] of modelSettings(model)) next = setIn(next, ["models", alias, ...path], value);
   }
@@ -111,7 +113,7 @@ export function withDepth(draft: Draft, depth: Depth): Draft {
   next = setIn(next, ["workflow", "modelExecution", "stageEffort"], { discovery: discoveryEffort(preset.discovery, findersOf(next)), ...preset.efforts });
   // A profile one step had of its own (a model chosen for that step) goes: the depth chooses every step again.
   next = withoutUnusedProfiles(next);
-  return searching(next) ? withVariantSearch(next, true) : next;
+  return searching(next) ? withVariantSearch(next, true, offered) : next;
 }
 
 /** The profile that searches for variants on a lineup without Gemini: Sonnet 5.5, on the first finder's CLI. */
@@ -127,7 +129,7 @@ const searching = (draft: Draft) => getIn(draft, ["workflow", "variantSearch"]) 
  * work the owner gives Gemini freely (October 25, 2026). Switched off, the searcher and its profile go. Any other
  * configuration only switches the step and names its searcher under roles.
  */
-export function withVariantSearch(draft: Draft, on: boolean): Draft {
+export function withVariantSearch(draft: Draft, on: boolean, offered: OfferedModels = {}): Draft {
   let next = setIn(draft, ["workflow", "variantSearch"], on);
   if (!isDepthLineup(draft)) return next;
   if (!on) {
@@ -137,7 +139,7 @@ export function withVariantSearch(draft: Draft, on: boolean): Draft {
     return typeof searcher === "string" ? removeUnusedSearcher(next, searcher) : next;
   }
   const gemini = vendorOf(transportOf(next, "auditor-c"))?.family === "gemini";
-  const sonnet = MODEL_CATALOG[String(transportOf(next, "auditor-a"))]?.find(({ modelId }) => modelId === SONNET);
+  const sonnet = offeredCatalog(String(transportOf(next, "auditor-a")), offered)?.find(({ modelId }) => modelId === SONNET);
   if (!gemini && sonnet !== undefined) {
     let profile: Draft = record(record(next["models"])["auditor-a"]);
     for (const [path, value] of modelSettings(sonnet)) profile = setIn(profile, path, value);
@@ -180,7 +182,7 @@ function discoveryEffort(finders: DepthPreset["discovery"], count: FinderCount):
  * Another model can take its place (assign.ts). Google's terms do not support driving the Antigravity CLI from another
  * application on a consumer plan, so New run says so where it is chosen.
  */
-export function withFinders(draft: Draft, count: FinderCount): Draft {
+export function withFinders(draft: Draft, count: FinderCount, offered: OfferedModels = {}): Draft {
   const transport = transportFor("google", routeOf(draft) ?? "cli");
   if (!isDepthLineup(draft) || transport === undefined) return draft;
   const present = record(draft["models"])["auditor-c"] !== undefined;
@@ -195,7 +197,7 @@ export function withFinders(draft: Draft, count: FinderCount): Draft {
     next = withoutUnboundEndpoints(setIn(setIn(next, ["models", "auditor-c"], undefined), ["workflow", "modelExecution", "modelEndpoints", "auditor-c"], undefined));
   }
   const adjusted = withFinderEfforts(next, count);
-  return searching(adjusted) ? withVariantSearch(adjusted, true) : adjusted;
+  return searching(adjusted) ? withVariantSearch(adjusted, true, offered) : adjusted;
 }
 
 /** Every per-profile effort without the third finder, or with it at high for finding issues. */
