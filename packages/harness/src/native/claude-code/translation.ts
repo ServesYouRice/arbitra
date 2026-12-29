@@ -23,6 +23,9 @@
  *  A4 `--max-turns`, `--model`, `--allowedTools`, `--disallowedTools` and
  *     `--strict-mcp-config` exist; permission rules accept `Tool(./relative/path)`.
  *     In `-p` mode a tool call not covered by an allow rule is denied, not prompted.
+ *     Unverified in non-interactive mode: Read(./**) should scope approval to the
+ *     scratch copy and unlisted Glob/Grep should require permission. Event checks
+ *     detect violations after issuance and cannot prevent an actual host read.
  *  A5 `CLAUDE_CONFIG_DIR` relocates user settings, memory and sessions; `HOME` is
  *     honoured for `~`; `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` disables updater,
  *     telemetry and error reporting; the API key is read from `ANTHROPIC_API_KEY`.
@@ -98,8 +101,9 @@ export function claudeCodeArguments(invocation: ClaudeCodeInvocation): readonly 
   const allowed: string[] = [];
   for (const tool of invocation.tools) {
     const kind = claudeCodeToolClass(tool);
-    if (kind === "read") allowed.push(tool);
-    else if (kind === "write") for (const path of invocation.writablePaths) allowed.push(`${tool}(./${path})`);
+    if (kind === "read") {
+      if (tool === "Read") allowed.push("Read(./**)");
+    } else if (kind === "write") for (const path of invocation.writablePaths) allowed.push(`${tool}(./${path})`);
     else throw new Error(`NATIVE_HARNESS_TOOL_UNENFORCEABLE:${tool}`);
   }
   const denied = ["Bash", "BashOutput", "KillShell", "WebFetch", "WebSearch", "Task", "NotebookEdit"].filter((tool) => !invocation.tools.includes(tool));

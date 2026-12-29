@@ -98,6 +98,9 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
           const kind = claudeCodeToolClass(use.name);
           const targets = claudeCodeToolPaths(use.name, use.input);
           if (targets === null) throw new NativeEventError(`tool_input:${use.name}`);
+          if (use.name === "Glob" && !safeGlob(roots, use.input as { path?: string; pattern: string })) {
+            throw new Error(`NATIVE_HARNESS_TOOL_PATH_OUTSIDE_WORKTREE:${use.name}`);
+          }
           for (const target of targets) {
             const relativePath = inside(roots, target);
             if (relativePath === null) throw new Error(`NATIVE_HARNESS_TOOL_PATH_OUTSIDE_WORKTREE:${use.name}`);
@@ -157,6 +160,8 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
 
 /** Relative POSIX path of `target` inside one of `roots`, or null when it escapes. */
 function inside(roots: readonly string[], target: string): string | null {
+  if (/^~(?:[\\/]|$)/u.test(target) || target.startsWith("\\") || (sep === "/" && target.includes("\\"))) return null;
+  if (/^[a-z]:/iu.test(target) && !isAbsolute(target)) return null;
   for (const root of roots) {
     const absolute = resolve(root, target);
     const path = relative(root, absolute);
@@ -164,4 +169,29 @@ function inside(roots: readonly string[], target: string): string | null {
     if (!path.startsWith("..") && !isAbsolute(path)) return path.split(sep).join("/");
   }
   return null;
+}
+
+// Only literal directories have a known depth. In particular ** can match zero
+// segments, and brace alternatives must not introduce their own path syntax.
+function safeGlob(roots: readonly string[], { path = ".", pattern }: { path?: string; pattern: string }): boolean {
+  const base = inside(roots, path);
+  if (base === null || !pattern.trim() || pattern.includes("\0") || /^~(?:[\\/]|$)/u.test(pattern)) return false;
+  const simple = pattern.replace(/\{[\w-]+(?:,[\w-]+)+\}/gu, "*");
+  if (/[{}()!]/u.test(simple) || (sep === "/" && simple.includes("\\"))) return false;
+  const parts = simple.split(/[\\/]/u);
+  if (isAbsolute(simple)) return !parts.includes("..") && inside(roots, simple) !== null;
+  if (/^[a-z]:/iu.test(simple)) return false;
+  let depth = base === "." ? 0 : base.split("/").length;
+  let dynamic = false;
+  for (const part of parts) {
+    if (part === "." || part === "") continue;
+    if (part === "..") {
+      if (dynamic || depth === 0) return false;
+      depth--;
+    } else {
+      if (/[*?[\]]/u.test(part)) dynamic = true;
+      depth++;
+    }
+  }
+  return true;
 }

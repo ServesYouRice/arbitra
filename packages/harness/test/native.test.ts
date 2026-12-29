@@ -73,7 +73,7 @@ describe("native harness support matrix", () => {
 describe("Claude Code translation layer", () => {
   it("builds lease-scoped argv and a sanitized environment", () => {
     const argv = claudeCodeArguments({ model: "m", maximumTurns: 3, tools: ["Read", "Write"], writablePaths: ["tests/a.test.ts"] });
-    expect(argv).toEqual(["-p", "--output-format", "stream-json", "--verbose", "--max-turns", "3", "--model", "m", "--allowedTools", "Read,Write(./tests/a.test.ts)",
+    expect(argv).toEqual(["-p", "--output-format", "stream-json", "--verbose", "--max-turns", "3", "--model", "m", "--allowedTools", "Read(./**),Write(./tests/a.test.ts)",
       "--disallowedTools", "Bash,BashOutput,KillShell,WebFetch,WebSearch,Task,NotebookEdit", "--strict-mcp-config"]);
     expect(() => claudeCodeArguments({ model: null, maximumTurns: 1, tools: ["Bash"], writablePaths: [] })).toThrow("NATIVE_HARNESS_TOOL_UNENFORCEABLE:Bash");
     const environment = claudeCodeEnvironment({ host: { PATH: "/bin", AWS_SECRET_ACCESS_KEY: "x", GITHUB_TOKEN: "y", HOME: "/Users/me" }, home: "/s/home", configDirectory: "/s/config", temporaryDirectory: "/s/tmp", credentialTarget: "ANTHROPIC_API_KEY", credential: "k" });
@@ -220,5 +220,33 @@ describe("native file tool targets", () => {
   it("checks the lease on every nested target", async () => {
     const { failure } = await run({ steps: [{ tool: "Edit", input: { file_path: "tests/a.test.ts", edits: [{ file_path: "src/a.ts" }] } }] });
     expect(failure?.code).toBe("NATIVE_HARNESS_WRITE_OUTSIDE_LEASE:src/a.ts");
+  });
+});
+
+describe("native read boundaries", () => {
+  it("pre-approves only scoped reads and leased writes", () => {
+    const args = claudeCodeArguments({ model: "m", maximumTurns: 3, tools: tools.map(({ name }) => name), writablePaths: ["tests/a.test.ts"] });
+    expect(args[args.indexOf("--allowedTools") + 1]).toBe("Read(./**),Edit(./tests/a.test.ts),Write(./tests/a.test.ts)");
+  });
+
+  it.each([
+    ["Read", { file_path: "~/x" }], ["Read", { file_path: "~" }], ["Grep", { path: "~\\logs", pattern: "x" }],
+    ["Glob", { pattern: "~/x" }], ["Glob", { pattern: "../x" }], ["Glob", { pattern: "/outside/**" }],
+    ["Glob", { pattern: "D:\\outside\\**" }], ["Glob", { pattern: "\\\\host\\share\\*" }],
+    ["Glob", { pattern: "{../x,src}/**" }], ["Glob", { path: "src", pattern: "../../x" }],
+    ["Glob", { pattern: "**/../x" }],
+  ] as const)("refuses an unsafe %s target", async (tool, input) => {
+    const { failure, events } = await run({ steps: [{ tool, input }] });
+    expect(failure?.code).toBe("NATIVE_HARNESS_TOOL_PATH_OUTSIDE_WORKTREE:" + tool);
+    expect(events.some(({ type }) => type === "completed")).toBe(false);
+  });
+
+  it("checks searches from their base and leaves Grep expressions alone", async () => {
+    const { failure } = await run({ steps: [
+      { tool: "Glob", input: { pattern: "src/**/*.ts" } },
+      { tool: "Glob", input: { path: "src", pattern: "../tests/*.{ts,js}" } },
+      { tool: "Grep", input: { pattern: "../x", path: "src" } },
+    ] });
+    expect(failure).toBeNull();
   });
 });

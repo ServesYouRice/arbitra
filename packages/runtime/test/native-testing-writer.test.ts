@@ -95,7 +95,7 @@ describe("native Testing writer", () => {
     expect(report.envKeys.filter((key) => !PLATFORM_ADDED_VARIABLES.includes(key))).toEqual(["CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", ...Object.keys(extra), "DISABLE_AUTOUPDATER", "DISABLE_ERROR_REPORTING", "DISABLE_TELEMETRY",
       "HOME", "NO_COLOR", "PATH", "TEMP", "TMP", "TMPDIR", "USER", "USERPROFILE"].sort());
     expect(report.env).toEqual({ HOME: home, CLAUDE_CONFIG_DIR: "CLAUDE_CONFIG_DIR" in extra ? extra.CLAUDE_CONFIG_DIR : undefined, ANTHROPIC_API_KEY: undefined, CLAUDE_CODE_OAUTH_TOKEN: undefined });
-    expect(report.argv).toEqual(expect.arrayContaining(["--allowedTools", "Read,Glob,Grep,Edit(./session.test.ts),Write(./session.test.ts)"]));
+    expect(report.argv).toEqual(expect.arrayContaining(["--allowedTools", "Read(./**),Edit(./session.test.ts),Write(./session.test.ts)"]));
     expect(report.argv.slice(-7)).toEqual(["--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--setting-sources", "", "--safe-mode", "--no-session-persistence"]);
     // The scratch copy, control-file exclusion and cleanup are unchanged by the host login.
     expect(report.cwd).toMatch(/arbitra-native-[0-9a-f-]{36}-[A-Za-z0-9]{6}[\\/]work$/u);
@@ -159,7 +159,7 @@ describe("native Testing writer", () => {
     expect(report.envKeys).not.toContain("AWS_SECRET_ACCESS_KEY"); expect(report.envKeys).not.toContain("FIXTURE_NATIVE_KEY");
     expect(report.env["ANTHROPIC_API_KEY"]).toBe("native-credential");
     expect(report.env["HOME"]).not.toBe(process.env["HOME"]);
-    expect(report.argv).toEqual(expect.arrayContaining(["--allowedTools", "Read,Glob,Grep,Edit(./session.test.ts),Write(./session.test.ts)", "--model", f.config.models["reviewer"]?.modelId]));
+    expect(report.argv).toEqual(expect.arrayContaining(["--allowedTools", "Read(./**),Edit(./session.test.ts),Write(./session.test.ts)", "--model", f.config.models["reviewer"]?.modelId]));
     expect(report.prompt).toContain("session.test.ts");
     expect(await exists(report.cwd)).toBe(false);
     expect(await scratchDirectories()).toEqual(before);
