@@ -343,22 +343,24 @@ export class EvaluationCorpusStore {
   async #load(): Promise<void> {
     const bytes = await this.#readJournal();
     const decoder = new TextDecoder("utf-8", { fatal: true });
-    const lines: { readonly end: number; readonly record: CorpusRecord | null }[] = [];
+    const lines: { readonly end: number; readonly record: CorpusRecord }[] = [];
     let start = 0;
     for (let index = 0; index < bytes.byteLength; index += 1) {
       if (bytes[index] !== 0x0a) continue;
-      lines.push({ end: index + 1, record: parseRecord(bytes.subarray(start, index), decoder) });
+      const record = parseRecord(bytes.subarray(start, index), decoder);
+      if (typeof record === "string") throw new CorpusJournalCorruptError(`line ${lines.length + 1}: ${record}`);
+      lines.push({ end: index + 1, record });
       start = index + 1;
     }
     let lastCommit = -1;
-    lines.forEach(({ record }, index) => { if (record?.t === "commit") lastCommit = index; });
+    lines.forEach(({ record }, index) => { if (record.t === "commit") lastCommit = index; });
 
     const state = new CorpusState();
     const offsets = [0];
     let pending: CorpusRecord[] = [];
     for (let index = 0; index <= lastCommit; index += 1) {
       const line = lines[index];
-      if (line === undefined || line.record === null) throw new CorpusJournalCorruptError(`line ${index + 1} is not a valid corpus record`);
+      if (line === undefined) throw new CorpusJournalCorruptError(`line ${index + 1} is not a valid corpus record`);
       const record = line.record;
       if (record.t !== "commit") { pending.push(record); continue; }
       if (record.batch !== state.batches + 1 || record.count !== pending.length || pending.length === 0 || pending.some(({ batch }) => batch !== record.batch)) {
@@ -501,10 +503,11 @@ function normalizeReportQuery(request: CorpusExportRequest): CorpusReportQuery {
   return Object.freeze({ corpus: validateCorpusKind(request.corpus), ...normalizeAggregate(request) });
 }
 
-function parseRecord(bytes: Uint8Array, decoder: TextDecoder): CorpusRecord | null {
+function parseRecord(bytes: Uint8Array, decoder: TextDecoder): CorpusRecord | "invalid" | "unsupported version" {
   let value: unknown;
-  try { value = JSON.parse(decoder.decode(bytes)) as unknown; } catch { return null; }
-  try { return validateRecord(value); } catch { return null; }
+  try { value = JSON.parse(decoder.decode(bytes)) as unknown; } catch { return "invalid"; }
+  if (isObject(value) && positiveInteger(value.v) && value.v !== 1) return "unsupported version";
+  try { return validateRecord(value); } catch { return "invalid"; }
 }
 
 function validateRecord(value: unknown): CorpusRecord {

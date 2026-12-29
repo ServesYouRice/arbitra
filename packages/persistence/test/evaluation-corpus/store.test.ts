@@ -10,7 +10,7 @@ import { canonicalJson } from "../../src/canonical-json.js";
 import { IncomparableCorpusAggregationError } from "../../src/evaluation-corpus/query.js";
 import * as reports from "../../src/evaluation-corpus/report.js";
 import type { CorpusRedactor } from "../../src/evaluation-corpus/report.js";
-import { CorpusIdentityConflictError } from "../../src/evaluation-corpus/state.js";
+import { CorpusIdentityConflictError, digestOf } from "../../src/evaluation-corpus/state.js";
 import {
   CORPUS_JOURNAL_FILE,
   CorpusJournalCorruptError,
@@ -148,7 +148,7 @@ describe("durable evaluation corpus", () => {
     await storeAt(root).import(bundle);
     const committed = await journal(root);
 
-    const uncommitted = `${canonicalJson({ v: 1, t: "run", batch: 2, provenance: run("run-9"), digest: "0".repeat(64) })}\n`;
+    const uncommitted = `${canonicalJson({ v: 1, t: "run", batch: 2, provenance: run("run-9"), digest: digestOf(run("run-9")) })}\n`;
     await appendFile(join(root, CORPUS_JOURNAL_FILE), `${uncommitted}{"v":1,"t":"observ`);
     const recovered = storeAt(root);
     const recovery = await recovered.open();
@@ -426,5 +426,34 @@ describe("corpus journal short writes", () => {
     expect(await journal(root)).toBe(before);
     expect((await store.import(next)).batch).toBe(2);
     expect(await storeAt(root).provenance("run-2")).toEqual(run("run-2"));
+  });
+});
+
+describe("complete corpus journal lines", () => {
+  it.each([
+    ["damaged", '{"v":1,"t":"commit","batch":2,"count":-1}', "invalid"],
+    ["future", '{"v":2,"t":"commit","batch":2,"count":1}', "unsupported version"],
+    ["malformed", "private-line-content", "invalid"],
+  ])("preserves a %s final commit", async (_, replacement, reason) => {
+    const root = await makeRoot();
+    const store = storeAt(root);
+    await store.import(bundle);
+    await store.import({ runs: [run("run-3")] });
+    const lines = (await journal(root)).trimEnd().split("\n");
+    lines[lines.length - 1] = replacement;
+    const path = join(root, CORPUS_JOURNAL_FILE);
+    const before = Buffer.from(lines.join("\n") + "\n");
+    await writeFile(path, before);
+    await expect(storeAt(root).open()).rejects.toEqual(new CorpusJournalCorruptError(`line ${lines.length}: ${reason}`));
+    expect(await readFile(path)).toEqual(before);
+  });
+
+  it("preserves an unreadable file without any valid commit", async () => {
+    const root = await makeRoot();
+    const path = join(root, CORPUS_JOURNAL_FILE);
+    const before = Buffer.from([255, 10, 123, 10]);
+    await writeFile(path, before);
+    await expect(storeAt(root).open()).rejects.toThrow("line 1: invalid");
+    expect(await readFile(path)).toEqual(before);
   });
 });
