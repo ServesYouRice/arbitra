@@ -240,7 +240,8 @@ export function limitWaits(events: readonly { readonly t: string; readonly profi
     } else if (event.t === "model_wait_ended" && event.profile !== undefined) {
       const index = open.get(event.profile);
       if (index !== undefined) { close(index, event.outcome ?? "went_on", event.at); open.delete(event.profile); }
-    } else if (event.t === "run_transition" && event.state !== undefined && STOPPED_STATES.has(event.state)) {
+    } else if (event.t === "run_transition" && event.state !== undefined && (event.state === "CREATED" || STOPPED_STATES.has(event.state))) {
+      // Resume records CREATED even if the previous process stopped before it could end its waits.
       for (const index of open.values()) close(index, "stopped", event.at);
       open.clear();
     }

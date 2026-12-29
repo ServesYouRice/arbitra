@@ -82,6 +82,37 @@ describe("a live run's progress, on its stages", () => {
     await waitFor(() => expect(stages.querySelectorAll("[data-wait]")).toHaveLength(0));
   });
 
+  it("closes interrupted waits on resume and starts a fresh wait for the same profile", () => {
+    const first = { t: "model_waiting", runId: "run-1", profile: "auditor-b", resetsAt: ahead(10), until: ahead(11), at: ago(8) };
+    const extended = { ...first, resetsAt: ahead(15), until: ahead(16), at: ago(7) };
+    const resumed = { t: "run_transition", runId: "run-1", state: "CREATED", reason: "resumed", at: ago(5) };
+    const history = [first, extended, { ...first, profile: "auditor-a" }, resumed];
+    expect(limitWaits(history)).toMatchObject([
+      { since: first.at, until: extended.until, outcome: "stopped", endedAt: resumed.at },
+      { profile: "auditor-a", outcome: "stopped", endedAt: resumed.at },
+    ]);
+    expect(stageWaits({ events: history, configuration: WITH_FALLBACK, live: true }).size).toBe(0);
+    const later = { ...first, at: ago(2) };
+    expect(limitWaits([...history, later])[2]).toMatchObject({ profile: "auditor-b", since: later.at, outcome: null });
+    expect(stageWaits({ events: [...history, later], configuration: WITH_FALLBACK, live: true }).has("auditor-b")).toBe(true);
+  });
+
+  it("removes stale provider and stage waits from the live Summary on resume", async () => {
+    stubBrowser();
+    const stream = eventStream();
+    stubControlPlane(routes(discoveryProgress(), "DISCOVERY_RUNNING"));
+    visit("?run=run-1");
+    render(<App />);
+    const stages = await screen.findByRole("group", { name: "stages" });
+    stream.emit({ t: "model_waiting", runId: "run-1", profile: "auditor-b", resetsAt: ahead(10), until: ahead(11), at: ago(5) });
+    await screen.findByRole("group", { name: "provider wait" });
+    expect(stages.querySelectorAll("[data-wait]")).toHaveLength(1);
+    stream.emit({ t: "run_transition", runId: "run-1", state: "CREATED", reason: "resumed", at: ago(2) });
+    stream.emit({ t: "run_transition", runId: "run-1", state: "RUNNING", at: ago(1) });
+    await waitFor(() => expect(screen.queryByRole("group", { name: "provider wait" })).toBeNull(), { timeout: 1500 });
+    expect(stages.querySelectorAll("[data-wait]")).toHaveLength(0);
+  });
+
   it("names the model on a box whose work went to a fallback that now waits, and only on stages it holds", () => {
     const until = ahead(30);
     const waiting = { t: "model_waiting", runId: "run-1", profile: "fallback-auditor-a", resetsAt: ahead(29), until, at: ago(1) };
