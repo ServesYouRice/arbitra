@@ -301,11 +301,11 @@ export class BatchLane {
       }
       if (resolution.decision === "not_submitted") {
         // The reservation stays on the item and moves to its next attempt; nothing is refunded.
-        await this.#updateMembers(submission, (attempt) => attempt.state === "queued" ? { ...attempt, state: "not_submitted" } : attempt);
+        await this.#updateMembers(submission, (attempt) => (attempt.state === "queued" || attempt.state === "submitted") ? { ...attempt, state: "not_submitted" } : attempt);
       } else {
         // Whether the provider ran (and billed) the work is unknown, so the estimate stays charged.
         const error = { code: "BATCH_ABANDONED_BY_OPERATOR", message: `Uncertain batch submission ${submissionId} abandoned by ${by}; spend is unknown and the item is not resubmitted` };
-        await this.#updateMembers(submission, (attempt) => attempt.state === "queued" ? { ...attempt, state: "errored", error, usage: null } : attempt);
+        await this.#updateMembers(submission, (attempt) => (attempt.state === "queued" || attempt.state === "submitted") ? { ...attempt, state: "errored", error, usage: null } : attempt);
       }
       const next: BatchSubmissionRecord = { ...submission, state: "abandoned", resolution: { kind: resolution.decision === "abandon" ? "abandoned" : "not_submitted", by, at, version } };
       await this.#saveSubmission(next);
@@ -350,11 +350,15 @@ export class BatchLane {
       if (current.state === "succeeded") return { action: "deliver", attempt: current };
       if (current.state === "errored") throw new BatchItemFailedError(current.error?.code ?? "ERRORED", current.error?.message ?? "Batch item failed", false);
       if (current.state === "missing") throw new BatchItemFailedError("BATCH_RESULT_MISSING", "The provider ended the job without a result for this item; spend is unknown and it is not resubmitted automatically", false);
-      if (current.state === "submitted" && current.submissionId !== null) return { action: "attach", attempt: current, submissionId: current.submissionId };
-      if (current.state === "queued") {
-        if (current.submissionId === null) return { action: "enqueue", attempt: current };
+      // Older writers could advance a member before recording its provider job.
+      // The submission is authoritative for both orders of interrupted writes.
+      if (current.state === "queued" || current.state === "submitted") {
+        if (current.submissionId === null) {
+          if (current.state === "submitted") throw new Error("BATCH_STATE_INCONSISTENT:UNLINKED_SUBMITTED");
+          return { action: "enqueue", attempt: current };
+        }
         const submission = await this.#submission(current.submissionId);
-        if (submission.state === "prepared") {
+        if (submission.state === "prepared" && current.state === "queued") {
           await this.#abandonUnsent(submission.id);
           const reloaded = (await this.#item(itemId))?.attempts.at(-1);
           if (reloaded === undefined) throw new Error("BATCH_ITEM_STATE_LOST");
@@ -467,9 +471,9 @@ export class BatchLane {
 
   async #markSubmitted(submission: BatchSubmissionRecord, providerJobId: string, resolution: BatchSubmissionRecord["resolution"]): Promise<BatchSubmissionRecord> {
     const at = this.#now();
-    await this.#updateMembers(submission, (attempt) => attempt.state === "queued" ? { ...attempt, state: "submitted" } : attempt);
     const next: BatchSubmissionRecord = { ...submission, state: "submitted", providerJobId, submittedAt: at, deadlineAt: at + submission.maximumWaitMs, resolution: resolution ?? submission.resolution };
     await this.#saveSubmission(next);
+    await this.#updateMembers(submission, (attempt) => attempt.state === "queued" ? { ...attempt, state: "submitted" } : attempt);
     return next;
   }
 

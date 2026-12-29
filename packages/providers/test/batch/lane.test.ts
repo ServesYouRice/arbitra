@@ -359,3 +359,60 @@ describe("submission attempt ownership", () => {
     expect(env.driver.submits).toHaveLength(1);
   });
 });
+
+describe("batch acknowledgement recovery", () => {
+  it.each([1, 2, 3])("resumes two members after interruption at acknowledgement save %i", async (stop) => {
+    const env = environment();
+    const save = env.backend.save.bind(env.backend);
+    const keys: string[] = [];
+    env.backend.save = async (key, value) => {
+      if (env.driver.submits.length > 0) {
+        keys.push(key);
+        if (keys.length === stop) throw new Error("save interrupted");
+      }
+      await save(key, value);
+    };
+    const lane = env.lane();
+    const ids = ["audit/a", "audit/b"];
+    const results = await Promise.allSettled(ids.map((id) => lane.execute(item(id))));
+    expect(results.map(({ status }) => status)).toEqual(["rejected", "rejected"]);
+    env.backend.save = save;
+    expect(keys[0]).toMatch(/^submission\//u);
+    const [submission] = await env.lane().submissions();
+    if (stop > 1) expect(submission).toMatchObject({ state: "submitted", providerJobId: "job-1", deadlineAt: expect.any(Number) });
+    env.driver.onFind = async () => ({ kind: "found", providerJobId: "job-1" });
+    const restarted = env.lane();
+    for (const id of ids) await expect(restarted.execute(item(id))).resolves.toMatchObject({ provenance: { providerJobId: "job-1" } });
+    expect(env.driver.submits).toHaveLength(1);
+    expect(env.driver.finds).toHaveLength(stop === 1 ? 1 : 0);
+    expect((await env.budget()).reservations).toHaveLength(2);
+  });
+
+  async function legacy(state: "sending" | "uncertain") {
+    const env = environment();
+    env.driver.onSubmit = async () => { throw new BatchRequestError("NETWORK", "lost reply", "unknown", true); };
+    await expect(env.lane().execute(item("audit/a"))).rejects.toBeInstanceOf(BatchSubmissionUncertainError);
+    const [current] = await env.lane().submissions();
+    const record = await env.lane().item("audit/a");
+    if (!current || !record) throw new Error("missing fixture");
+    const submission = { ...current, state };
+    await env.backend.save("submission/" + current.id, submission);
+    await env.backend.save("item/" + record.itemId, { ...record, attempts: record.attempts.map((attempt) => ({ ...attempt, state: "submitted" })) });
+    return { env, submission };
+  }
+
+  it.each(["sending", "uncertain"] as const)("reconciles older submitted attempts under %s", async (state) => {
+    const { env } = await legacy(state);
+    env.driver.onFind = async () => ({ kind: "found", providerJobId: "job-known" });
+    await expect(env.lane().execute(item("audit/a"))).resolves.toMatchObject({ provenance: { providerJobId: "job-known" } });
+    expect(env.driver.submits).toHaveLength(1);
+  });
+
+  it.each(["not_submitted", "abandon"] as const)("applies %s to owned legacy submitted attempts", async (decision) => {
+    const { env, submission } = await legacy("uncertain");
+    await env.lane().resolveUncertain(submission.id, BatchLane.versionOf(submission), { decision }, "operator");
+    expect((await env.lane().item("audit/a"))?.attempts[0]?.state).toBe(decision === "abandon" ? "errored" : "not_submitted");
+    expect(env.driver.submits).toHaveLength(1);
+    expect((await env.budget()).reservations).toHaveLength(1);
+  });
+});
