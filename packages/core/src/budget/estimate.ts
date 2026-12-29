@@ -20,6 +20,9 @@ export interface FanOutEstimate {
   readonly stage: string;
   readonly providerId: string;
   readonly calls: number;
+  readonly maximumTokensPerCall: number;
+  /** Before rounding for display. One token at $1 per million costs one microdollar. */
+  readonly maximumMicroUsdPerCall: number | null;
   readonly tokens: TokenRange;
   readonly cost: CostRange;
 }
@@ -37,23 +40,25 @@ export function estimateRun(config: ResolvedEstimateConfig, snapshot: SnapshotSu
   const uncertainty = new Set<string>();
   const fanOut = config.calls.map((plan) => {
     validatePlan(plan);
+    const maximumTokensPerCall = plan.inputTokensPerCall.maximum + plan.outputTokensPerCall.maximum;
     const tokens = {
       minimum: plan.calls * (plan.inputTokensPerCall.minimum + plan.outputTokensPerCall.minimum),
-      maximum: plan.calls * (plan.inputTokensPerCall.maximum + plan.outputTokensPerCall.maximum),
+      maximum: plan.calls * maximumTokensPerCall,
     };
     let minimumCost: number | null = null;
-    let maximumCost: number | null = null;
+    let maximumMicroUsdPerCall: number | null = null;
     if (plan.inputUsdPerMillionTokens === null || plan.outputUsdPerMillionTokens === null) {
       uncertainty.add(`unknown_price:${plan.providerId}`);
     } else {
       minimumCost = plan.calls * (plan.inputTokensPerCall.minimum * plan.inputUsdPerMillionTokens
         + plan.outputTokensPerCall.minimum * plan.outputUsdPerMillionTokens) / 1_000_000;
-      maximumCost = plan.calls * (plan.inputTokensPerCall.maximum * plan.inputUsdPerMillionTokens
-        + plan.outputTokensPerCall.maximum * plan.outputUsdPerMillionTokens) / 1_000_000;
+      maximumMicroUsdPerCall = plan.inputTokensPerCall.maximum * plan.inputUsdPerMillionTokens
+        + plan.outputTokensPerCall.maximum * plan.outputUsdPerMillionTokens;
     }
     if (plan.inputTokensPerCall.minimum !== plan.inputTokensPerCall.maximum
       || plan.outputTokensPerCall.minimum !== plan.outputTokensPerCall.maximum) uncertainty.add(`token_range:${plan.stage}`);
-    return Object.freeze({ stage: plan.stage, providerId: plan.providerId, calls: plan.calls,
+    const maximumCost = maximumMicroUsdPerCall === null ? null : plan.calls * maximumMicroUsdPerCall / 1_000_000;
+    return Object.freeze({ maximumTokensPerCall, maximumMicroUsdPerCall, stage: plan.stage, providerId: plan.providerId, calls: plan.calls,
       tokens: Object.freeze(tokens), cost: Object.freeze({ minimum: roundCost(minimumCost), maximum: roundCost(maximumCost), currency: "USD" as const }) });
   });
   const allPricesKnown = fanOut.every(({ cost }) => cost.minimum !== null && cost.maximum !== null);

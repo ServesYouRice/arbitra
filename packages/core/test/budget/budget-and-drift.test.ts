@@ -75,3 +75,40 @@ async function sourceFiles(directory: string): Promise<string[]> {
     ? sourceFiles(resolve(directory, entry.name)) : Promise.resolve(entry.name.endsWith(".ts") ? [resolve(directory, entry.name)] : [])));
   return nested.flat();
 }
+
+describe("feasible preflight recommendations", () => {
+  const plan = (calls: number, tokens: number, price: number | null) => ({
+    stage: "review", providerId: "reader", calls,
+    inputTokensPerCall: { minimum: tokens, maximum: tokens }, outputTokensPerCall: { minimum: 0, maximum: 0 },
+    inputUsdPerMillionTokens: price, outputUsdPerMillionTokens: 0,
+  });
+  const check = (calls: ResolvedEstimateConfig["calls"], maximumTokens: number | null, maximumCostUsd: number | null, allowDownscale = true) =>
+    new BudgetGate().preflight({ calls, budget: { maximumTokens, maximumCostUsd }, allowDownscale }, snapshot);
+
+  it.each([null, 5000, 1500])("suspends unknown cost even with downscaling and token cap %s", (cap) => {
+    const verdict = check([plan(3, 1000, null)], cap, 1);
+    expect(verdict).toMatchObject({ status: "suspend", reasons: expect.arrayContaining(["cost_unknown_under_hard_cost_budget"]) });
+    expect(() => suspendForBudget(verdict)).toThrow(RunSuspendedError);
+  });
+
+  it("suspends when no individual call fits both caps", () => {
+    const verdict = check([plan(1, 10000, 1), plan(1, 1000, 100)], 6000, 0.06);
+    expect(verdict).toMatchObject({ status: "suspend", reasons: ["maximum_token_budget_exceeded", "maximum_cost_budget_exceeded"] });
+    expect(() => suspendForBudget(verdict)).toThrow(RunSuspendedError);
+  });
+
+  it("counts fitting groups without expanding calls or ignoring zero caps", () => {
+    const small = plan(4, 1000, 10);
+    expect(check([plan(1, 10000, 1), small], 6000, 0.06)).toMatchObject({ status: "downscale", maximumCalls: 4 });
+    expect(check([small], 6000, 0.06).status).toBe("within_budget");
+    expect(check([small], 3000, 0.02)).toMatchObject({ status: "downscale", maximumCalls: 2 });
+    expect(check([small], 3000, 0.02, false).status).toBe("suspend");
+    expect(check([plan(4, 1000, null)], 3000, null)).toMatchObject({ status: "downscale", maximumCalls: 3 });
+    expect(check([small, plan(1_000_000_000, 0, 0)], 0, 0)).toMatchObject({ status: "downscale", maximumCalls: 1_000_000_000 });
+    expect(check([small, plan(3, 100, 0)], null, 0)).toMatchObject({ status: "downscale", maximumCalls: 3 });
+  });
+
+  it("enforces a zero cost cap before display rounding", () => {
+    expect(check([plan(1, 1, 0.1)], null, 0).status).toBe("suspend");
+  });
+});
