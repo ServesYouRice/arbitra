@@ -174,13 +174,22 @@ export function Handoff({ view, api, runId, planHandoff, artifactApi }: { readon
   const [changeSet, setChangeSet] = useState<TestingVerifiedChangeSet | null>(null);
   const [error, setError] = useState<string | null>(null);
   const available = view.handoff.verifiedChangeSet;
+  const planId = view.handoff.planArtifactId ?? planHandoff?.artifactId;
+  const downloadPlan = async (): Promise<void> => {
+    if (planId === undefined) return;
+    try {
+      const artifact = await artifactApi.load(runId, planId);
+      downloadJson(`${runId}-test-plan-handoff.json`, JSON.parse(artifact.content) as unknown);
+      setError(null);
+    } catch (cause) { setError(failure(cause)); }
+  };
   const retrieve = async (): Promise<TestingVerifiedChangeSet | null> => {
     try { const value = changeSet ?? await api.changeSet(runId); setChangeSet(value); setError(null); return value; }
     catch (cause) { setError(failure(cause)); return null; }
   };
   return <Section id="testing-handoff-title" title="handoff">
-    {planHandoff === undefined ? <p className="state" data-state="unexamined">no plan handoff</p>
-      : <button className="button" type="button" onClick={() => { void artifactApi.load(runId, planHandoff.artifactId).then((artifact) => downloadJson(`${runId}-test-plan-handoff.json`, JSON.parse(artifact.content) as unknown), (cause: unknown) => setError(failure(cause))); }}>download plan handoff</button>}
+    {planId === undefined ? <p className="state" data-state="unexamined">no plan handoff</p>
+      : <button className="button" type="button" onClick={() => { void downloadPlan(); }}>download plan handoff</button>}
     {view.configuration.mode !== "execute" ? null : available === null
       ? <p className="state" data-state="unexamined">no verified change set · {view.noWork ? "no work was selected" : "withheld until fresh final verification passes"}</p>
       : <>

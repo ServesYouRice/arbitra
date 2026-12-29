@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TestingOperatorView } from "@arbitra/schemas/testing-operator.js";
 import type { RunResource } from "../../src/api/runs.js";
+import { App } from "../../src/app/App.js";
+import { stubBrowser, stubControlPlane, visit } from "../support.js";
+import { overview } from "../pages/fixtures.js";
 import { TestingView } from "../../src/views/testing/TestingView.js";
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); visit(""); });
 const hash = (character: string) => character.repeat(64);
 const check = (status: "passed" | "failed", exit: number) => ({ command: "npm run test:001", checkId: "t001", executionId: "exec", status, expectedExitCode: 0, actualExitCode: exit });
 const verification = (status: "passed" | "failed", id: string) => ({ artifactId: id, attemptId: id, status, deterministicFailure: status === "failed", reasons: [], checks: [check(status, status === "passed" ? 0 : 1)], snapshotFingerprint: hash("c") });
@@ -31,6 +34,36 @@ const run: RunResource = { runId: "run-1", state: "COMPLETED", resumable: false,
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 
 describe("Testing execution view", () => {
+  it.each(["empty", "stale", "failed", "fallback"])("downloads the named plan through Execution with listing state %s", async (listing) => {
+    stubBrowser();
+    const downloads: string[] = [];
+    vi.stubGlobal("URL", class extends URL {
+      static override createObjectURL(): string { return "blob:plan"; }
+      static override revokeObjectURL(): void { /* no URL allocated */ }
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { downloads.push(this.download); });
+    const id = listing === "fallback" ? "listed" : "implementation-1";
+    const calls = stubControlPlane({
+      "GET /runs/run-1": run, "GET /runs/run-1/overview": overview({ mode: "testing" }),
+      "GET /runs/run-1/testing": listing === "fallback" ? { ...view, handoff: { ...view.handoff, planArtifactId: null } } : view,
+      "GET /runs/run-1/artifacts": listing === "failed" ? json({}, 503) : listing === "empty" ? [] : [{ kind: "implementation", artifactId: "listed" }],
+      ["GET /runs/run-1/artifacts/" + id]: { content: JSON.stringify({ steps: ["review"] }) },
+    });
+    visit("?run=run-1&view=execution");
+    render(<App />);
+    await screen.findByLabelText("write partitions");
+    fireEvent.click(screen.getByRole("button", { name: "download plan handoff" }));
+    expect(calls.filter((path) => path.startsWith("GET /runs/run-1/artifacts/"))).toEqual(["GET /runs/run-1/artifacts/" + id]);
+    await waitFor(() => expect(downloads).toEqual(["run-1-test-plan-handoff.json"]));
+  });
+
+  it("reports an unreadable plan handoff", async () => {
+    stubControlPlane({ "GET /runs/run-1/testing": view, "GET /runs/run-1/artifacts/implementation-1": { content: "{" } });
+    render(<TestingView runId="run-1" run={run} artifacts={[]} />);
+    fireEvent.click(await screen.findByRole("button", { name: "download plan handoff" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("handoff unavailable");
+  });
+
   it("reviews authority, plan versus execution, attempts, repair and the verified change set", async () => {
     const downloads: string[] = [];
     vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => "blob:fixture", revokeObjectURL: () => undefined }));
@@ -62,6 +95,7 @@ describe("Testing execution view", () => {
     vi.stubGlobal("fetch", async () => json({ ...view, noWork: true, tasks: [], execution: null, repair: { rounds: [], terminal: null }, planning: { ...view.planning, selectedGaps: 0 }, handoff: { planArtifactId: null, verifiedChangeSet: null } }));
     render(<TestingView runId="run-1" run={run} artifacts={[]} />);
     expect(await screen.findByText("no work · analysis selected no gaps, so nothing was written or executed · this is not evidence of test coverage")).toBeTruthy();
+    expect(screen.getByText("no plan handoff")).toBeTruthy();
     expect(screen.getByText("no verified change set · no work was selected")).toBeTruthy();
     expect(screen.queryByLabelText("task plan versus execution")).toBeNull();
   });
