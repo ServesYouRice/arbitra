@@ -81,6 +81,8 @@ export class RunStore {
   readonly #journalPath: string;
   readonly #traces: TraceRecorder;
   readonly #runsDirectory: string;
+  // The run lease gives the writer a single store. A reopened store rebuilds from the log.
+  #attempts: Promise<Map<string, number>> | undefined;
   #traceWrites: Promise<unknown> = Promise.resolve();
   // The graph dispatches sibling nodes concurrently, so publishes are serialised, per run and
   // not per store, through `INDEX_WRITES` below.
@@ -110,14 +112,33 @@ export class RunStore {
   async recordModelTrace(trace: ModelActivityTraceRecord): Promise<void> {
     if (trace.runId !== this.runId) throw new Error("TRACE_RUN_ID_MISMATCH");
     const safe = JSON.parse(JSON.stringify(trace, (_key, value: unknown) => typeof value === "string" ? redactSecrets(value).text : value)) as ModelActivityTraceRecord;
-    const write = this.#traceWrites.then(() => this.#traces.record(safe));
+    const write = this.#traceWrites.then(async () => {
+      try {
+        await this.#traces.record(safe);
+      } catch (error) {
+        // A failed sync can leave a complete record on disk.
+        this.#attempts = undefined;
+        throw error;
+      }
+      const attempts = await this.#attempts?.catch(() => undefined);
+      if (attempts) attempts.set(safe.activityId, Math.max(attempts.get(safe.activityId) ?? 0, safe.attempt));
+    });
     this.#traceWrites = write.catch(() => undefined);
     await write;
   }
 
   async nextModelTraceAttempt(activityId: string): Promise<number> {
-    const traces = await loadActivityTraces(this.#runsDirectory, this.runId);
-    return traces.reduce((maximum, trace) => trace.activityId === activityId ? Math.max(maximum, trace.attempt) : maximum, 0) + 1;
+    await this.#traceWrites;
+    this.#attempts ??= loadActivityTraces(this.#runsDirectory, this.runId).then(traces => {
+      const attempts = new Map<string, number>();
+      for (const { activityId: id, attempt } of traces) attempts.set(id, Math.max(attempts.get(id) ?? 0, attempt));
+      return attempts;
+    }).catch((error: unknown) => {
+      if (this.#attempts === pending) this.#attempts = undefined;
+      throw error;
+    });
+    const pending = this.#attempts;
+    return ((await pending).get(activityId) ?? 0) + 1;
   }
 
   /** The runner's single journal port, splitting activity records from run events. */
