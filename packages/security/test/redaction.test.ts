@@ -238,3 +238,17 @@ it("retains every source line and carriage return across a masked block", () => 
   const source = [...key, "const API_SECRET =", '"blue meadow orange moon";', "end();", ""].join("\r\n");
   expect(redactSourceLines(source)).toEqual([...key.map(() => "[REDACTED:private_key]\r"), "const API_SECRET =\r", '"[REDACTED:assigned_secret]";\r', "end();\r", ""]);
 });
+
+it("masks dotted query credentials and preserves dotted references in code", () => {
+  for (const prefix of ["?", "&", "https://example.test/?", "/path?mode=full&", "/path?mode=full&&", "settings?"]) {
+    const masked = prefix + "password=[REDACTED:assigned_secret]&view=full";
+    expect(redactSecrets(prefix + "password=amber.river.stone&view=full").text).toBe(masked);
+    expect(redactSecrets(masked).text).toBe(masked);
+  }
+  for (const code of [
+    "password = config.db.password", "ok ? password = config.db.password : other",
+    "ok?password=config.db.password : other", "ready && (password=config.db.password)",
+    "fallback ?? (password=config.db.password)", "next?password:config.db.password",
+    "password = readPassword(prompt);", "?token=${token}",
+  ]) expect(redactSecrets(code).text).toBe(code);
+});

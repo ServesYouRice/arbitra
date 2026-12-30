@@ -89,11 +89,11 @@ const DETECTORS: readonly Detector[] = [
 const CODE_REFERENCE = /^[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*(?:\([^()]*\))?[,;)\]}]*$/u;
 const CODE_CALL = /^[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*[([]/u;
 /** `whole` is false for a value longer than the pattern takes, which reads as code only by its call or index. */
-function readsAsCode(secret: string, before: string, whole: boolean): boolean {
+function readsAsCode(secret: string, before: string, whole: boolean, queryValue: boolean): boolean {
   if (/["']$/u.test(before)) return false;
   const call = CODE_CALL.exec(secret);
   if (call !== null && !/[0-9]/u.test(call[0])) return true;
-  return whole && !/[0-9]/u.test(secret) && CODE_REFERENCE.test(secret) && /[.(]/u.test(secret);
+  return !queryValue && whole && !/[0-9]/u.test(secret) && CODE_REFERENCE.test(secret) && /[.(]/u.test(secret);
 }
 
 /*
@@ -223,7 +223,12 @@ export function redactSecrets(text: string): RedactionResult {
       GOES_ON.lastIndex = start + cut;
       const longer = cut === captured.length && GOES_ON.test(text);
       let secret = longer ? captured : withoutTrailingDelimiters(captured.slice(0, cut));
-      const left = MARKER.test(secret) || readsAsCode(secret, text.slice(match.index, start), !longer);
+      // A literal query field uses name=value. Keep source references after
+      // logical operators, optional properties and ternary assignments intact.
+      const before = text.slice(match.index, start);
+      const ternary = text.charAt(name - 1) === "?" && /^\s+:/u.test(text.slice(start + cut));
+      const queryValue = inQuery && !ternary && /^[\w-]+=$/u.test(before);
+      const left = MARKER.test(secret) || readsAsCode(secret, before, !longer, queryValue);
       if (!left && longer) secret = withoutTrailingDelimiters(captured + runOn(text, start + cut, inQuery));
       // Scanning resumes after the part masked, so what a cut leaves is scanned like any text, and at the start of a
       // value left in place: `connect(password=...)` reads as code and holds a secret, and in JSON text a value
