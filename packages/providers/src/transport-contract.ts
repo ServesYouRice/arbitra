@@ -50,6 +50,21 @@ export function sumUsage(usages: readonly TransportUsage[]): TransportUsage | nu
   const sum = (field: keyof TransportUsage): number | null => usages.reduce<number | null>((total, usage) => total === null || usage[field] === null ? null : total + usage[field], 0);
   return { inputTokens: sum("inputTokens"), outputTokens: sum("outputTokens"), cacheReadTokens: sum("cacheReadTokens"), cacheWriteTokens: sum("cacheWriteTokens") };
 }
+// Keep a malformed call in its turn. A JSON-safe primitive survives history and fails
+// the registry's object check before dispatch, including for tools with no required fields.
+const INVALID_ARGUMENTS = false;
+
+export function parseOpenAiArguments(raw: string): unknown {
+  if (raw.trim() === "") return {};
+  try { return JSON.parse(raw) as unknown; }
+  catch { return INVALID_ARGUMENTS; }
+}
+
+export function encodeOpenAiArguments(args: unknown): string {
+  // Only the replay gets an empty object, paired with the tool error for the original ID.
+  return JSON.stringify(args === INVALID_ARGUMENTS ? {} : args);
+}
+
 /**
  * `providerState` is opaque data the provider requires back verbatim when the call is
  * replayed in history (Gemini thought signatures, natively or through its OpenAI-compatible

@@ -440,3 +440,22 @@ describe("Responses completion", () => {
       .resolves.toMatchObject({ text: "done" });
   });
 });
+
+it.each(["chat", "responses"])("keeps %s text and sibling calls beside invalid JSON arguments", async (kind) => {
+  const calls = ["", "  ", '{"broken":', '{"q":"ok"}'].map((args, i) => ({ id: "id-" + i, name: "lookup", arguments: args }));
+  const body = kind === "chat" ? { choices: [{ message: { content: "keep", tool_calls: calls.map(({ id, ...fn }) => ({ id, function: fn })) } }] }
+    : { output_text: "keep", output: calls.map(({ id, ...fn }) => ({ type: "function_call", call_id: id, ...fn })) };
+  const client = new ScriptedHttpClient([http(200, body), http(200, kind === "chat" ? chatBody("success") : responsesBody("success"))]);
+  const transport = factory(kind === "chat" ? OpenAiChatTransport : OpenAiResponsesTransport)(client);
+  const first = await transport.send(request(), signal());
+  expect(first.text).toBe("keep");
+  expect(first.toolCalls.map((call) => call.id)).toEqual(calls.map((call) => call.id));
+  expect(first.toolCalls.map((call) => call.arguments)).toEqual([{}, {}, false, { q: "ok" }]);
+  await transport.send({ ...request(), messages: [{ role: "assistant", content: "keep", toolCalls: first.toolCalls },
+    ...calls.map(({ id }) => ({ role: "tool" as const, toolCallId: id, content: id === "id-2" ? "INVALID_ARGUMENTS" : "ok" }))] }, signal());
+  const wire = JSON.stringify(client.requests[1]?.body);
+  expect(wire).not.toContain("broken");
+  expect(wire.match(/"arguments":"\{\}"/gu)).toHaveLength(3);
+  expect(wire.match(/"id-2"/gu)).toHaveLength(2);
+  expect(wire).toContain("INVALID_ARGUMENTS");
+});

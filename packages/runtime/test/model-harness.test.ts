@@ -1,3 +1,4 @@
+import { ToolRegistry } from "@arbitra/tools/registry.js";
 import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { compile } from "@arbitra/core/prompt/compiler.js";
@@ -496,4 +497,23 @@ describe("durable canonical model harness", () => {
     for (const { name } of SNAPSHOT_TOOLS) expect(await runtime.invoke(name, arguments_[name] ?? {}, context), name).not.toMatchObject({ error: { code: "TOOL_NOT_ALLOWED" } });
     for (const name of ["repo_git_status", "repo_git_diff", "repo_git_log", "repo.gitStatus", "repo.gitDiff", "repo.gitLog"]) expect(await runtime.invoke(name, {}, context), name).toMatchObject({ ok: false, error: { code: "TOOL_NOT_ALLOWED" } });
   });
+});
+
+it("returns a bad argument error by call ID without running the invalid tool", async () => {
+  const { create, send } = await setup();
+  send.mockResolvedValueOnce({ status: 200, headers: {}, body: { output_text: "keep", output: [
+    { type: "function_call", call_id: "bad", name: "repo_list_tree", arguments: "{" },
+    { type: "function_call", call_id: "good", name: "repo_read_file", arguments: '{"path":"a.ts"}' },
+  ] } }).mockResolvedValueOnce({ status: 200, headers: {}, body: { output_text: '{"answer":"ok"}' } });
+  const execute = vi.spyOn(ToolRegistry.prototype as unknown as { execute(name: string): Promise<unknown> }, "execute");
+  try {
+    expect(await create().invoke(request())).toEqual({ answer: "ok" });
+    expect(execute.mock.calls.map(([name]) => name)).toEqual(["repo.readFile"]);
+    const body = send.mock.calls[1]?.[0].body as { input: { type?: string; call_id?: string; output?: string; arguments?: string }[] };
+    const outputs = body.input.filter((entry) => entry.type === "function_call_output");
+    expect(outputs.map((entry) => entry.call_id)).toEqual(["bad", "good"]);
+    expect(JSON.parse(outputs[0]?.output ?? "null")).toMatchObject({ ok: false, error: { code: "INVALID_ARGUMENTS" } });
+    expect(outputs[1]?.output).toContain("const value = null;");
+    expect(body.input.find((entry) => entry.type === "function_call" && entry.call_id === "bad")?.arguments).toBe("{}");
+  } finally { execute.mockRestore(); }
 });

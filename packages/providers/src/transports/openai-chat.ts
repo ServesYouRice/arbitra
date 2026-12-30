@@ -1,4 +1,4 @@
-import type { HttpClient, TransportConfiguration } from "../transport-contract.js";
+import { encodeOpenAiArguments, parseOpenAiArguments, type HttpClient, type TransportConfiguration } from "../transport-contract.js";
 import { JsonProtocolTransport, assertOutputComplete, array, number, object, response, string, type ProtocolCodec } from "./json-transport.js";
 
 const codec: ProtocolCodec = {
@@ -8,7 +8,7 @@ const codec: ProtocolCodec = {
     if (message.role === "tool" && !message.toolCallId) throw new Error("TOOL_CALL_ID_REQUIRED");
     return { role: message.role, content: message.content,
       tool_call_id: message.role === "tool" ? message.toolCallId : undefined,
-      tool_calls: message.toolCalls?.map((call) => ({ type: "function", id: call.id, function: { name: call.name, arguments: JSON.stringify(call.arguments) }, ...chatExtraContent(call.providerState) })) };
+      tool_calls: message.toolCalls?.map((call) => ({ type: "function", id: call.id, function: { name: call.name, arguments: encodeOpenAiArguments(call.arguments) }, ...chatExtraContent(call.providerState) })) };
   }), max_completion_tokens: request.maximumOutputTokens,
     tools: request.tools?.map((tool) => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.inputSchema } })),
     response_format: request.responseSchema === undefined ? undefined : { type: "json_schema", json_schema: { name: "response", strict: true, schema: request.responseSchema } },
@@ -21,8 +21,7 @@ const codec: ProtocolCodec = {
     const text = string(message["content"]);
     const calls = array(message["tool_calls"]).map((item) => {
       const call = object(item, "tool call"); const fn = object(call["function"], "tool function");
-      const raw = string(fn["arguments"]) ?? "{}"; let args: unknown;
-      try { args = JSON.parse(raw); } catch { throw new Error("Tool arguments were not valid JSON"); }
+      const args = parseOpenAiArguments(string(fn["arguments"]) ?? "{}");
       // Compatible services attach round-trip data here (Gemini: extra_content.google.thought_signature).
       const extra = call["extra_content"];
       return { id: string(call["id"]) ?? "", name: string(fn["name"]) ?? "", arguments: args, ...(extra !== null && typeof extra === "object" ? { providerState: { extra_content: extra } } : {}) };

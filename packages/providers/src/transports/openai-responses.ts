@@ -1,4 +1,4 @@
-import { TransportError, type HttpClient, type TransportConfiguration } from "../transport-contract.js";
+import { encodeOpenAiArguments, parseOpenAiArguments, TransportError, type HttpClient, type TransportConfiguration } from "../transport-contract.js";
 import { JsonProtocolTransport, assertOutputComplete, array, number, object, response, string, type ProtocolCodec } from "./json-transport.js";
 
 export const openAiResponsesCodec: ProtocolCodec = {
@@ -9,7 +9,7 @@ export const openAiResponsesCodec: ProtocolCodec = {
       return [{ type: "function_call_output", call_id: message.toolCallId, output: message.content }];
     }
     return [...(message.content === "" && message.toolCalls?.length ? [] : [{ role: message.role, content: message.content }]),
-      ...(message.toolCalls ?? []).map((call) => ({ type: "function_call", call_id: call.id, name: call.name, arguments: JSON.stringify(call.arguments) }))];
+      ...(message.toolCalls ?? []).map((call) => ({ type: "function_call", call_id: call.id, name: call.name, arguments: encodeOpenAiArguments(call.arguments) }))];
   }), max_output_tokens: request.maximumOutputTokens,
     tools: request.tools?.map((tool) => ({ type: "function", name: tool.name, description: tool.description, parameters: tool.inputSchema })),
     text: request.responseSchema === undefined ? undefined : { format: { type: "json_schema", name: "response", strict: true, schema: request.responseSchema } },
@@ -49,7 +49,7 @@ export const openAiResponsesCodec: ProtocolCodec = {
       }
       if (value["type"] === "function_call") {
         const raw = string(value["arguments"]) ?? "{}";
-        calls.push({ id: string(value["call_id"]) ?? "", name: string(value["name"]) ?? "", arguments: JSON.parse(raw) as unknown });
+        calls.push({ id: string(value["call_id"]) ?? "", name: string(value["name"]) ?? "", arguments: parseOpenAiArguments(raw) });
       }
       if (value["type"] === "message") {
         for (const item of array(value["content"])) {
