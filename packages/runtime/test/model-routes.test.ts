@@ -1,3 +1,4 @@
+import { inputBytesPerToken } from "../src/context-budget.js";
 import { providerExecutionSchema } from "@arbitra/schemas/provider-execution.js";
 import { readFailure } from "../src/failure-kinds.js";
 import { createHash } from "node:crypto";
@@ -34,7 +35,7 @@ type CliReply = { readonly text: string } | { readonly quotaInMs: number | null;
  * Opus 5.5 two ways: through an API key (`opus-api`, the Anthropic Messages API answered by `send`) and through Claude
  * Code on a subscription (`opus-cc`, a stand-in transport that answers in order from `cli`).
  */
-async function fixture(execution: Record<string, unknown> = {}, root?: string, extraSubscription = false) {
+async function fixture(execution: Record<string, unknown> = {}, root?: string, extraSubscription = false, apiCeiling: number | null = null) {
   const directory = root ?? await mkdtemp(join(tmpdir(), "arbitra-model-routes-"));
   if (root === undefined) directories.push(directory);
   const example = JSON.parse(await readFile(new URL("../../../examples/audit-balanced.json", import.meta.url), "utf8")) as Record<string, unknown>;
@@ -42,7 +43,7 @@ async function fixture(execution: Record<string, unknown> = {}, root?: string, e
   const template = original.models["auditor-a"];
   if (template === undefined) throw new Error("FIXTURE_MODEL_ABSENT");
   const opus = { ...template, provider: "anthropic", modelId: "claude-opus-5-5", family: "claude", independenceGroup: "anthropic", effort: { supported: ["low", "medium", "high", "xhigh", "max"], collapse: {}, params: {} } };
-  const config = runConfigSchema.parse({ ...original, models: { ...(extraSubscription ? { "second-cc": { ...opus, transport: "claude-code-cli" } } : {}), "opus-api": { ...opus, transport: "anthropic-messages" }, "opus-cc": { ...opus, transport: "claude-code-cli" } }, workflow: {
+  const config = runConfigSchema.parse({ ...original, models: { ...(extraSubscription ? { "second-cc": { ...opus, transport: "claude-code-cli" } } : {}), "opus-api": { ...opus, transport: "anthropic-messages", limits: { ...opus.limits, maxOutputTokens: apiCeiling } }, "opus-cc": { ...opus, transport: "claude-code-cli" } }, workflow: {
     modelExecution: {
       endpoints: [{ id: "anthropic-api", providerId: "anthropic", transport: "anthropic-messages", endpoint: "https://api.anthropic.example/v1", apiKeyEnvVar: "FIXTURE_KEY" },
         { id: "claude-code", providerId: "anthropic", transport: "claude-code-cli", endpoint: "cli://claude-code", auth: "subscription_login" }],
@@ -692,4 +693,24 @@ describe("cost switches with calls of different sizes", () => {
     if (fallback) expect(await f.create().route(profile)).toBe("opus-cc");
     else await expect(f.create().route(profile)).rejects.toBeInstanceOf(ProviderUsageLimitError);
   });
+});
+
+it.each([0.1, 0.01])("prices the fallback and its resend at the dispatched output ceiling under a %s cap", async (cap) => {
+  const f = await fixture({ maximumCostUsd: { "opus-api": cap }, fallbacks: { "opus-cc": "opus-api" }, maximumOutputTokens: 30000, maximumRetries: 1 }, undefined, false, 2000);
+  f.cli.push({ quotaInMs: null });
+  f.setApiUsage({ input_tokens: 20, output_tokens: 100 });
+  f.send.mockResolvedValueOnce({ status: 200, headers: {}, body: { id: "msg-0", stop_reason: "schema_enforcement_failed", content: [], usage: { input_tokens: 20, output_tokens: 100 } } });
+  const publish = vi.spyOn(f.store, "publish");
+  const input = request("planner/1", "opus-cc");
+  const result = f.create().invoke(input);
+  if (cap === 0.01) {
+    await expect(result).rejects.toBeInstanceOf(ProviderBudgetSuspendedError);
+    expect(f.send).not.toHaveBeenCalled();
+    return;
+  }
+  expect(await result).toEqual({ answer: "api:planner/1" });
+  expect(f.send.mock.calls.map(([sent]) => (sent.body as { max_tokens: number }).max_tokens)).toEqual([2000, 2000]);
+  const tokens = Math.ceil(Buffer.byteLength(JSON.stringify({ messages: input.messages, tools: [] })) / inputBytesPerToken(f.config).usual);
+  const held = publish.mock.calls.flatMap(([kind, value]) => kind === MODEL_ROUTES_KIND ? [(value as ModelRouteState).reservedUsd?.["opus-api"] ?? 0] : []).filter((usd) => usd > 0);
+  expect(held).toEqual(Array(2).fill((tokens * 5 + 2000 * 20) / 1000000));
 });

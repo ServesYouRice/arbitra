@@ -47,7 +47,12 @@ export interface ModelRouteState {
 const EMPTY: ModelRouteState = Object.freeze({ schemaVersion: 1, pricesAsOf: PRICES_AS_OF, spentUsd: {}, unpricedCalls: {}, reservedUsd: {}, uncertainUsd: {}, out: {}, switches: [] });
 
 /** A call's size before it is sent: its input as estimated from its bytes, and its output ceiling. */
-export interface CallEstimate { readonly inputTokens: number; readonly outputTokens: number }
+export interface CallEstimate { readonly inputTokens: number; readonly outputTokens: number; readonly requestedProfile?: string }
+
+/** The requested profile already has its stage's ceiling. Only a fallback can lower it further. */
+export function routeCeiling(asked: boolean, maximum: number, profileLimit: number | null | undefined): number {
+  return asked ? maximum : Math.min(maximum, profileLimit ?? maximum);
+}
 /** Where a call goes, and the dollars held for it there (0 when that profile has no dollar limit). */
 export interface Admission { readonly route: string; readonly heldUsd: number }
 
@@ -90,7 +95,8 @@ export class ModelRoutes {
    * it only if the most it could cost fits beside what the profile has spent, may have been charged and holds, and else
    * hands it to its fallback. Settle the hold with `charge` or `release`.
    */
-  admit(requested: string, effort: string | undefined, estimate: CallEstimate): Promise<Admission> {
+  admit(requested: string, effort: string | undefined, call: CallEstimate): Promise<Admission> {
+    const estimate = { requestedProfile: requested, ...call };
     return this.#serial(async () => {
       const route = await this.#reachable(requested, new Set(), effort, estimate);
       if (route === null) throw this.#paused(requested);
@@ -281,11 +287,12 @@ export class ModelRoutes {
    * The most a call of this size could cost on `profile`, in dollars: its input at the dearest input price (a cache
    * write), the long-prompt price where its input passes that tier, and its whole output ceiling. 0 for an unpriced profile.
    */
-  #bound(profile: string, { inputTokens, outputTokens }: CallEstimate): number {
+  #bound(profile: string, { inputTokens, outputTokens, requestedProfile }: CallEstimate): number {
     const prices = this.#price(profile);
     if (prices === null) return 0;
     const tier = prices.longPrompt !== undefined && inputTokens > prices.longPrompt.aboveInputTokens ? prices.longPrompt : prices;
-    return (inputTokens * Math.max(tier.inputUsdPerMillion, tier.cacheWriteUsdPerMillion) + outputTokens * tier.outputUsdPerMillion) / 1_000_000;
+    const ceiling = routeCeiling(profile === requestedProfile, outputTokens, this.config.models[profile]?.limits.maxOutputTokens);
+    return (inputTokens * Math.max(tier.inputUsdPerMillion, tier.cacheWriteUsdPerMillion) + ceiling * tier.outputUsdPerMillion) / 1_000_000;
   }
 
   #spent(state: ModelRouteState, profile: string): number | null { return this.#price(profile) === null ? null : Math.round((state.spentUsd[profile] ?? 0) * 100) / 100; }

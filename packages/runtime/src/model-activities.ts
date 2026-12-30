@@ -18,7 +18,7 @@ import type { PinnedProtocol } from "@arbitra/protocols/registry.js";
 import type { ModelActivityTraceRecord } from "@arbitra/persistence/trace.js";
 import { batchLaneFor, runStoreBatchBackend, validateBatchLanes } from "./model-batch-lane.js";
 import { ENVIRONMENT_VERSIONS_KIND } from "./preflight.js";
-import { ModelRoutes } from "./model-routes.js";
+import { ModelRoutes, routeCeiling } from "./model-routes.js";
 import { LimitWaits, SYSTEM_WAIT_CLOCK, type LimitReset, type WaitClock } from "./limit-waits.js";
 
 /** The transports' options, and the clock a call that waits in place for a usage limit reads (a test's; the computer's by default). */
@@ -345,7 +345,7 @@ export class ModelActivities {
     const rates = inputBytesPerToken(this.#config);
     const estimatedInput = Math.ceil(Buffer.byteLength(JSON.stringify({ messages, tools: input.tools ?? [] }), "utf8") / (input.admittedAsRequired === true ? rates.required : rates.usual));
     const estimatedTokens = estimatedInput + maximumOutputTokens;
-    const estimate = { inputTokens: estimatedInput, outputTokens: maximumOutputTokens };
+    const estimate = { inputTokens: estimatedInput, outputTokens: maximumOutputTokens, requestedProfile: input.modelProfileId };
     // The profile that answers: the one the stage asked for, or its fallback once its account has run out or its dollar
     // limit could not take this call. A run whose profiles are all out pauses here, before anything is sent. What the
     // call could cost is held against a dollar limit until it is settled (ModelRoutes).
@@ -520,7 +520,7 @@ export class ModelActivities {
     const answering = this.#config.models[route];
     if (answering === undefined) throw new Error(`UNKNOWN_MODEL_PROFILE:${route}`);
     const sent = withMarks(asked || answering.quirks.systemPromptSupport === "full" ? messages : messages.map((message) => message.role === "system" ? { ...message, role: "user" as const } : message), input.messages);
-    const ceiling = asked ? maximumOutputTokens : Math.min(maximumOutputTokens, answering.limits.maxOutputTokens ?? maximumOutputTokens);
+    const ceiling = routeCeiling(asked, maximumOutputTokens, answering.limits.maxOutputTokens);
     const invocation = {
       activityId: input.activityId, modelProfileId: route, estimatedTokens: estimatedTokens - maximumOutputTokens + ceiling,
       maximumRetries: this.#execution.maximumRetries, timeoutMs: this.#execution.timeoutMs,
