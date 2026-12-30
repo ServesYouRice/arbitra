@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allocateModelContext, allocateStageContext, withinStringBudget } from "../src/model-context.js";
+import { allocateModelContext, allocateSizedContext, minimumSourceContext, allocateStageContext, withinStringBudget } from "../src/model-context.js";
 
 const bytes = (value: unknown): number => {
   const input = value as { repository?: { content: string }[]; repositoryContext?: { content: string }[] };
@@ -135,4 +135,14 @@ it("backs off an underestimated source list with few exact checks and rejects ov
   expect(fits(result.input)).toBe(true);
   expect(calls).toBeLessThanOrEqual(14);
   expect(() => allocateModelContext({ repository: [], decision: "required" }, () => false, [], () => false, { sizing })).toThrow("MODEL_REQUIRED_CONTEXT_LIMIT_EXCEEDED");
+});
+
+it.each([-1, 0, 1])("matches the critic minimum at the exact boundary plus %i", delta => {
+  const input = { plan: "mandatory", repository: [{ path: "a.ts", content: "large".repeat(50) }] };
+  const measure = (value: unknown) => JSON.stringify(value).length;
+  const minimum = minimumSourceContext(input, "repository", ["a.ts"]);
+  const maximum = measure(minimum) + delta;
+  const allocate = () => allocateSizedContext(input, { measure, maximum, of: measure });
+  if (measure(minimum) > maximum) expect(allocate).toThrow("MODEL_REQUIRED_CONTEXT_LIMIT_EXCEEDED");
+  else expect(allocate().input).toEqual(minimum);
 });

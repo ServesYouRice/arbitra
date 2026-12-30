@@ -8,6 +8,7 @@ import { modelRequirements } from "../src/model-requirements.js";
 import { modelFeaturePlan } from "../src/model-feature-plan.js";
 import { modelFeatureExploration } from "../src/model-feature-exploration.js";
 import { modelFeatureReview } from "../src/model-feature-review.js";
+import type { ModelHarness } from "../src/model-harness.js";
 import { modelFeatureCritic } from "../src/model-feature-critic.js";
 import { modelFeaturePlanning } from "../src/model-feature-planning.js";
 import type { FeatureReviewerResult } from "../src/feature-review.js";
@@ -117,6 +118,28 @@ it.each(["clean", "resolved", "persistent", "missing", "unknown", "duplicate", "
   await expect(modelFeatureCritic(store, config, snapshot, restarted.checkpoint, { ...plan, title: "Changed plan" }, criticOptions)).rejects.toThrow("FEATURE_CRITIC_PLAN_STALE");
   await expect(modelFeatureCritic(store, config, snapshot, restarted.checkpoint, plan, { ...criticOptions, criticProfileId: "requirements" })).rejects.toThrow("FEATURE_CRITIC_INDEPENDENCE_REQUIRED");
   output = { summary: "Feature plan critique", items: followup ? [{ id: "critique", category: "weak_verification", blocking: true, summary: "Add migration validation", taskIds: [scenario === "degraded" ? "unknown" : "TASK-001"], issueIds: [] }] : [] };
+  if (scenario === "clean") {
+    let withSource = 0; let batches = 0; let packing = 0; let reviews = 0;
+    const probeHarness = {
+      outputLimited: async () => false,
+      withinInputBudget: (payload: { repository: unknown[]; reviewScope?: { recordIds: string[]; kind: string } }) => {
+        if (payload.repository.length) withSource++;
+        const scope = payload.reviewScope;
+        if (!scope) return false;
+        if (scope.kind === "review") reviews++;
+        else if (scope.recordIds.length > 2) packing++;
+        return scope.recordIds.length <= (scope.kind === "review" ? 2 : 3);
+      },
+      estimateInitialTokens: () => 1, estimateSourceTokens: () => 1,
+      invoke: async () => { batches++; return { summary: "Batch reviewed", items: [] }; },
+    } as unknown as ModelHarness;
+    await modelFeatureCritic(store, config, snapshot, restarted.checkpoint, plan, { ...criticOptions, harness: probeHarness });
+    expect(reviews).toBeGreaterThan(0);
+    expect(packing).toBeGreaterThan(0);
+    expect(batches).toBeGreaterThan(1);
+    // Only final allocations and the initial whole-plan attempt may inspect optional source.
+    expect(withSource).toBeLessThanOrEqual(batches + 1);
+  }
   const critique = await modelFeatureCritic(store, config, snapshot, restarted.checkpoint, plan, criticOptions);
   expect(critique.passed).toBe(!followup);
   expect(await modelFeatureCritic(new RunStore(root, "run"), config, snapshot, restarted.checkpoint, plan, criticOptions)).toEqual(critique);

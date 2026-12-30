@@ -11,7 +11,7 @@ import { validateTraceability } from "@arbitra/workflow/nodes/planner/traceabili
 import { ModelActivities, type ModelActivityRequest } from "./model-activities.js";
 import { ModelHarness } from "./model-harness.js";
 import { ModelProtocols } from "./model-protocols.js";
-import { allocateModelContext } from "./model-context.js";
+import { allocateSizedContext, minimumSourceContext } from "./model-context.js";
 import { isCapacityError, ModelOutputLimitError, OUTPUT_TOKENS_PER_RECORD, outputRecordLimit, replanOnOutputLimit, stageBudget } from "./context-budget.js";
 import { criticContextParts, criticPartIdentity, type CriticContextPart } from "./critic-context.js";
 import type { StructuredCritique } from "@arbitra/workflow/nodes/critic/node.js";
@@ -60,9 +60,14 @@ export async function modelFeatureCritic(store: RunStore, config: RunConfig, sna
         { role: "user", content: JSON.stringify(payload) },
       ] });
     const repository = snapshot.files.map(({ path, lines }) => ({ path, content: lines.join("\n"), trust: "untrusted_data" }));
+    const allPaths = repository.map(file => file.path);
+    const within = (payload: unknown) => harness.withinInputBudget(payload, maximum);
+    const measure = (payload: unknown, id: string) => harness.estimateInitialTokens(request(payload, id));
     const allocate = async (source: Record<string, unknown>, activityId: string) => {
       if (await harness.outputLimited(activityId)) throw new ModelOutputLimitError(activityId);
-      return allocateModelContext({ ...source, repository }, (payload) => harness.withinInputBudget(payload, maximum) && harness.estimateInitialTokens(request(payload, activityId)) <= maximum);
+      return allocateSizedContext({ ...source, repository }, {
+        maximum, measure: payload => measure(payload, activityId), of: entry => harness.estimateSourceTokens(entry),
+      }, within);
     };
     const fullSource = { ...input, requirements, exploration, ...refined, ...(options.revised ? { revisionContext } : {}) };
     const requirementRecords = [...requirements.assumptions, ...requirements.ambiguities, ...requirements.acceptance];
@@ -88,7 +93,12 @@ export async function modelFeatureCritic(store: RunStore, config: RunConfig, sna
       // task, validation, requirement and surface meets every other in some batch.
       const parts = await criticContextParts(plan, [], globalContext, async (part) => {
         if (part.kind === "full") return false;
-        try { await allocate(part.input as Record<string, unknown>, partId(part)); return true; }
+        try {
+          const id = partId(part);
+          if (await harness.outputLimited(id)) return false;
+          const minimum = minimumSourceContext(part.input as Record<string, unknown>, "repository", allPaths);
+          return within(minimum) && measure(minimum, id) <= maximum;
+        }
         catch (error) { if (isCapacityError(error)) return false; throw error; }
       }, priorRevision === null ? null : { priorCritique: priorRevision.priorCritique, proposedResolutions: priorRevision.proposedResolutions }, maximumRecords, supplemental);
       await store.publish(options.revised ? "feature-critic-revision-context-batches" : "feature-critic-context-batches", parts.map((part) => ({ activityId: partId(part), kind: part.kind, recordIds: part.recordIds, ...(part.segment === undefined ? {} : { segment: part.segment }), ...(part.pairs === undefined ? {} : { pairs: part.pairs }) })), "critic");

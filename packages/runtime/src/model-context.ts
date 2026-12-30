@@ -74,8 +74,15 @@ export function allocateStageContext(value: unknown, options: { readonly smaller
 
 /** Charge optional sources individually, keeping the caller's exact whole-request check. */
 export function allocateSizedContext(value: unknown, sizing: SourceSizing, withinBudget?: (input: unknown) => boolean, options: Pick<SourceOptions, "partition"> = {}) {
-  const fits = (input: unknown) => (withinBudget?.(input) ?? true) && sizing.measure(input) <= sizing.maximum;
-  return allocateModelContext(value, fits, [], fits, { sizing, ...options });
+  // The mandatory payload must pass the same cheap byte check used in a batch probe.
+  const measure = (input: unknown) => withinBudget?.(input) === false ? Number.POSITIVE_INFINITY : sizing.measure(input);
+  const fits = (input: unknown) => measure(input) <= sizing.maximum;
+  return allocateModelContext(value, fits, [], fits, { sizing: { ...sizing, measure }, ...options });
+}
+
+/** Even a request carrying no source names every omitted path. Keep probes and allocation identical. */
+export function minimumSourceContext(record: Record<string, unknown>, key: string, allPaths: readonly string[]) {
+  return { ...record, [key]: [], contextCoverage: { complete: false, fullPaths: [], excerptPaths: [], omittedPaths: allPaths } };
 }
 
 /** Bound optional source material while preserving the entire decision/evidence input. `required` judges the
@@ -138,8 +145,9 @@ export function allocateModelContext(value: unknown, fits: (input: unknown) => b
   const assembled = () => ({ ...mandatory, [key]: [...selected], contextCoverage: { complete: false, ...coverage() } });
   const sizing = options.sizing;
   // With sizing, the input without source is measured once and each source is added by what it costs.
-  let used = sizing?.measure(assembled());
-  if ((sizing === undefined || used === undefined || used > sizing.maximum) && !required(assembled())) throw new Error("MODEL_REQUIRED_CONTEXT_LIMIT_EXCEEDED");
+  const minimum = minimumSourceContext(record, key, allPaths);
+  let used = sizing?.measure(minimum);
+  if ((sizing === undefined || used === undefined || used > sizing.maximum) && !required(minimum)) throw new Error("MODEL_REQUIRED_CONTEXT_LIMIT_EXCEEDED");
   const take = (entry: Source): boolean => {
     if (sizing === undefined || used === undefined) { add(entry); if (fits(assembled())) return true; trim(selected.length - 1); return false; }
     const cost = sizing.of(entry);
