@@ -101,3 +101,30 @@ describe("provider execution configuration", () => {
     expect(providerExecutionSchema.safeParse({ ...valid, ...invalid }).success).toBe(false);
   });
 });
+
+const bound = { ...valid, modelEndpoints: { "auditor-a": "endpoint", other: "endpoint" } };
+it.each([
+  { "auditor-a": 2, "auditor-a ": 90 },
+  { "auditor-a ": 90, "auditor-a": 2 },
+  { "auditor-a": 2, "auditor-a ": 2 },
+  { "auditor-a ": 2, "auditor-a": 2 },
+])("refuses ambiguous spending limits %j", maximumCostUsd => {
+  const parsed = providerExecutionSchema.safeParse({ ...bound, maximumCostUsd });
+  expect(parsed.success).toBe(false);
+  expect(parsed.error?.issues).toContainEqual(expect.objectContaining({ path: ["maximumCostUsd"], message: expect.stringContaining("auditor-a") }));
+});
+
+it("keeps single padded caps and rejects unbound profiles", () => {
+  expect(providerExecutionSchema.parse({ ...bound, maximumCostUsd: { " auditor-a ": 2 } }).maximumCostUsd).toEqual({ "auditor-a": 2 });
+  expect(providerExecutionSchema.safeParse({ ...bound, maximumCostUsd: { unknown: 2 } }).success).toBe(false);
+});
+
+it.each([
+  { modelEndpoints: { auditor: "endpoint", " auditor": "endpoint" } },
+  { rateLimits: { provider: valid.rateLimits.provider, " provider": valid.rateLimits.provider } },
+  { discoveryOutputReserveTokens: { "auditor-a": 4, "auditor-a ": 5 } },
+  { fallbacks: { "auditor-a": "other", "auditor-a ": "other" } },
+  { stageEffort: { discovery: { "auditor-a": "high", " auditor-a": "low" } } },
+])("refuses colliding provider identifiers in %j", override => {
+  expect(providerExecutionSchema.safeParse({ ...bound, ...override }).success).toBe(false);
+});

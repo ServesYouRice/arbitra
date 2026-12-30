@@ -2,6 +2,21 @@ import { z } from "zod";
 import { effortLevelSchema } from "./model-profile.js";
 
 const identifier = z.string().trim().min(1);
+
+/** Check raw names before the record parser trims keys and overwrites an earlier entry. */
+function identifierRecord<T extends z.ZodType>(value: T) {
+  return z.preprocess((raw, context) => {
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return raw;
+    const seen = new Set<string>();
+    for (const key of Object.keys(raw)) {
+      const id = key.trim();
+      if (seen.has(id)) context.addIssue({ code: "custom", message: `Duplicate identifier after trimming: ${id}` });
+      seen.add(id);
+    }
+    return raw;
+  }, z.record(identifier, value));
+}
+
 const endpointUrl = z.string().url().refine((value) => {
   const url = new URL(value);
   return ["https:", "http:"].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash;
@@ -62,7 +77,7 @@ export const batchLaneSchema = z.object({
 }).strict();
 
 /** A stage's effort: one level for every model it calls, or one per model profile (`{ "auditor-b": "max" }`). */
-const stageEffortLevel = z.union([effortLevelSchema, z.record(identifier, effortLevelSchema)]);
+const stageEffortLevel = z.union([effortLevelSchema, identifierRecord(effortLevelSchema)]);
 
 /** The model stages whose effort a run may set on its own. */
 export const EFFORT_STAGES = ["discovery", "clustering", "peerReview", "verification", "secondOpinion", "critiqueCheck", "variantSearch", "planner", "critic", "revision", "answerCheck"] as const;
@@ -71,7 +86,7 @@ export type EffortStage = typeof EFFORT_STAGES[number];
 /** Configured limits are operator policy, not a shipped table of provider capabilities. */
 export const providerExecutionSchema = z.object({
   endpoints: z.array(providerEndpointSchema).min(1),
-  modelEndpoints: z.record(identifier, identifier),
+  modelEndpoints: identifierRecord(identifier),
   /** `verifier` checks each issue against the code; it is the strongest checker, and critical and high issues always
    * go to it. `mediumVerifier`: the model that checks the issues below high instead (medium ones, and lower ones when
    * they are checked); by default the verifier. `merger`: the model that decides whether two findings are one issue;
@@ -92,7 +107,7 @@ export const providerExecutionSchema = z.object({
    * leaves out) it is what the measured runs wrote, with headroom (DISCOVERY_OUTPUT_RESERVE_TOKENS in
    * packages/runtime/src/context-budget.ts); never more than the model's own output ceiling. It sizes units only: a
    * call may still write up to `maximumOutputTokens`. */
-  discoveryOutputReserveTokens: z.union([z.number().int().positive(), z.record(identifier, z.number().int().positive())]).optional(),
+  discoveryOutputReserveTokens: z.union([z.number().int().positive(), identifierRecord(z.number().int().positive())]).optional(),
   /** Independent calls one auditor has in flight at a time within a stage (default 1). Each call in flight holds its own budget reservation, and the provider's maxConcurrent still applies. */
   maximumParallelCalls: z.number().int().min(1).max(8).optional(),
   maximumContextTokens: z.number().int().positive().optional(),
@@ -125,7 +140,7 @@ export const providerExecutionSchema = z.object({
   /** Re-asks, per model stage, after a reply fails output validation (invalid JSON, schema or grounding). Each is a separate durable, budgeted activity. */
   maximumOutputRepairs: z.number().int().min(0).max(3).default(0),
   maximumTokens: z.number().int().positive(),
-  rateLimits: z.record(identifier, z.object({
+  rateLimits: identifierRecord(z.object({
     rpm: z.number().int().positive(),
     tpm: z.number().int().positive(),
     maxConcurrent: z.number().int().positive(),
@@ -137,11 +152,11 @@ export const providerExecutionSchema = z.object({
    * (credit or quota exhausted), when a subscription's usage limit resets later than `fallbackWaitMs`, or when it
    * reaches its `maximumCostUsd`. A fallback that runs out goes on to its own fallback; without one the run pauses. The
    * two profiles should be the same model: a switch to another model is said so where it is recorded. */
-  fallbacks: z.record(identifier, identifier).optional(),
+  fallbacks: identifierRecord(identifier).optional(),
   /** Dollars a profile on an API endpoint may spend in this run, priced by the table in
    * packages/providers/src/pricing.ts (cache writes and reads apart). Once it is reached the profile's work goes to its
    * fallback, or the run pauses. Calls already in flight finish, so a run can pass the cap by what they cost. */
-  maximumCostUsd: z.record(identifier, z.number().positive().max(1_000_000)).optional(),
+  maximumCostUsd: identifierRecord(z.number().positive().max(1_000_000)).optional(),
   /** A subscription's usage limit that resets within this many milliseconds is waited for rather than switched from
    * (default 30 minutes; see DEFAULT_FALLBACK_WAIT_MS): each call it refuses waits in place until a minute after the
    * reset (AFTER_RESET_MS) and is then sent again, while the run's other calls go on. */
