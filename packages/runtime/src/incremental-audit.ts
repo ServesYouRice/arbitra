@@ -3,6 +3,7 @@ import { posix } from "node:path";
 import { canonicalJson } from "@arbitra/core/config/config-store.js";
 import { expandImpactedSurfaces, type ImpactedModule, type ImpactedSurfaceReport } from "@arbitra/core/preflight/impacted-surfaces.js";
 import { approximateModules, resolvedImports } from "@arbitra/core/preflight/modules.js";
+import { importsOf } from "./discovery-scope.js";
 import { rankHotspots } from "@arbitra/core/preflight/hotspots.js";
 import { CANONICAL_HARNESS_PROFILE } from "@arbitra/harness/profile.js";
 import type { PinnedProtocol } from "@arbitra/protocols/registry.js";
@@ -140,7 +141,7 @@ export interface UnitEnvironment {
 }
 
 export function unitEnvironment(snapshot: RepositorySnapshot, identity: SnapshotIdentity, config: RunConfig): UnitEnvironment {
-  return { snapshot: identity, config, instructions: snapshot.instructions, imports: resolvedImports(snapshot.files.map(({ path, lines }) => ({ path, content: lines.join("\n") }))) };
+  return { snapshot: identity, config, instructions: snapshot.instructions, imports: importsOf(snapshot) };
 }
 
 export function discoveryUnitIdentity(unit: DiscoveryUnit, environment: UnitEnvironment): UnitIdentity {

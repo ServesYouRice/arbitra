@@ -97,7 +97,7 @@ function testedStem(path: string): string {
 }
 
 /** Repository-internal imports of each file: relative JavaScript and TypeScript imports, and Python and Dart imports. */
-function importsOf(snapshot: RepositorySnapshot): ReadonlyMap<string, readonly string[]> {
+export function importsOf(snapshot: RepositorySnapshot): ReadonlyMap<string, readonly string[]> {
   const contents = snapshot.files.map(({ path, lines }) => ({ path, content: lines.join("\n") }));
   const result = new Map(resolvedImports(contents));
   const paths = new Set(snapshot.files.map(({ path }) => path));

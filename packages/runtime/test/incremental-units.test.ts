@@ -88,3 +88,22 @@ describe("discovery unit identity", () => {
       "f/absent": { status: "absent", to: undefined }, "f/redacted": { status: "unverifiable", to: undefined }, "f/ambiguous": { status: "ambiguous", to: undefined } });
   });
 });
+
+it.each([
+  ["app.py", "from lib import dep", "lib/dep.py"],
+  ["app.dart", "import 'lib/dep.dart';", "lib/dep.dart"],
+] as const)("includes external imports of %s in incremental reuse", (path, content, dependency) => {
+  const target = { ...unit, paths: [path] };
+  const environmentFor = (dep: string, other: string) => {
+    const { snapshot: current, identity } = snapshot({ [path]: content, [dependency]: dep, "other.py": other });
+    return unitEnvironment(current, identity, config);
+  };
+  const identity = discoveryUnitIdentity(target, environmentFor("before", "initial"));
+  const base = record(v1, { paths: target.paths, identity, citedRanges: [], inspection: { recorded: true, readPaths: [path], searchScopes: [] } });
+  const plan = (environment: ReturnType<typeof unitEnvironment>, stored = base) => decideUnit(discoveryUnitIdentity(target, environment), stored,
+    { baseHasUnitRecords: true, files: new Map([[path, [content]]]), imports: environment.imports });
+  const regenerate = { decision: "regenerate", reasons: [`changed:imports:${dependency}`] };
+  expect(plan(environmentFor("after", "initial"))).toEqual(regenerate);
+  expect(plan(environmentFor("before", "changed"))).toEqual({ decision: "reuse", reasons: [] });
+  expect(plan(environmentFor("before", "initial"), { ...base, identity: { ...identity, imports: {} } })).toEqual(regenerate);
+});
