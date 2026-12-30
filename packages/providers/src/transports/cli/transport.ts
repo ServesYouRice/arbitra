@@ -438,7 +438,7 @@ export interface CliInstallation { readonly path: string; readonly version: stri
 export async function supportedCliExecutable(support: CliTransportSupport, host: DiscoveryHost, options: CliCommandOptions): Promise<{ readonly resolution: CliExecutableResolution; readonly version: string | null; readonly installations: readonly CliInstallation[] }> {
   const candidates = await cliExecutableCandidates(support, host);
   const installed = candidates.flatMap((candidate) => candidate.found ? [candidate] : []);
-  const first = candidates[0] ?? { found: false as const, reason: "not_found" as const, detail: `${support.command} was not found through ${support.executableEnvVar}, PATH or the documented install locations` };
+  const first = installed[0] ?? candidates[0] ?? { found: false as const, reason: "not_found" as const, detail: `${support.command} was not found through ${support.executableEnvVar}, PATH or the documented install locations` };
   if (installed.length <= 1) return { resolution: first, version: null, installations: [] };
   const probed = await Promise.all(installed.map(async (candidate) => ({ candidate, version: await probeCliVersion(candidate.executable, support, options).catch((error: unknown) => {
     if (leftProcessesRunning(error) || (error instanceof TransportError && error.code === "CANCELLED")) throw error;

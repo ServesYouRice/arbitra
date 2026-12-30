@@ -47,7 +47,8 @@ export interface DiscoveryHost {
 }
 
 export async function resolveCliExecutable(support: CliTransportSupport, host: DiscoveryHost): Promise<CliExecutableResolution> {
-  const [first] = await cliExecutableCandidates(support, host);
+  const candidates = await cliExecutableCandidates(support, host);
+  const first = candidates.find((candidate) => candidate.found) ?? candidates[0];
   return first ?? { found: false, reason: "not_found", detail: `${support.command} was not found through ${support.executableEnvVar}, PATH or the documented install locations` };
 }
 

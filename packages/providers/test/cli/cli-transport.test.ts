@@ -1348,3 +1348,31 @@ it.each([
   expect(readiness.authDetail).toBe(expected === undefined ? null : "Google login cached; eligibility is confirmed by the first call");
   expect(JSON.stringify(readiness)).not.toContain("private-fixture");
 });
+
+it("skips a broken shim on PATH but preserves its diagnostic when alone or explicitly selected", async () => {
+  const f = await fixture({ vendor: "gemini", replies: [{ kind: "text", text: "pong" }] });
+  const bad = join(f.root, "gemini.cmd");
+  const bin = join(f.root, "bin");
+  const good = join(bin, "gemini.cmd");
+  await writeFile(bad, "@echo off");
+  await writeFile(good, '"%dp0%\\gemini.cjs" %*');
+  const env: Record<string, string> = { Path: f.root, USERPROFILE: f.home };
+  const cli = { platform: "win32" as const, nodeExecutable: process.execPath, lookup: (name: string) => env[name], temporaryDirectory: f.temporary, limits: null };
+  const resolve = () => resolveCliExecutable(f.support, cli);
+  const probe = () => probeCliReadiness(f.support.transport, { ...cli, auth: "subscription_login", oauthTokenEnv: null });
+  const missing = { found: false, detail: expect.stringContaining("Node entry point could not be identified") };
+  expect(await resolve()).toMatchObject(missing);
+  expect((await probe()).executable).toMatchObject(missing);
+  env["Path"] += ";" + bin;
+  env[f.support.executableEnvVar] = bad;
+  expect(await resolve()).toMatchObject(missing);
+  expect((await probe()).executable).toMatchObject(missing);
+  delete env[f.support.executableEnvVar];
+  const selected = { found: true, executable: { path: good } };
+  expect.soft(await resolve()).toMatchObject(selected);
+  expect.soft((await probe()).executable).toMatchObject(selected);
+  const registry = new ProviderRegistry([{ id: "sub", providerId: "gemini", transport: f.support.transport,
+    endpoint: f.support.endpoint, auth: "subscription_login" }], { cli });
+  expect(await send(registry.transports["sub"] as ProviderTransport)).toMatchObject({ text: "pong" });
+  await registry.close();
+});
