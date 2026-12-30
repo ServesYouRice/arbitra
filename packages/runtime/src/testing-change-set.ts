@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { constants, copyFile, link, lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, constants, copyFile, link, lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { redactSecrets } from "@arbitra/security/redaction";
 import { concreteWritePath } from "@arbitra/security/write-partitions";
@@ -56,10 +56,11 @@ export class ChangeSetApplicationError extends Error {
   }
 }
 
-async function destinationHash(destination: string, path: string): Promise<string | null> {
+async function destinationState(destination: string, path: string) {
   try {
-    if (!(await lstat(destination)).isFile()) throw new Error(`TESTING_CHANGE_SET_DESTINATION_NOT_FILE:${path}`);
-    return createHash("sha256").update(await readFile(destination)).digest("hex");
+    const entry = await lstat(destination);
+    if (!entry.isFile()) throw new Error(`TESTING_CHANGE_SET_DESTINATION_NOT_FILE:${path}`);
+    return { hash: createHash("sha256").update(await readFile(destination)).digest("hex"), mode: entry.mode & 0o777 };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
@@ -100,7 +101,7 @@ export async function applyTestingChangeSet(changeSet: Pick<TestingChangeSet, "f
     paths.add(path);
     if (digest(file.content) !== file.contentHash) throw new Error(`TESTING_CHANGE_SET_CONTENT_MISMATCH:${path}`);
     await assertNoLinkedAncestor(target, path);
-    const current = await destinationHash(join(target, path), path);
+    const current = (await destinationState(join(target, path), path))?.hash ?? null;
     if (current === file.contentHash) alreadyApplied.push(path);
     else if (current !== file.expectedHash) stale.push(path);
     else planned.push({ ...file, path });
@@ -114,9 +115,11 @@ export async function applyTestingChangeSet(changeSet: Pick<TestingChangeSet, "f
       await mkdir(dirname(destination), { recursive: true });
       const temporary = join(dirname(destination), `.arbitra-apply-${randomBytes(6).toString("hex")}`);
       try {
-        await writeFile(temporary, file.content, { encoding: "utf8", flag: "wx" });
+        const preserveMode = expectedHash !== null && process.platform !== "win32";
+        await writeFile(temporary, file.content, { encoding: "utf8", flag: "wx", ...(preserveMode ? { mode: 0o600 } : {}) });
         await assertNoLinkedAncestor(target, path);
-        const current = await destinationHash(destination, path);
+        const entry = await destinationState(destination, path);
+        const current = entry?.hash ?? null;
         if (current === contentHash) { alreadyApplied.push(path); continue; }
         if (current !== expectedHash) { stale.push(path); throw failure(); }
         if (expectedHash === null) {
@@ -125,7 +128,11 @@ export async function applyTestingChangeSet(changeSet: Pick<TestingChangeSet, "f
             if ((error as NodeJS.ErrnoException).code === "EEXIST") stale.push(path);
             throw error;
           }
-        } else await rename(temporary, destination);
+        } else {
+          // Creation respects umask. Restore the exact permission bits only once the bytes are ready.
+          if (preserveMode && entry !== null) await chmod(temporary, entry.mode);
+          await rename(temporary, destination);
+        }
         applied.push({ path, contentHash, created: expectedHash === null });
       } finally { await rm(temporary, { force: true }); }
     } catch (error) {

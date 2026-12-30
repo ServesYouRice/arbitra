@@ -1,15 +1,19 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, stat, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { orchestratorCore } from "../src/cli-core.js";
 import type { Orchestrator } from "../src/orchestrator.js";
 
-const hooks = vi.hoisted(() => ({ afterFirst: async () => {}, failSecond: false, link: "", writes: 0 }));
+const hooks = vi.hoisted(() => ({ modes: [] as number[], afterFirst: async () => {}, failSecond: false, link: "", writes: 0 }));
 vi.mock("node:fs/promises", async (original) => {
   const fs = await original<typeof import("node:fs/promises")>();
   return { ...fs,
+    async writeFile(...args: Parameters<typeof fs.writeFile>) {
+      await fs.writeFile(...args);
+      if (typeof args[0] === "string" && basename(args[0]).startsWith(".arbitra-apply-")) hooks.modes.push((await fs.stat(args[0])).mode & 0o777);
+    },
     async rename(from: string, to: string) {
       if (basename(to) === "b.ts" && hooks.failSecond) throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
       await fs.rename(from, to);
@@ -31,7 +35,7 @@ vi.mock("node:fs/promises", async (original) => {
 const hash = (bytes: string) => createHash("sha256").update(bytes).digest("hex");
 let root: string;
 afterEach(async () => {
-  Object.assign(hooks, { afterFirst: async () => {}, failSecond: false, link: "", writes: 0 });
+  Object.assign(hooks, { modes: [], afterFirst: async () => {}, failSecond: false, link: "", writes: 0 });
   await rm(root, { recursive: true, force: true });
 });
 
@@ -74,4 +78,17 @@ it("uses exclusive copy on a filesystem without links", async () => {
   expect(await apply()).toMatchObject({ disposition: "passed" });
   expect(await readFile(join(root, "b.ts"), "utf8")).toBe("verified");
   expect((await readdir(root)).sort()).toEqual(["a.ts", "b.ts", "c.ts"]);
+});
+
+it.skipIf(process.platform === "win32")("keeps POSIX permissions and starts replacements private", async () => {
+  const apply = await fixture(true);
+  await chmod(join(root, "a.ts"), 0o755);
+  await chmod(join(root, "c.ts"), 0o600);
+  const mode = async (name: string) => (await stat(join(root, name))).mode & 0o777;
+  await writeFile(join(root, "control"), "default");
+  expect((await apply()).disposition).toBe("passed");
+  expect.soft(await mode("a.ts")).toBe(0o755);
+  expect.soft(await mode("b.ts")).toBe(await mode("control"));
+  expect.soft(await mode("c.ts")).toBe(0o600);
+  expect(hooks.modes).toEqual([0o600 & ~process.umask(), await mode("control"), 0o600 & ~process.umask()]);
 });
