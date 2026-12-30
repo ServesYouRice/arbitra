@@ -811,3 +811,21 @@ it("refuses a mismatched submission key without writing or releasing the reserva
   expect(await env.budget()).toEqual(budget);
   expect(env.driver.submits).toHaveLength(1);
 });
+
+it.each([100, 150])("recovers a committed reservation after an item write fails, retry estimate %i", async (estimatedTokens) => {
+  const env = environment();
+  const save = env.backend.save.bind(env.backend);
+  env.backend.save = async (key, value) => {
+    if (key.startsWith("item/")) throw new Error("item write failed");
+    await save(key, value);
+  };
+  await expect(env.lane().execute(item("retry"))).rejects.toThrow("item write failed");
+  expect(env.driver.submits).toHaveLength(0);
+  expect((await env.budget()).reservations).toMatchObject([{ estimatedTokens: 100, usage: null }]);
+  env.backend.save = save;
+  await env.lane().execute(item("retry", { estimatedTokens, fingerprint: "revised" }));
+  expect(env.driver.submits).toHaveLength(1);
+  const { reservations } = await env.budget();
+  expect(reservations).toHaveLength(1);
+  expect(reservations[0]).toMatchObject({ id: "reservation-1", estimatedTokens, usage: { inputTokens: 5, outputTokens: 7 } });
+});

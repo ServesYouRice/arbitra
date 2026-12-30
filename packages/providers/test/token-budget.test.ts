@@ -74,3 +74,34 @@ describe("durable token budget", () => {
     await expect(corrupt.reserve("a", 5)).rejects.toThrow("INVALID_TOKEN_BUDGET_STATE");
   });
 });
+
+it("resizes only an unsettled keyed reservation within the remaining budget", async () => {
+  const disk = backend();
+  const first = new DurableTokenBudget(20, disk);
+  await first.reserve("a", 8, "attempt");
+  await first.reserve("b", 8, "attempt");
+  const budget = new DurableTokenBudget(20, disk);
+  const original = { allowed: true, reservationId: "reservation-1" };
+  expect(await budget.reserve("a", 8, "attempt")).toEqual(original);
+  expect(await budget.reserve("a", 13, "attempt")).toMatchObject({ allowed: false });
+  expect((await budget.snapshot()).reservations.map(({ estimatedTokens }) => estimatedTokens)).toEqual([8, 8]);
+  expect(await budget.reserve("a", 12, "attempt")).toEqual(original);
+  expect(await budget.reserve("a", 6, "attempt")).toEqual(original);
+  await budget.recordActual("a", usage, original.reservationId);
+  expect(await budget.reserve("a", 5, "attempt")).toEqual({ allowed: true, reservationId: "reservation-3" });
+  await budget.release("a", "reservation-3", "not sent");
+  expect(await budget.reserve("a", 5, "attempt")).toEqual({ allowed: true, reservationId: "reservation-4" });
+});
+
+it("loads and settles unkeyed legacy reservations and rejects malformed keys", async () => {
+  const disk = backend();
+  await new DurableTokenBudget(20, disk).reserve("a", 5);
+  const budget = new DurableTokenBudget(20, disk);
+  const state = await budget.snapshot();
+  expect(state.reservations[0]).not.toHaveProperty("reservationKey");
+  await budget.recordActual("a", usage, "reservation-1");
+  for (const reservationKey of [" ", null, 1]) {
+    const invalid = { ...state, reservations: [{ ...state.reservations[0], reservationKey }] };
+    await expect(new DurableTokenBudget(20, { load: async () => invalid, save: async () => {} }).snapshot()).rejects.toThrow("INVALID_TOKEN_BUDGET_STATE");
+  }
+});

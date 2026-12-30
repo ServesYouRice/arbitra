@@ -7,7 +7,7 @@ import { sessionContinuationState } from "./continuation/types.js";
 import { NO_SUSPENDS, type HostSuspend, type SuspendWatch } from "./suspend.js";
 
 export interface InvocationBudget {
-  reserve(activityId: string, estimatedTokens: number): BudgetReservation | Promise<BudgetReservation>;
+  reserve(activityId: string, estimatedTokens: number, reservationKey?: string): BudgetReservation | Promise<BudgetReservation>;
   recordActual(activityId: string, usage: TransportResponse["usage"], reservationId?: string): void | Promise<void>;
   /** Charge zero for an attempt that provably consumed nothing. Optional: without it every failure stays charged. */
   release?(activityId: string, reservationId: string, rule: string): void | Promise<void>;

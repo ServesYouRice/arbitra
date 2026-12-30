@@ -393,7 +393,7 @@ export class BatchLane {
       reservationId = current.reservationId;
       prior = [...prior.slice(0, -1), { ...current, reservationTransferred: true }];
     } else {
-      const reservation = await this.options.budget.reserve(item.activityId, item.estimatedTokens);
+      const reservation = await this.options.budget.reserve(item.activityId, item.estimatedTokens, `batch:${itemId}:${attemptNumber}`);
       if (!reservation.allowed) throw new ProviderBudgetSuspendedError(reservation.reason ?? "Batch budget preflight refused submission");
       reservationId = reservation.reservationId ?? null;
     }

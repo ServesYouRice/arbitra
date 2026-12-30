@@ -5,6 +5,8 @@ export interface TokenReservation {
   readonly id: string;
   readonly activityId: string;
   readonly estimatedTokens: number;
+  /** Identifies a retry of admission before its batch item could be persisted. */
+  readonly reservationKey?: string;
   readonly usage: TransportUsage | null;
   /** Released: the attempt provably consumed nothing (the rule says why), so it is charged zero. */
   readonly settlement?: { readonly kind: "released"; readonly rule: string };
@@ -30,15 +32,22 @@ export class DurableTokenBudget implements InvocationBudget {
     positiveInteger(maximumTokens, "INVALID_TOKEN_BUDGET");
   }
 
-  reserve(activityId: string, estimatedTokens: number): Promise<BudgetReservation> {
+  reserve(activityId: string, estimatedTokens: number, reservationKey?: string): Promise<BudgetReservation> {
     return this.serial(async () => {
       if (activityId.trim() === "") throw new Error("INVALID_ACTIVITY_ID");
       positiveInteger(estimatedTokens, "INVALID_TOKEN_RESERVATION");
+      if (reservationKey !== undefined && (typeof reservationKey !== "string" || !reservationKey.trim())) throw new Error("INVALID_TOKEN_RESERVATION_KEY");
       const state = await this.load();
-      const charged = state.reservations.reduce((sum, item) => sum + charge(item), 0);
+      const existing = reservationKey === undefined ? undefined : state.reservations.find((item) =>
+        item.activityId === activityId && item.reservationKey === reservationKey && item.usage === null && item.settlement === undefined);
+      if (existing?.estimatedTokens === estimatedTokens) return { allowed: true, reservationId: existing.id };
+      const charged = state.reservations.reduce((sum, item) => item === existing ? sum : sum + charge(item), 0);
       if (estimatedTokens > this.maximumTokens - charged) return { allowed: false, reason: "Run token budget exhausted" };
-      const reservationId = `reservation-${state.reservations.length + 1}`;
-      await this.commit({ ...state, reservations: [...state.reservations, { id: reservationId, activityId, estimatedTokens, usage: null }] });
+      const reservationId = existing?.id ?? `reservation-${state.reservations.length + 1}`;
+      const reservations = existing === undefined
+        ? [...state.reservations, { id: reservationId, activityId, estimatedTokens, usage: null, ...(reservationKey === undefined ? {} : { reservationKey }) }]
+        : state.reservations.map((item) => item === existing ? { ...item, estimatedTokens } : item);
+      await this.commit({ ...state, reservations });
       return { allowed: true, reservationId };
     });
   }
@@ -124,6 +133,7 @@ function validateState(value: unknown, maximumTokens: number): asserts value is 
   for (const [index, item] of state.reservations.entries()) {
     if (typeof item !== "object" || item === null || item.id !== `reservation-${index + 1}` || typeof item.activityId !== "string" || item.activityId.trim() === "") throw new Error("INVALID_TOKEN_BUDGET_STATE");
     positiveInteger(item.estimatedTokens, "INVALID_TOKEN_BUDGET_STATE");
+    if (item.reservationKey !== undefined && (typeof item.reservationKey !== "string" || !item.reservationKey.trim())) throw new Error("INVALID_TOKEN_BUDGET_STATE");
     if (item.usage !== null) validateUsage(item.usage);
     if (item.settlement !== undefined && (typeof item.settlement !== "object" || item.settlement === null || item.settlement.kind !== "released" || typeof item.settlement.rule !== "string" || item.settlement.rule.trim() === "" || item.usage !== null)) throw new Error("INVALID_TOKEN_BUDGET_STATE");
   }
