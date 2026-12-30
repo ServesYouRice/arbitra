@@ -417,6 +417,18 @@ function splitOutputLimitedUnit(snapshot: RepositorySnapshot, unit: PendingUnit)
   return [{ startLine, endLine: middle }, { startLine: middle + 1 - overlap, endLine }].map((window) => ({ files: [file], splitModules: unit.splitModules, window, ...mark }));
 }
 
+/** Converging splits share a pending or finished call. Each pass owns its own scope IDs. */
+function oncePerScope<T>() {
+  const scheduled = new Map<string, Promise<T>>();
+  return (scopeId: string, run: () => Promise<T>): Promise<T> => {
+    const existing = scheduled.get(scopeId);
+    if (existing !== undefined) return existing;
+    const pending = Promise.resolve().then(run);
+    scheduled.set(scopeId, pending);
+    return pending;
+  };
+}
+
 async function discoverPrimary(options: DiscoveryOptions): Promise<readonly SourceFinding[]> {
   const maximum = options.maximumInputTokens;
   if (maximum !== undefined && (!Number.isSafeInteger(maximum) || maximum < 1 || options.activities.estimateInitialTokens === undefined)) throw new Error("INVALID_DISCOVERY_CONTEXT_BUDGET");
@@ -515,7 +527,8 @@ async function discoverPrimary(options: DiscoveryOptions): Promise<readonly Sour
     const separable = tried.some(({ deferred, unanswered }) => deferred === undefined && unanswered !== true);
     return sideBySide(tried, concurrency, async (outcome) => outcome.deferred === undefined ? outcome : separable ? settle(outcome.deferred) : record(outcome.deferred));
   };
-  const audit = async (unit: PendingUnit, partOfDeclined = false): Promise<Outcome> => {
+  const schedule = oncePerScope<Outcome>();
+  const audit = (unit: PendingUnit, partOfDeclined = false): Promise<Outcome> => schedule(unitScopeId(unit), async () => {
     const { window } = unit;
     const scopeId = unitScopeId(unit);
     const selected: ScopeOptions = { ...options, snapshot: { ...options.snapshot, files: unit.files }, scopeId, ...(window === undefined ? {} : { window }), limited,
@@ -552,15 +565,16 @@ async function discoverPrimary(options: DiscoveryOptions): Promise<readonly Sour
     options.failures.answered();
     const scope = { scopeId, paths: unit.files.map(({ path }) => path), estimatedTokens: options.activities.estimateInitialTokens?.(discoveryRequest(selected)) ?? null, splitModules: unit.splitModules, ...(window === undefined ? {} : { window }) };
     return { audited: [{ scope, findings: found, validation: await readValidation(options.store, `discovery-validation-${options.auditorId}-${scopeId}`), splitModules: unit.splitModules }], splits: [] };
-  };
+  });
   // Up to `concurrency` units are audited at a time: no unit reads another's result, and the results are put
   // together in unit order, so the audit does not depend on which call returns first.
   // Observed live (P20 pilot): five scopes one after another were 33 minutes of a 40-minute audit.
   const outcomes = unsplit !== undefined ? [await record(unsplit, "whole")] : wholeDeclined ? await retried(pending) : await sideBySide(pending, concurrency, (unit) => audit(unit));
   options.failures.assertAnyAnswered();
-  const audited = outcomes.flatMap((outcome) => outcome.audited);
+  // Shared results appear in each parent. Keep the first in traversal order, independent of completion order.
+  const audited = [...new Set(outcomes.flatMap((outcome) => outcome.audited))];
   for (const { failed } of audited) if (failed !== undefined) await options.store.publish(`discovery-declined-${options.auditorId}-${failed.scopeId}`, failed, options.auditorId);
-  const splits = outcomes.flatMap((outcome) => outcome.splits);
+  const splits = [...new Set(outcomes.flatMap((outcome) => outcome.splits))];
   outputLimitSplits.push(...splits.filter((split) => split.declined !== true && split.timeLimited !== true));
   declinedSplits.push(...splits.filter((split) => split.declined === true).map(({ scopeId, into }) => ({ scopeId, into })));
   timeLimitSplits.push(...splits.filter((split) => split.timeLimited === true).map(({ scopeId, into }) => ({ scopeId, into })));
@@ -667,6 +681,7 @@ async function followInjections(options: DiscoveryOptions, primary: readonly Sou
   // Follow-ups whose call stopped at the output ceiling, and the halves that replaced each.
   const outputLimitSplits: { scopeId: string; into: readonly string[] }[] = [];
   const results: ScopeValidation[] = [];
+  const schedule = oncePerScope<void>();
   let followed = 0;
   for (const window of windows) {
     const file = options.snapshot.files.find(({ path }) => path === window.path);
@@ -687,7 +702,7 @@ async function followInjections(options: DiscoveryOptions, primary: readonly Sou
     // The primary pass already audited these lines, so a follow-up that stops at the output ceiling is halved like a
     // primary unit, and one line that still stops there, or a follow-up declined or failed at the provider as a
     // primary unit's call fails, is recorded and the audit goes on.
-    const follow = async (range: { readonly startLine: number; readonly endLine: number }): Promise<void> => {
+    const follow = (range: { readonly startLine: number; readonly endLine: number }): Promise<void> => schedule(injectionScopeId(window.path, range), async () => {
       const selected = scoped(range);
       try {
         const found = await discoverScopeWithModel(selected);
@@ -705,7 +720,7 @@ async function followInjections(options: DiscoveryOptions, primary: readonly Sou
         else if (failedAlone(error, selected)) { options.failures.failed(error); note(range, "provider_failed"); }
         else throw error;
       }
-    };
+    });
     for (const { startLine, endLine } of pieces) await follow({ startLine: startLine + offset, endLine: endLine + offset });
     // A line too large for the budget alone stays explicit, with its neighbours that are too.
     const tooLarge: { startLine: number; endLine: number }[] = [];

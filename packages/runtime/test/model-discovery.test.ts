@@ -1,4 +1,5 @@
 import { mkdtemp, rm } from "node:fs/promises";
+import { deterministicCluster } from "@arbitra/workflow/clustering/deterministic.js";
 import { splitSourceText } from "../src/repository.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -720,4 +721,33 @@ it.each(["\n", "\r\n"])("masks a split assignment before numbering discovery win
   for (const lines of windows) for (const { line, text: sent } of lines) {
     expect(sent).toBe(line === 3 ? '  "[REDACTED:assigned_secret]";' : source[line - 1]);
   }
+});
+
+it.each(["primary", "follow", "follow-gap"])("visits converging %s split ranges once, including on resume", async (pass) => {
+  const root = await mkdtemp(join(tmpdir(), "arbitra-converged-"));
+  directories.push(root);
+  const store = new RunStore(root, "three-lines");
+  const path = "src/three.ts";
+  const source = [PLANTED[0] ?? "", "const middle = 2;", "const end = 3;"];
+  const { activities } = scripted(({ activityId, namespace, payload }) => {
+    if (pass !== "primary" && !activityId.includes("/injection-")) return [at(namespace + "/trigger", "PROMPT_INJECTION", path, 1, 1, source[0] ?? "")];
+    const lines = payload.files[0]?.lines ?? [];
+    const entry = lines[0];
+    if (lines.length !== 1 || !entry || (pass === "follow-gap" && entry.line === 2)) throw new ModelOutputLimitError(activityId);
+    return [at(namespace + "/issue", "CORRECTNESS", path, entry.line, entry.line, entry.text)];
+  });
+  const visits: string[] = [];
+  const run = (concurrency: number) => discoverWithModel({ auditorId: "auditor-a", modelProfileId: "model", snapshot: { root: "fixture", files: [fileOf(path, source)] },
+    activities: { invoke<T>(input: ModelActivityRequest<T>) { visits.push(input.activityId); return activities.invoke(input); } }, store, signal: new AbortController().signal, concurrency });
+  const first = await run(3);
+  expect.soft(visits).toEqual([...new Set(visits)]);
+  expect.soft(first.filter(({ category }) => category === "CORRECTNESS").map(({ locations }) => locations[0]?.startLine)).toEqual(pass === "follow-gap" ? [1, 3] : [1, 2, 3]);
+  expect(() => deterministicCluster(first.map((finding) => ({ auditorId: "auditor-a", validation: "accepted", finding })))).not.toThrow();
+  if (pass === "follow-gap") {
+    const report = await artifact(store, "discovery-injection-follow-ups-auditor-a") as { followUps: { status: string }[] };
+    expect(report.followUps.filter(({ status }) => status === "output_limited")).toHaveLength(1);
+  }
+  visits.length = 0;
+  expect(await run(1)).toEqual(first);
+  expect(visits).toEqual([...new Set(visits)]);
 });
