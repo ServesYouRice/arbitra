@@ -49,7 +49,7 @@ export async function modelTestingAnalysis(store: RunStore, config: RunConfig, s
     if (await harness.outputLimited(request(payload, paths).activityId)) return undefined;
     try { return allocateSizedContext(payload, {
       maximum, measure: input => harness.estimateInitialTokens(request(input, paths)), of: source => harness.estimateSourceTokens(source),
-    }, input => harness.withinInputBudget(input, maximum)); }
+    }, input => harness.withinInputBudget(input, maximum), { partition: paths !== undefined }); }
     catch (error) { if (isCapacityError(error)) return undefined; throw error; }
   };
   await store.publish("testing-inventory", { inventory, commands, scope: config.scope }, "testing");

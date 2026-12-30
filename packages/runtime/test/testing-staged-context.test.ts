@@ -114,6 +114,7 @@ it.each(["inventory", "output-limited", "interrupted"] as const)("analyses risk 
       modelEndpoints: { analyst: "primary" }, maximumOutputTokens: 2000, maximumContextTokens: 36_000, maximumTokens: 10_000_000, maximumRetries: 0, timeoutMs: 30_000,
       rateLimits: { [profile.provider]: { rpm: 100_000, tpm: 100_000_000, maxConcurrent: 4 } } },
   } });
+  const coverage: unknown[] = [];
   const partitions: { paths: string[]; repository: { path: string; content: string }[] }[] = [];
   let calls = 0; let full = 0; let interrupt = scenario === "interrupted";
   const options = { signal: new AbortController().signal, transport: { credential: () => "fixture-credential", client: { async send(request: HttpRequest) {
@@ -123,6 +124,7 @@ it.each(["inventory", "output-limited", "interrupted"] as const)("analyses risk 
     if (system.startsWith("Select Testing gaps")) return respond({ selectedGapIds: (input["candidates"] as { id: string }[]).map(({ id }) => id), rejected: [], limitations: [] });
     const scope = input["analysisScope"] as { assignedPaths: string[] } | undefined;
     if (scope === undefined) { full += 1; return { status: 200, headers: {}, body: { status: "incomplete", incomplete_details: { reason: "max_output_tokens" }, output_text: '{"summary":', usage: { input_tokens: 20, output_tokens: 2000 } } }; }
+    coverage.push({ analysisScope: scope, contextCoverage: input["contextCoverage"] });
     partitions.push({ paths: scope.assignedPaths, repository: input["repository"] as { path: string; content: string }[] });
     if (interrupt && partitions.length === 2) { interrupt = false; throw new Error("FIXTURE_INTERRUPTED"); }
     const inventory = input["inventory"] as { sourceFiles: string[]; testFiles: string[] };
@@ -142,6 +144,14 @@ it.each(["inventory", "output-limited", "interrupted"] as const)("analyses risk 
   const read = async (kind: string) => JSON.parse((await store().readArtifact(artifacts.filter((entry) => entry.kind === kind).at(-1)?.artifactId ?? "")).content) as unknown;
   const batches = await read("testing-risk-batches") as { paths: string[] }[];
   expect(batches.length).toBeGreaterThan(1);
+  expect(coverage).toHaveLength(partitions.length);
+  for (const [index, message] of coverage.entries()) {
+    expect(message).toMatchObject({
+      analysisScope: { completeInventory: false },
+      contextCoverage: { complete: false, note: "All partition files in full. Run inventory holds more files.",
+        fullPaths: partitions[index]?.paths, excerptPaths: [], omittedPaths: [] },
+    });
+  }
   expect(batches.flatMap((batch) => batch.paths).sort()).toEqual(inventory);
   // Every path was reviewed exactly once, and multi-path partitions carried each assigned file whole.
   expect([...result.risk.reviewedSourcePaths].sort()).toEqual(paths);

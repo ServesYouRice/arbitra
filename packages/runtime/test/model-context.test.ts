@@ -32,7 +32,7 @@ describe("later-stage source allocation", () => {
   it("tells the model whether any source was left out", () => {
     const input = { decision: { candidateId: "C1" }, repository: [{ path: "a.ts", content: "short" }, { path: "z.ts", content: "danger" }] };
     const whole = allocateModelContext(input, (value) => bytes(value) <= 100);
-    expect(whole.input).toMatchObject({ contextCoverage: { complete: true, fullPaths: ["a.ts", "z.ts"], omittedPaths: [] } });
+    expect(whole.input).toMatchObject({ contextCoverage: { complete: true, note: "Every file in the run's repository scope is included in full.", fullPaths: ["a.ts", "z.ts"], omittedPaths: [] } });
     expect(whole.coverage).toEqual({ fullPaths: ["a.ts", "z.ts"], excerptPaths: [], omittedPaths: [] });
     expect(allocateModelContext(input, (value) => bytes(value) <= 6).input).toMatchObject({ contextCoverage: { complete: false, omittedPaths: ["z.ts"] } });
   });

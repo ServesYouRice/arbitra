@@ -29,7 +29,7 @@ export type SourceScope = "all" | "cited";
 /** `citedPaths` names the files that count as cited under the "cited" scope, in place of every path the input
  * names: a stage whose input lists the files of other work beside its own (a plan task and its neighbours) reads
  * its own. */
-export interface SourceOptions { readonly sizing?: SourceSizing; readonly scope?: SourceScope; readonly citedPaths?: readonly string[];
+export interface SourceOptions { readonly partition?: boolean; readonly sizing?: SourceSizing; readonly scope?: SourceScope; readonly citedPaths?: readonly string[];
   /** A cited file sent as a window instead of whole (source-window.ts): the window's content, lines under their
    * original numbers, with what else its entry says, or undefined for a file sent as it is. Given the lines the input
    * cites in the file. A window that does not fit gives way to the excerpts a whole file that does not fit gets. */
@@ -73,9 +73,9 @@ export function allocateStageContext(value: unknown, options: { readonly smaller
 }
 
 /** Charge optional sources individually, keeping the caller's exact whole-request check. */
-export function allocateSizedContext(value: unknown, sizing: SourceSizing, withinBudget?: (input: unknown) => boolean) {
+export function allocateSizedContext(value: unknown, sizing: SourceSizing, withinBudget?: (input: unknown) => boolean, options: Pick<SourceOptions, "partition"> = {}) {
   const fits = (input: unknown) => (withinBudget?.(input) ?? true) && sizing.measure(input) <= sizing.maximum;
-  return allocateModelContext(value, fits, [], fits, { sizing });
+  return allocateModelContext(value, fits, [], fits, { sizing, ...options });
 }
 
 /** Bound optional source material while preserving the entire decision/evidence input. `required` judges the
@@ -105,7 +105,8 @@ export function allocateModelContext(value: unknown, fits: (input: unknown) => b
   // Say so when nothing is left out: models told that context "may be excerpted" otherwise
   // assume it was (observed live: a planner raised a blocking question about callers outside
   // a snapshot that held the whole repository).
-  const complete = { ...record, contextCoverage: { complete: true, note: "Every file in the run's repository scope is included in full.", fullPaths: allPaths, excerptPaths: [], omittedPaths: [] } };
+  const note = options.partition ? "All partition files in full. Run inventory holds more files." : "Every file in the run's repository scope is included in full.";
+  const complete = { ...record, contextCoverage: { complete: !options.partition, note, fullPaths: allPaths, excerptPaths: [], omittedPaths: [] } };
   const scoped = options.scope === "cited";
   if (!scoped && fits(complete)) return { input: complete, coverage: { fullPaths: allPaths, excerptPaths: [], omittedPaths: [] }, citedPathsLeftOut: [] };
   const mandatory = { ...record, [key]: [] };
