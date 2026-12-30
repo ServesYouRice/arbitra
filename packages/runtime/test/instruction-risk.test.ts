@@ -31,3 +31,15 @@ it("maps every line start through the last byte of a dense 512 KiB file", () => 
   expect(matches).toHaveLength(lines.length);
   expect(matches?.every(({ startLine, endLine }, i) => startLine === i + 1 && endLine === startLine)).toBe(true);
 });
+
+it("reports only the uncited line when another hit in the same file is cited", () => {
+  const lines = ["\u200b", "ok", "\u200b"];
+  const file = { path: "src/auth.ts", lines, byteLength: 10, lineStartBytes: [0, 4, 7] };
+  const run = (...findings: AuditFinding[]) => instructionRisk({ root: "/repo", files: [file] }, [{ auditorId: "a", unexamined: [] }], findings);
+  const { report, candidates } = run(finding(1, 1));
+  expect(report.flagged[0]?.matches).toHaveLength(2);
+  expect(candidates).toMatchObject([{ lines: [{ startLine: 3, endLine: 3 }], affectedRanges: [{ start: 7, end: 10 }] }]);
+  expect(run().candidates[0]?.lines).toHaveLength(2);
+  expect(run(finding(1, 1), finding(3, 3)).candidates).toEqual([]);
+  expect(run(finding(1, 3)).candidates).toEqual([]);
+});

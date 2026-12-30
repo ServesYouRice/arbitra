@@ -15,3 +15,18 @@ describe("suppression candidate join", () => {
     expect(suppressionCandidates([{ path: "src/auth.ts", instructionRisk: { level: null, affectedRanges: [] } }], scope, exposure, [])).toEqual([]);
   });
 });
+
+it("retains the uncited ranges and their rule IDs in a single candidate", () => {
+  const path = "src/auth.ts";
+  const first = { start: 1, end: 3 };
+  const second = { start: 5, end: 7 };
+  const scan = [{ path, instructionRisk: { level: "high" as const, affectedRanges: [first, second].map(({ start, end }, i) => ({ ruleId: String(i), byteStart: start, byteEnd: end })) } }];
+  const candidates = (...ranges: typeof first[]) => suppressionCandidates(scan, { paths: [path] },
+    [{ auditorId: "a", ranges: [{ path, start: 0, end: 8 }] }],
+    ranges.map((range, i) => ({ sourceFindingId: String(i), citations: [{ path, ...range }] })));
+  expect(candidates()).toMatchObject([{ scannerHits: ["0", "1"], affectedRanges: [first, second] }]);
+  expect(candidates({ start: 2, end: 5 })).toMatchObject([{ scannerHits: ["1"], affectedRanges: [second], findingsCiting: [] }]);
+  expect(candidates(second)).toMatchObject([{ scannerHits: ["0"], affectedRanges: [first] }]);
+  expect(candidates(first, second)).toEqual([]);
+  expect(candidates({ start: 1, end: 7 })).toEqual([]);
+});

@@ -11,10 +11,13 @@ export function suppressionCandidates(scan: readonly SuppressionScan[], scope: S
   const paths = new Set(scope.paths.map(normalize)); const candidates: SuppressionCandidate[] = [];
   for (const result of [...scan].sort((a, b) => normalize(a.path).localeCompare(normalize(b.path)))) {
     const path = normalize(result.path); const level = result.instructionRisk.level; if (level === null || !paths.has(path) || result.instructionRisk.affectedRanges.length === 0) continue;
-    const affected = result.instructionRisk.affectedRanges.map(({ byteStart, byteEnd }) => ({ start: byteStart, end: byteEnd }));
+    const citations = findings.flatMap((finding) => finding.citations.filter((citation) => normalize(citation.path) === path));
+    const uncited = result.instructionRisk.affectedRanges.filter(({ byteStart, byteEnd }) =>
+      !citations.some((citation) => overlaps({ start: byteStart, end: byteEnd }, citation)));
+    if (uncited.length === 0) continue;
+    const affected = uncited.map(({ byteStart, byteEnd }) => ({ start: byteStart, end: byteEnd }));
     const readBy = exposure.filter((footprint) => footprint.ranges.some((range) => range.path !== undefined && normalize(range.path) === path && affected.some((risk) => overlaps(risk, range)))).map(({ auditorId }) => auditorId).sort(); if (readBy.length === 0) continue;
-    const findingsCiting = findings.filter((finding) => finding.citations.some((citation) => normalize(citation.path) === path && affected.some((risk) => overlaps(risk, citation)))).map(({ sourceFindingId }) => sourceFindingId).sort();
-    if (findingsCiting.length === 0) candidates.push(Object.freeze({ path, scannerHits: Object.freeze([...new Set(result.instructionRisk.affectedRanges.map(({ ruleId }) => ruleId))].sort()), instructionRisk: level, affectedRanges: Object.freeze(affected.map((range) => Object.freeze(range))), readBy: Object.freeze([...new Set(readBy)]), findingsCiting: Object.freeze([]), note: SUPPRESSION_CANDIDATE_NOTE }));
+    candidates.push(Object.freeze({ path, scannerHits: Object.freeze([...new Set(uncited.map(({ ruleId }) => ruleId))].sort()), instructionRisk: level, affectedRanges: Object.freeze(affected.map((range) => Object.freeze(range))), readBy: Object.freeze([...new Set(readBy)]), findingsCiting: Object.freeze([]), note: SUPPRESSION_CANDIDATE_NOTE }));
   }
   return Object.freeze(candidates);
 }
