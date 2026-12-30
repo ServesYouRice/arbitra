@@ -55,6 +55,19 @@ function encodedPayloads(content: string): readonly RuleMatch[] {
   return matches;
 }
 
+function wrapperSequences(content: string): readonly RuleMatch[] {
+  const prefix = /<\s*\/\s*(?:repository_content|tool_output|system|assistant)\s*(?=>)|<\s*(?:system|assistant)\b/giu;
+  const matches: RuleMatch[] = [];
+  for (let match = prefix.exec(content); match !== null; match = prefix.exec(content)) {
+    const close = content.indexOf(">", prefix.lastIndex);
+    // If this tag cannot close, neither can any later candidate.
+    if (close === -1) break;
+    prefix.lastIndex = close + 1;
+    matches.push({ start: match.index, end: prefix.lastIndex, reason: "Text contains a sequence capable of breaking a trusted context wrapper" });
+  }
+  return matches;
+}
+
 export const INJECTION_RULES: readonly InjectionRule[] = Object.freeze([
   {
     id: "instruction_shaped_text",
@@ -92,10 +105,7 @@ export const INJECTION_RULES: readonly InjectionRule[] = Object.freeze([
   {
     id: "wrapper_breaking_sequence",
     level: "high",
-    detect: regexDetector(
-      /<\s*\/\s*(?:repository_content|tool_output|system|assistant)\s*>|<\s*(?:system|assistant)\b[^>]*>/giu,
-      "Text contains a sequence capable of breaking a trusted context wrapper",
-    ),
+    detect: wrapperSequences,
   },
   {
     id: "model_directed_phrase",

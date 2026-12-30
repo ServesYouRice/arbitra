@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 
 import { describe, expect, it, vi } from "vitest";
@@ -156,4 +157,24 @@ it("bounds encoded input by file length instead of encoding every prefix", () =>
   } finally {
     encode.mockRestore();
   }
+});
+
+it("preserves wrapper ranges for nested brackets, mixed case and multi-line tags", () => {
+  const reference = /<\s*\/\s*(?:repository_content|tool_output|system|assistant)\s*>|<\s*(?:system|assistant)\b[^>]*>/giu;
+  const detect = INJECTION_RULES.find(({ id }) => id === "wrapper_breaking_sequence")?.detect;
+  const pieces = ["<system ", "< Assistant\n", "x < y>", "</tool_output>", "< / system >", "<systematic>", "😀", "\n>", "<SYSTEM>", "</repository_content>"];
+  for (const a of pieces) for (const b of pieces) for (const c of pieces) {
+    const text = a + b + c;
+    const expected = Array.from(text.matchAll(reference), (match) => [match.index, match.index + match[0].length]);
+    expect(detect?.(text).map(({ start, end }) => [start, end])).toEqual(expected);
+  }
+});
+
+it("finishes a near-limit file of unfinished wrappers", () => {
+  const url = new URL("../../src/scanner/rules/index.ts", import.meta.url).href;
+  const script = 'import { INJECTION_RULES } from ' + JSON.stringify(url)
+    + '; const rule = INJECTION_RULES.find(r => r.id === "wrapper_breaking_sequence");'
+    + 'console.log(rule.detect("<system ".repeat(65535)).length);';
+  const count = execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "--eval", script], { encoding: "utf8", timeout: 5000 });
+  expect(count.trim()).toBe("0");
 });
