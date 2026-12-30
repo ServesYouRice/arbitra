@@ -91,3 +91,24 @@ function controlPlaneCore(): ControlPlaneCore { return { configurations: { async
 function fakeServer() { const server = { routes: [] as Array<{ method: string; url: string; schema: unknown; handler: (request: never, reply: never) => unknown }>, route(options: never) { server.routes.push(options); } }; return server; }
 function fakeReply() { const reply = { status: 200, payload: null as unknown, code(status: number) { reply.status = status; return reply; }, send(payload: unknown) { reply.payload = payload; return payload; } }; return reply; }
 async function invoke(server: ReturnType<typeof fakeServer>, method: string, url: string, request: object, reply: unknown = {}): Promise<unknown> { const route = server.routes.find((candidate) => candidate.method === method && candidate.url === url); if (route === undefined) throw new Error("route missing"); return route.handler(request as never, reply as never); }
+
+it.each([false, true])("guards comparison refusals before sending a 409 (secret %s)", async (secret) => {
+  const identity = secret ? "sk-" + "synthetic".repeat(4) : "audit@1.0.0";
+  const code = "CROSS_PROTOCOL_COMPARISON_REFUSED";
+  const app = buildServer({ ...controlPlaneCore(), evaluation: { ...evaluationCore(), async compare({ a, b }) {
+    const left = (a as { protocolIdentity: string }).protocolIdentity;
+    const right = (b as { protocolIdentity: string }).protocolIdentity;
+    throw new Error(`${code}: ${left} and ${right} are different protocol identities`);
+  } } });
+  try {
+    const response = await app.inject({ method: "POST", url: "/runs/compare", payload: { a: { protocolIdentity: identity }, b: { protocolIdentity: "audit@2.0.0" } } });
+    if (secret) {
+      expect(response.statusCode).toBe(500);
+      expect(response.json()).toMatchObject({ message: "HTTP_SECRET_EGRESS_BLOCKED" });
+      expect(response.body).not.toContain(identity);
+    } else {
+      expect(response.statusCode).toBe(409);
+      expect(response.json()).toEqual({ error: code, message: `${code}: audit@1.0.0 and audit@2.0.0 are different protocol identities`, comparable: false });
+    }
+  } finally { await app.close(); }
+});

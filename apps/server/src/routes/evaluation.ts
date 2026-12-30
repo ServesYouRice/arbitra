@@ -53,7 +53,8 @@ function guardedHandler(handler: Handler): Handler {
       const refusal = aggregationRefusal(cause);
       if (refusal === null) throw cause;
       const typed = reply as EvaluationReply;
-      return typed.code(AGGREGATION_REFUSAL_STATUS).send({ error: refusal.code, message: refusal.message, comparable: false });
+      const payload = assertNoSecretEgress({ error: refusal.code, message: refusal.message, comparable: false });
+      return typed.code(AGGREGATION_REFUSAL_STATUS).send(payload);
     }
   };
 }
