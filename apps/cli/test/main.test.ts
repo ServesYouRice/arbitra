@@ -363,7 +363,13 @@ describe("CLI commands", () => {
     expect((await runCli(["apply-changes", "run-1", "checkout"], core, io)).exit).toBe(0);
     expect((await runCli(["apply-changes", "run-1", "stale"], core, io)).exit).toBe(1);
     expect((await runCli(["apply-changes", "run-1"], core, io)).exit).toBe(2);
-    expect(calls).toEqual([["run-1", "checkout"], ["run-1", "stale"]]);
+    for (const target of ["", "  ", "\t"]) {
+      const refused = await runCli(["apply-changes", "run-1", target], core, io);
+      expect(refused.exit).toBe(2);
+      expect(refused.output.result).toEqual({ message: "USAGE: apply-changes <run-id> <target-directory>" });
+    }
+    for (const target of [".", " padded "]) expect((await runCli(["apply-changes", "run-1", target], core, io)).exit).toBe(0);
+    expect(calls).toEqual([["run-1", "checkout"], ["run-1", "stale"], ["run-1", "."], ["run-1", " padded "]]);
   });
 });
 

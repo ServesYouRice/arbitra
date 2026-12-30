@@ -1,8 +1,10 @@
+import { orchestratorCore } from "../src/cli-core.js";
+import type { Orchestrator } from "../src/orchestrator.js";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { applyTestingChangeSet, testingChangeSet } from "../src/testing-change-set.js";
 import type { TestingPlanExecutionOutcome } from "../src/testing-plan-executor.js";
 import type { RepositorySnapshot } from "../src/repository.js";
@@ -38,6 +40,21 @@ describe("applying an exported change set", () => {
   const sha = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
   const roots: string[] = [];
   afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
+  it.each(["", "  ", "\t"])("rejects a blank apply target %j before loading changes", async (target) => {
+    const root = await checkout({ "tests/session.ts": "old" });
+    const current = snapshot("new");
+    const load = vi.fn(async () => ({ changeSetArtifactId: "changes", changeSet: testingChangeSet(snapshot("old"), current, outcome(current)) }));
+    const core = orchestratorCore({ testingChangeSet: load } as unknown as Orchestrator);
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(root);
+    try {
+      await expect(core.applyChanges("run", target)).rejects.toThrow("TESTING_CHANGE_SET_TARGET_REQUIRED");
+      expect(load).not.toHaveBeenCalled();
+      expect(await readFile(join(root, "tests/session.ts"), "utf8")).toBe("old");
+      expect((await core.applyChanges("run", ".")).disposition).toBe("passed");
+      expect(await readFile(join(root, "tests/session.ts"), "utf8")).toBe("new");
+    } finally { cwd.mockRestore(); }
+  });
+
   async function checkout(files: Record<string, string>) {
     const root = await mkdtemp(join(tmpdir(), "change-set-apply-")); roots.push(root);
     for (const [path, content] of Object.entries(files)) { await mkdir(dirname(join(root, path)), { recursive: true }); await writeFile(join(root, path), content); }

@@ -229,6 +229,7 @@ export function orchestratorCore(orchestrator: Orchestrator) {
      * the whole set before a byte is written.
      */
     async applyChanges(runId: string, targetDirectory: string): Promise<CoreCommandResult> {
+      if (targetDirectory.trim() === "") throw new Error("TESTING_CHANGE_SET_TARGET_REQUIRED");
       const verified = await orchestrator.testingChangeSet(runId);
       try {
         return { disposition: "passed", reasons: [], value: { runId, changeSetArtifactId: verified.changeSetArtifactId, ...await applyTestingChangeSet(verified.changeSet, resolve(targetDirectory)) } };

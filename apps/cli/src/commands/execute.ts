@@ -59,7 +59,7 @@ export async function executeCommand(
     }
     case "apply-changes": {
       const target = positional[1];
-      if (core.applyChanges === undefined || target === undefined || positional.length !== 2) throw new Error("USAGE: apply-changes <run-id> <target-directory>");
+      if (core.applyChanges === undefined || target === undefined || target.trim() === "" || positional.length !== 2) throw new Error("USAGE: apply-changes <run-id> <target-directory>");
       return core.applyChanges(subject, target);
     }
     case "incremental": {
