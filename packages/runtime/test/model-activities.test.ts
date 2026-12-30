@@ -1,3 +1,6 @@
+import { loadActivityTraces } from "@arbitra/persistence/trace.js";
+import { ModelPool } from "@arbitra/providers/model-pool.js";
+import { ProviderBudgetSuspendedError, ProviderInvocationFailure, ProviderTimeLimitError, ProviderUsageLimitError } from "@arbitra/providers/runtime.js";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -282,4 +285,46 @@ it("counts a retried incremental dispatch once", async () => {
   await new ModelActivities(store, config, client, new IncrementalSeed(new RunStore(root, "base"), store, contract)).invoke(request());
   expect(send).toHaveBeenCalledTimes(2);
   expect((await incrementalReport(store))?.savedWork.modelCalls.made).toBe(1);
+});
+
+it.each(["receipt", "lookup", "append", "trace", "mapping"])("recovers one charged answer after a failed %s", async (step) => {
+  const { create, send, store, root, config, client } = await fixture();
+  const publish = store.publish.bind(store);
+  const error = new Error("trace storage unavailable");
+  if (step === "lookup") vi.spyOn(store, "nextModelTraceAttempt").mockRejectedValueOnce(error);
+  if (step === "append") vi.spyOn(store, "recordModelTrace").mockRejectedValueOnce(error);
+  vi.spyOn(store, "publish").mockImplementation(async (kind, value, nodeId) => {
+    if (step === "receipt" && kind.startsWith("recovery-")) throw error;
+    if (step === "trace" && kind.endsWith("-trace") || step === "mapping" && /^model-activity-[0-9a-f]{64}$/u.test(kind)) throw error;
+    return publish(kind, value, nodeId);
+  });
+  await expect(create().invoke(request())).rejects.toBe(error);
+  const resume = () => new ModelActivities(new RunStore(root, store.runId), config, client);
+  await expect(resume().invoke({ ...request(), protocol: "discovery@2" })).rejects.toThrow("MODEL_ACTIVITY_INPUT_CHANGED");
+  expect(await resume().invoke(request())).toEqual({ answer: "ok" });
+  expect(await resume().invoke(request())).toEqual({ answer: "ok" });
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(await loadActivityTraces(root, store.runId)).toMatchObject([
+    { attempt: 1, tokenUsage: { inputTokens: 2, outputTokens: 3 }, outcome: "success" },
+  ]);
+});
+
+it.each([
+  [new ProviderUsageLimitError("limit", 1), "ProviderUsageLimitError"],
+  [new ProviderBudgetSuspendedError("budget"), "ProviderBudgetSuspendedError"],
+  [new ProviderInvocationFailure("cut", 1, "OUTPUT_LIMIT"), "ModelOutputLimitError"],
+  [new ProviderTimeLimitError("late", 1), "ModelTimeLimitError"],
+] as const)("keeps the caller's typed failure for %s when trace storage fails", async (failure, name) => {
+  const { create, store } = await fixture();
+  const warning = vi.spyOn(process, "emitWarning").mockImplementation(() => undefined);
+  const invoke = vi.spyOn(ModelPool.prototype, "invoke").mockRejectedValueOnce(failure);
+  vi.spyOn(store, "recordModelTrace").mockRejectedValueOnce(new Error("private path"));
+  try {
+    const result = create().invoke(request());
+    if (failure instanceof ProviderUsageLimitError || failure instanceof ProviderBudgetSuspendedError) await expect(result).rejects.toBe(failure);
+    else await expect(result).rejects.toMatchObject({ name, activityId: request().activityId });
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining("trace"), { code: "MODEL_TRACE_WRITE_FAILED" });
+    expect(JSON.stringify(warning.mock.calls)).not.toContain("private path");
+    expect((await store.listArtifacts()).some(item => item.kind.startsWith("recovery-model-activity-"))).toBe(false);
+  } finally { invoke.mockRestore(); warning.mockRestore(); }
 });

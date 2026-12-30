@@ -351,6 +351,19 @@ export class ModelActivities {
       await this.store.publish(key, { fingerprint, value, replayIdentity, ...provenance(prior) }, input.activityId);
       return value;
     }
+    // A stop before the trace publication leaves only the validated answer receipt.
+    const receipt = await this.read(`recovery-${key}`) as AnswerReceipt | null;
+    if (receipt !== null && receipt.terminal.activityId === input.activityId && receipt.terminal.runId === this.store.runId) {
+      const saved = await this.#validatedOutput(receipt, fingerprint, legacy);
+      if (saved !== null) {
+        const value = input.schema.parse(saved.value);
+        const terminal = await this.store.recoverModelTrace(receipt.terminal);
+        await this.store.publish(`${key}-trace`, { ...receipt, terminal, executions: terminal.attempt,
+          attempts: [...(prior?.attempts ?? []), ...(receipt.attempts ?? [])] }, input.activityId);
+        await this.store.publish(key, { fingerprint, value, replayIdentity, ...provenance(receipt) }, input.activityId);
+        return value;
+      }
+    }
     if (input.replayOnly === true) throw new Error("MODEL_ACTIVITY_NOT_COMPLETED");
     // A replay run consults its source only for activities it has not started itself.
     if (this.#replay !== undefined && await this.read(`${key}-input`) === null) {
@@ -392,8 +405,9 @@ export class ModelActivities {
     // Held last, once nothing before the call can fail: a hold nobody settles would count as possibly charged.
     let { route, heldUsd: held } = await this.#routes.admit(input.modelProfileId, input.effort, estimate);
     let result: ModelInvocationResult | undefined;
-    let value: T;
+    let value!: T;
     let outputValidated = false;
+    let failed = false;
     let failure: unknown = null;
     let outputArtifactRef: string | null = null;
     // The waits this call made for a usage limit to reset: how many, the resets they waited for, and how long they took.
@@ -478,22 +492,18 @@ export class ModelActivities {
       outputValidated = true;
       outputArtifactRef = (await this.store.artifacts.put({ fingerprint, value }, "json", { durability: "expensive" })).relativePath;
     } catch (error) {
+      failed = true;
       failure = error;
       // A try that failed after it was sent may have been charged. What is still held then is for one that used nothing.
       await settle().catch(() => undefined);
       await this.#routes.release(route, held).catch(() => undefined);
       held = 0;
-      // A response cut at the output ceiling is incomplete, not merely malformed.
-      if (error instanceof ProviderInvocationFailure && error.causeCode === "OUTPUT_LIMIT" || error instanceof BatchItemFailedError && error.code === "OUTPUT_LIMIT") throw new ModelOutputLimitError(input.activityId);
-      // A call past its time limit that the provider did not send again: the stage that made it splits it.
-      if (error instanceof ProviderTimeLimitError) throw new ModelTimeLimitError(input.activityId);
-      throw error;
-    } finally {
+    }
+    try {
       const traces = this.#traces.get(input.activityId) ?? [];
       this.#traces.delete(input.activityId);
       await this.#dispatchWrites.get(input.activityId);
       this.#dispatchWrites.delete(input.activityId);
-      const executions = await this.store.nextModelTraceAttempt(input.activityId);
       const answering = this.#config.models[route] ?? profile;
       const endpointId = this.#execution.modelEndpoints[route];
       const endpoint = this.#execution.endpoints.find(({ id }) => id === endpointId);
@@ -503,8 +513,8 @@ export class ModelActivities {
       const used = traces.flatMap((entry) => entry.outcome === "completed" ? result?.response.usage ?? null : entry.released === undefined ? entry.usage : []);
       const usage = used.includes(null) ? null : sumUsage(used.filter((each) => each !== null));
       const costUsd = costs.length === 0 || costs.includes(null) ? null : costs.reduce<number>((sum, cost) => sum + (cost ?? 0), 0);
-      const fullTrace: ModelActivityTraceRecord = {
-        schemaVersion: 1, runId: this.store.runId, nodeId: input.activityId.split("/")[0] ?? input.activityId, activityId: input.activityId, attempt: executions,
+      const terminal: Omit<ModelActivityTraceRecord, "attempt"> = {
+        schemaVersion: 1, runId: this.store.runId, nodeId: input.activityId.split("/")[0] ?? input.activityId, activityId: input.activityId,
         modelId: answering.modelId, modelProfileVersion: hash(answering), transportId: answering.transport, transportVersion: result?.response.transportVersion ?? "1.0.0",
         harnessId: input.advisor !== undefined ? ADVISOR_HARNESS_ID : input.harnessIdentity?.id ?? "direct-json", harnessVersion: input.harnessIdentity?.version ?? "1.0.0", harnessPolicyHash: input.harnessIdentity?.policyHash ?? hash({ tools: input.tools ?? [] }),
         protocolId: input.protocolIdentity?.protocolId ?? input.protocol.split("@")[0] ?? input.protocol,
@@ -522,8 +532,7 @@ export class ModelActivities {
         // Advisor calls are separate traces; their total is null whenever either side is unreported.
         advisorTokens: input.advisor === undefined || usage?.inputTokens == null || usage.outputTokens == null ? null : usage.inputTokens + usage.outputTokens,
       };
-      await this.store.recordModelTrace(fullTrace);
-      await this.store.publish(`${key}-trace`, {
+      const receipt = {
         activityId: input.activityId, protocol: input.protocol, fingerprint,
         protocolIdentity: input.protocolIdentity ?? null,
         modelProfileId: input.modelProfileId,
@@ -532,15 +541,41 @@ export class ModelActivities {
         // The waits it made in place for its usage limit to reset, and how long they took.
         ...(waited.count === 0 ? {} : { waitedForLimit: { waits: waited.count, ms: waited.ms } }),
         outputValidated,
-        executions, terminal: fullTrace,
-        attempts: [...(prior?.attempts ?? []), ...traces],
+        terminal, attempts: traces,
         provenance: result === undefined ? null : {
           endpointId: result.endpointId, providerId: result.providerId, transport: result.transport,
           modelId: result.modelId, effort: result.effort, usage: result.response.usage,
           structuredOutputTier: result.response.structuredOutputTier, providerRequestId: result.response.providerRequestId, ...(result.response.transportVersion === undefined ? {} : { transportVersion: result.response.transportVersion }),
           lane: result.batch === undefined ? "interactive" : "batch", ...(result.batch === undefined ? {} : { batch: result.batch }),
         },
-      }, input.activityId);
+      };
+      // Publish the content address before even looking up the attempt. The distinct
+      // prefix keeps a receipt out of completed-answer and trace counts.
+      let receiptFailure: { error: unknown } | undefined;
+      if (outputArtifactRef !== null) {
+        try { await this.store.publish(`recovery-${key}`, receipt); }
+        catch (error) {
+          // Still try the legacy trace path, so a failed receipt alone cannot cost another call.
+          receiptFailure = { error };
+        }
+      }
+      const executions = await this.store.nextModelTraceAttempt(input.activityId);
+      const fullTrace = { ...terminal, attempt: executions };
+      await this.store.recordModelTrace(fullTrace);
+      await this.store.publish(`${key}-trace`, { ...receipt, executions, terminal: fullTrace,
+        attempts: [...(prior?.attempts ?? []), ...traces] }, input.activityId);
+      if (receiptFailure) throw receiptFailure.error;
+    } catch (error) {
+      if (!failed) throw error;
+      // A disk error must not replace the typed pause or split in flight. Never log provider data.
+      process.emitWarning(`Could not save the model trace for ${key} after a failed call.`, { code: "MODEL_TRACE_WRITE_FAILED" });
+    }
+    if (failed) {
+      // A response cut at the output ceiling is incomplete, not merely malformed.
+      if (failure instanceof ProviderInvocationFailure && failure.causeCode === "OUTPUT_LIMIT" || failure instanceof BatchItemFailedError && failure.code === "OUTPUT_LIMIT") throw new ModelOutputLimitError(input.activityId);
+      // A call past its time limit that the provider did not send again: the stage that made it splits it.
+      if (failure instanceof ProviderTimeLimitError) throw new ModelTimeLimitError(input.activityId);
+      throw failure;
     }
     await this.store.publish(key, { fingerprint, value, replayIdentity, ...(route === input.modelProfileId ? {} : { answeredBy: route, answeringIdentity: this.#answeringIdentity(route) }) }, input.activityId);
     return value;
@@ -698,6 +733,8 @@ interface Waited { count: number; resetsMs: number; ms: number }
 
 /** The `-trace` artifact of an activity, as far as a later call of it reads it. */
 interface ActivityTraceArtifact extends AnswerProvenance { readonly attempts?: InvocationTrace[]; readonly executions?: number; readonly fingerprint?: unknown; readonly outputValidated?: unknown; readonly terminal?: { readonly outputArtifactRef?: unknown } }
+
+interface AnswerReceipt extends ActivityTraceArtifact { readonly terminal: Omit<ModelActivityTraceRecord, "attempt"> }
 
 function isDiscoveryActivity(activityId: string): boolean { return activityId.endsWith("/discovery") || activityId.split("/").includes("discovery"); }
 function hash(value: unknown): string { return createHash("sha256").update(JSON.stringify(value)).digest("hex"); }

@@ -127,6 +127,16 @@ export class RunStore {
     await write;
   }
 
+  /** Only on interrupted publication. A sync failure may have left a complete trace. */
+  async recoverModelTrace(draft: Omit<ModelActivityTraceRecord, "attempt">): Promise<ModelActivityTraceRecord> {
+    const records = await loadActivityTraces(this.#runsDirectory, this.runId);
+    const existing = records.find(row => row.activityId === draft.activityId && row.outputArtifactRef === draft.outputArtifactRef);
+    if (existing) return existing;
+    const trace = { ...draft, attempt: await this.nextModelTraceAttempt(draft.activityId) };
+    await this.recordModelTrace(trace);
+    return trace;
+  }
+
   async nextModelTraceAttempt(activityId: string): Promise<number> {
     await this.#traceWrites;
     this.#attempts ??= loadActivityTraces(this.#runsDirectory, this.runId).then(traces => {
