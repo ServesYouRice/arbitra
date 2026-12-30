@@ -1,7 +1,9 @@
+import { requirementsRevisionSchema } from "@arbitra/schemas/requirements-revision.js";
+import { ModelHarness } from "../src/model-harness.js";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { featureFixture } from "./feature-fixture.js";
 import { orchestratorCore } from "../src/cli-core.js";
 import { Orchestrator } from "../src/orchestrator.js";
@@ -194,4 +196,46 @@ it("leaves an interactive proposal unapplied until selected, renews approvals, a
   await restarted.resume(result.runId); expect((await restarted.wait(result.runId)).state).toBe("COMPLETED");
   expect(await restarted.gate(result.runId)).toMatchObject({ gateStatus: "passed" });
   expect(f.calls.filter(({ stage }) => stage === "requirements-revision")).toHaveLength(1);
+});
+
+it.each(["repair", "restart", "exhaust"])("repairs incomplete revision lineage inside the harness: %s", async (scenario) => {
+  const f = await fixture({ highRisk: true, reviewBlocked: true, requirementsRevisions: 1, acceptRevision: true });
+  const config = runConfigSchema.parse({ ...f.config, workflow: { ...f.config.workflow, modelExecution: {
+    ...f.config.workflow["modelExecution"] as object, maximumOutputRepairs: 1,
+  } } });
+  const invoke = vi.spyOn(ModelHarness.prototype, "invoke");
+  const client = f.providerOptions.client;
+  const send = client.send.bind(client);
+  const requests: string[] = [];
+  client.send = async (request) => {
+    const body = JSON.stringify(request.body);
+    if (!body.includes("Propose a revised Feature requirements")) return send(request);
+    requests.push(body);
+    if (scenario === "restart" && requests.length === 2) throw new Error("REPAIR_INTERRUPTED");
+    const response = await send(request);
+    if (requests.length > 1 && scenario !== "exhaust") return response;
+    const reply = response.body as { output_text: string };
+    const valid = requirementsRevisionSchema.parse(JSON.parse(reply.output_text));
+    reply.output_text = JSON.stringify({ ...valid, lineage: [] });
+    return response;
+  };
+  try {
+    const core = f.orchestrator();
+    const run = await core.run(config);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toContain("REQUIREMENTS_REVISION_LINEAGE_INCOMPLETE");
+    const revision = invoke.mock.calls.find(([input]) => input.activityId.startsWith("feature/requirements-revision/"))?.[0];
+    expect(revision?.outputSchema).toEqual(requirementsRevisionSchema.toJSONSchema());
+    if (scenario !== "repair") {
+      expect(run.state).toBe("FAILED");
+      expect((await core.artifacts(run.runId)).some(({ kind }) => kind.startsWith("requirements-revision-proposal-"))).toBe(false);
+      const restarted = f.orchestrator();
+      await restarted.resume(run.runId);
+      expect((await restarted.wait(run.runId)).state).toBe(scenario === "restart" ? "COMPLETED" : "FAILED");
+      expect(requests).toHaveLength(scenario === "restart" ? 3 : 2);
+    } else expect(run.state).toBe("COMPLETED");
+    if (scenario !== "exhaust") expect(await core.requirements(run.runId)).toMatchObject({
+      contract: { assumptions: [{ statement: "Keep existing sessions Clarified." }] },
+    });
+  } finally { invoke.mockRestore(); }
 });
