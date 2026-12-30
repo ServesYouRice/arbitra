@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { RunStore } from "../src/run-store.js";
+import { readIncrementalArtifact } from "../src/incremental-audit.js";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -462,4 +464,36 @@ it("matches non-ASCII hotspot paths in the incremental report", async () => {
   const run = await orchestrator.run(incremental(f.config, base.runId));
   expect(run.state).toBe("COMPLETED");
   expect((await orchestrator.incrementalReport(run.runId)).hotspots?.map(({ path }) => path)).toEqual([path]);
+});
+
+it.each([
+  ["stageLogic", "changed:stageLogic"],
+  ["harnessDigest", "changed:harness"],
+  ["absent", "base_stage_build_unavailable"],
+] as const)("regenerates downstream activities when the base build differs: %s", async (field, reason) => {
+  const f = await fixture(baseTree);
+  const orchestrator = f.orchestrator();
+  const base = await orchestrator.run(f.config);
+  expect(base.state).toBe("COMPLETED");
+  const store = new RunStore(join(f.root, ".runs", "runs"), base.runId);
+  const kind = "audit-stage-build";
+  const recorded = await readIncrementalArtifact<{ stageLogic: number; harnessDigest: string }>(store, kind);
+  if (field !== "absent" || recorded !== null) {
+    await store.publish(kind, field === "absent" ? null : { ...recorded, [field]: field === "stageLogic" ? 1 : "a".repeat(64) });
+  }
+  f.calls.length = 0;
+  const repeat = await orchestrator.run(incremental(f.config, base.runId));
+  expect(repeat.state).toBe("COMPLETED");
+  const report = await orchestrator.incrementalReport(repeat.runId);
+  expect(report.units.every(({ decision }) => decision === "reuse")).toBe(true);
+  expect(report.stages.map(({ decision }) => decision)).toEqual(Array(4).fill("regenerate"));
+  for (const stage of report.stages) {
+    expect(stage.reasons).toContain(reason);
+    expect(stage.reusedActivities).toBe(0);
+  }
+  expect(f.calls.length).toBeGreaterThan(0);
+  expect(f.calls.some(({ stage }) => stage === "discovery")).toBe(false);
+  expect(recorded).toMatchObject({ stageLogic: expect.any(Number), harnessDigest: expect.any(String) });
+  const next = new RunStore(join(f.root, ".runs", "runs"), repeat.runId);
+  expect(await readIncrementalArtifact(next, kind)).toEqual(recorded);
 });

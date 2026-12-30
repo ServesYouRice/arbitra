@@ -240,6 +240,21 @@ export function decideUnit(current: UnitIdentity, base: DiscoveryUnitRecord | nu
  * 5: merging asks about findings of different files that read alike, of up to 1,000 pairs, the likeliest first. */
 const STAGE_LOGIC = 5;
 
+interface StageBuild { readonly stageLogic: number; readonly harnessDigest: string }
+const STAGE_BUILD_KIND = "audit-stage-build";
+const CURRENT_BUILD: StageBuild = Object.freeze({ stageLogic: STAGE_LOGIC, harnessDigest: digest(CANONICAL_HARNESS_PROFILE) });
+
+/** Only a new audit records a build. Resume must keep the provenance of completed stages. */
+export async function recordAuditStageBuild(store: RunStore): Promise<void> {
+  await store.publish(STAGE_BUILD_KIND, CURRENT_BUILD);
+}
+
+async function recordedStageBuild(store: RunStore): Promise<StageBuild | null> {
+  const build = await readKind<StageBuild>(store, STAGE_BUILD_KIND);
+  if (build === null || !Number.isSafeInteger(build.stageLogic) || typeof build.harnessDigest !== "string" || !/^[a-f0-9]{64}$/u.test(build.harnessDigest)) return null;
+  return build;
+}
+
 /** Downstream stages recomputed over the union of reused and fresh findings unless their whole input identity matches. */
 export const INCREMENTAL_AUDIT_STAGES: readonly { readonly stage: string; readonly prefixes: readonly string[]; readonly protocols: readonly string[] }[] = Object.freeze([
   { stage: "clustering", prefixes: ["semantic-clustering"], protocols: ["semantic-clustering"] },
@@ -250,7 +265,7 @@ export const INCREMENTAL_AUDIT_STAGES: readonly { readonly stage: string; readon
 
 export interface IncrementalStageDecision { readonly stage: string; readonly decision: "reuse" | "regenerate"; readonly reasons: readonly string[]; readonly identity: string; readonly baseIdentity: string | null }
 
-interface StageInputs { readonly config: RunConfig; readonly repositoryDigest: string; readonly manifests: Readonly<Record<string, string>> | null; readonly criticEnabled: boolean; readonly pin: (id: string) => Promise<ProtocolPin | null> }
+interface StageInputs { readonly build: StageBuild; readonly config: RunConfig; readonly repositoryDigest: string; readonly manifests: Readonly<Record<string, string>> | null; readonly criticEnabled: boolean; readonly pin: (id: string) => Promise<ProtocolPin | null> }
 
 async function auditStageIdentities(inputs: StageInputs): Promise<readonly { stage: string; identity: string; components: Record<string, string> }[]> {
   const { config } = inputs;
@@ -264,7 +279,8 @@ async function auditStageIdentities(inputs: StageInputs): Promise<readonly { sta
       repository: digest(inputs.repositoryDigest),
       manifests: digest(inputs.manifests),
       scope: digest(config.scope),
-      harness: digest({ harness: config.harness, profile: CANONICAL_HARNESS_PROFILE }),
+      harness: digest({ harness: config.harness, profile: inputs.build.harnessDigest }),
+      stageLogic: digest(inputs.build.stageLogic),
       models: digest({ models: config.models, endpoints: execution.endpoints, modelEndpoints: execution.modelEndpoints, roles: execution.roles ?? null, maximumOutputTokens: execution.maximumOutputTokens }),
       protocols: digest({ pins, overrides: definition.protocols.map((id) => config.promptOverrides[id] ?? null) }),
       policy: digest({ consensusPolicy: config.consensusPolicy, maxConsensusRounds: config.maxConsensusRounds, verification: config.verification, auditDepth: config.auditDepth, security: config.security, contextPolicies: config.contextPolicies, criticEnabled: inputs.criticEnabled,
@@ -272,8 +288,8 @@ async function auditStageIdentities(inputs: StageInputs): Promise<readonly { sta
         // Only when the run sets it, so the identity of a run that does not is what earlier builds computed.
         ...(execution.discoveryOutputReserveTokens === undefined ? {} : { discoveryOutputReserveTokens: execution.discoveryOutputReserveTokens }),
         // What the stages after discovery are sent and how often they check: a base audited under other settings,
-        // or by a build whose stages checked differently (stageLogic), is not reused.
-        estimatedBytesPerToken: execution.estimatedBytesPerToken ?? 1, stageEffort: execution.stageEffort ?? null, review: execution.review ?? null, stageLogic: STAGE_LOGIC }),
+        // or by a build whose stages checked differently, is not reused.
+        estimatedBytesPerToken: execution.estimatedBytesPerToken ?? 1, stageEffort: execution.stageEffort ?? null, review: execution.review ?? null }),
       upstream: digest(upstream),
     };
     const identity = digest({ stage: definition.stage, components });
@@ -397,11 +413,13 @@ export async function planIncrementalAudit(input: IncrementalPlanInput): Promise
       hotspots = rankHotspots(log).filter(({ path }) => changedSet.has(path)).map(({ path, rank, score }) => ({ path, rank, score }));
     } catch { hotspots = null; }
   }
-  const target = await auditStageIdentities({ config: input.config, repositoryDigest: identity.repositoryDigest, manifests: identity.manifests, criticEnabled: input.criticEnabled, pin: input.targetPin });
-  const prior = await auditStageIdentities({ config: baseConfig, repositoryDigest: baseContext.repositoryDigest, manifests: baseIdentity?.manifests ?? null, criticEnabled: baseContext.criticEnabled, pin: input.basePin });
+  const recorded = await recordedStageBuild(base);
+  const target = await auditStageIdentities({ build: CURRENT_BUILD, config: input.config, repositoryDigest: identity.repositoryDigest, manifests: identity.manifests, criticEnabled: input.criticEnabled, pin: input.targetPin });
+  const prior = recorded === null ? [] : await auditStageIdentities({ build: recorded, config: baseConfig, repositoryDigest: baseContext.repositoryDigest, manifests: baseIdentity?.manifests ?? null, criticEnabled: baseContext.criticEnabled, pin: input.basePin });
   const stages = target.map((stage): IncrementalStageDecision => {
     const before = prior.find((item) => item.stage === stage.stage);
-    const reasons = fallbackReasons.length > 0 ? ["full_audit_fallback"] : unfinished !== null ? [unfinished] : Object.entries(stage.components).filter(([name, value]) => before?.components[name] !== value).map(([name]) => `changed:${name}`);
+    const reasons = fallbackReasons.length > 0 ? ["full_audit_fallback"] : unfinished !== null ? [unfinished]
+      : before === undefined ? ["base_stage_build_unavailable"] : Object.entries(stage.components).filter(([name, value]) => before.components[name] !== value).map(([name]) => `changed:${name}`);
     return Object.freeze({ stage: stage.stage, decision: reasons.length === 0 ? "reuse" : "regenerate", reasons: Object.freeze(reasons), identity: stage.identity, baseIdentity: before?.identity ?? null });
   });
   const records = await baseUnitRecords(base);

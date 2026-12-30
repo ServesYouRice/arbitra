@@ -21,7 +21,7 @@ import { assertDiscoveryResumable } from "./model-discovery.js";
 import { listRunIds, RunStore, runsDirectoryOf, type ArtifactDescriptor, type StoredRunContext } from "./run-store.js";
 import { RunLeases, type RunOwner, type SeenOwner } from "./run-lease.js";
 import { ModelAuditPipeline, validateModelAudit, type AuditUnitOptions } from "./model-pipeline.js";
-import { captureSnapshotIdentity, INCREMENTAL_CONTRACT_KIND, incrementalReport, incrementalRequestOf, IncrementalSeed, planIncrementalAudit, readIncrementalArtifact, SNAPSHOT_IDENTITY_KIND, snapshotChanges, withIncrementalBase, type IncrementalContract, type SnapshotIdentity } from "./incremental-audit.js";
+import { captureSnapshotIdentity, INCREMENTAL_CONTRACT_KIND, incrementalReport, incrementalRequestOf, IncrementalSeed, planIncrementalAudit, readIncrementalArtifact, recordAuditStageBuild, SNAPSHOT_IDENTITY_KIND, snapshotChanges, withIncrementalBase, type IncrementalContract, type SnapshotIdentity } from "./incremental-audit.js";
 import type { TestSandbox } from "./test-sandbox.js";
 import type { HttpClient } from "@arbitra/providers/transport-contract.js";
 import type { PlanIR } from "@arbitra/schemas/plan.js";
@@ -391,6 +391,7 @@ export class Orchestrator {
     this.#claimNew(runId);
     try {
       await store.saveContext(storedContext);
+      if (validated.mode === "audit") await recordAuditStageBuild(store);
       await store.publish(SNAPSHOT_IDENTITY_KIND, identity);
       if (contract !== undefined) await store.publish(INCREMENTAL_CONTRACT_KIND, contract);
       await this.#recordVersions(store, cliVersions);
@@ -585,6 +586,7 @@ export class Orchestrator {
     this.#claimNew(runId);
     try {
       await store.saveContext({ ...original, replaySourceRunId: sourceRunId, consensusPolicy: overrides.consensusPolicy, maximumRounds: overrides.maximumRounds, criticEnabled: overrides.criticEnabled });
+      await recordAuditStageBuild(store);
       await store.publish(SNAPSHOT_IDENTITY_KIND, await captureSnapshotIdentity(snapshot, sourceContext.repositoryDigest, defaultGit));
       await this.#recordVersions(store, new Map());
       await store.publish("replay-source", { sourceRunId, overrides, ...(changes.configuration === undefined ? {} : { configurationReplaced: true }), ...(changes.repository === undefined ? {} : { repository }), reusedArtifacts: (await source.listArtifacts()).filter(({ kind }) => auditors.some(({ auditorId }) => kind === `findings-${auditorId}`)).map(({ artifactId, ref }) => ({ artifactId, hash: ref.hash })) });
