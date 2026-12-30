@@ -103,6 +103,7 @@ export type TransportErrorCode = "AUTH" | "INVALID_REQUEST" | "MALFORMED_RESPONS
 export type UsageEvidence = { readonly consumption: "none"; readonly rule: string } | { readonly consumption: "unknown" };
 export const USAGE_UNKNOWN: UsageEvidence = Object.freeze({ consumption: "unknown" });
 export function noUsage(rule: string): UsageEvidence { return Object.freeze({ consumption: "none", rule }); }
+export type TimeoutOrigin = "local" | "upstream";
 export class TransportError extends Error {
   constructor(
     readonly code: TransportErrorCode,
@@ -114,6 +115,8 @@ export class TransportError extends Error {
     readonly stream: StreamTrace | null = null,
     /** What the provider said an answer it billed but arbitra could not use had read and written; null when it did not say both. */
     readonly usage: TransportUsage | null = null,
+    /** Local stage, CLI or fetch deadlines. HTTP timeout responses explicitly identify the upstream. */
+    readonly timeoutOrigin: TimeoutOrigin | null = code === "TIMEOUT" ? "local" : null,
   ) { super(message); this.name = "TransportError"; }
 }
 /**
@@ -128,7 +131,7 @@ export interface StreamTrace {
 }
 /** The same failure with its stream's trace. A timeout says in its message what the stream showed, so the run's failed calls do. */
 export function withStreamTrace(error: TransportError, stream: StreamTrace): TransportError {
-  return new TransportError(error.code, error.code === "TIMEOUT" ? `${error.message}; ${streamSummary(stream)}` : error.message, error.retryable, error.retryAfterMs, error.evidence, stream, error.usage);
+  return new TransportError(error.code, error.code === "TIMEOUT" ? `${error.message}; ${streamSummary(stream)}` : error.message, error.retryable, error.retryAfterMs, error.evidence, stream, error.usage, error.timeoutOrigin);
 }
 /** "stream: no event in the 25.0 min it ran" or "stream: 48 events in 15.0 min, the last (assistant) 0.2 min before it stopped", with the end of stderr. */
 export function streamSummary(stream: StreamTrace): string {
@@ -145,11 +148,11 @@ export function leftProcessesRunning(error: unknown): error is TransportError {
 }
 /** The same failure, with its usage evidence stated. */
 export function withUsageEvidence(error: TransportError, evidence: UsageEvidence): TransportError {
-  return new TransportError(error.code, error.message, error.retryable, error.retryAfterMs, evidence, error.stream, error.usage);
+  return new TransportError(error.code, error.message, error.retryable, error.retryAfterMs, evidence, error.stream, error.usage, error.timeoutOrigin);
 }
 /** The same failure, with what its answer used. */
 export function withUsage(error: TransportError, usage: TransportUsage | null): TransportError {
-  return usage === null ? error : new TransportError(error.code, error.message, error.retryable, error.retryAfterMs, error.evidence, error.stream, usage);
+  return usage === null ? error : new TransportError(error.code, error.message, error.retryable, error.retryAfterMs, error.evidence, error.stream, usage, error.timeoutOrigin);
 }
 
 export interface TransportConfiguration {

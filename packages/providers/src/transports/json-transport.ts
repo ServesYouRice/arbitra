@@ -48,7 +48,7 @@ export class JsonProtocolTransport implements ProviderTransport {
     if (apiKey === undefined || apiKey.length === 0) throw new TransportError("AUTH", `Credential environment variable ${this.apiKeyEnvironmentName} is not set`, false, null, noUsage("credential_missing"));
     const redact = (text: string) => redactProviderText(text, apiKey);
     const sanitized = (error: TransportError) => new TransportError(error.code, redact(error.message), error.retryable,
-      error.retryAfterMs, error.evidence, error.stream, error.usage);
+      error.retryAfterMs, error.evidence, error.stream, error.usage, error.timeoutOrigin);
     let url: string; let body: unknown;
     try {
       url = new URL(typeof this.codec.path === "string" ? this.codec.path : this.codec.path(request), this.endpoint).toString();
@@ -150,7 +150,7 @@ function assertHttpSuccess(value: HttpResponse, credential: string): void {
     const header = Object.entries(value.headers).find(([name]) => name.toLowerCase() === "retry-after")?.[1];
     throw new TransportError("RATE_LIMIT", `Provider rate limit${suffix}`, true, retryAfterMilliseconds(header) ?? googleRetryDelay(value.body), noUsage("http_429_rate_limited"));
   }
-  if (value.status === 408 || value.status === 504) throw new TransportError("TIMEOUT", "Provider request timed out", true);
+  if (value.status === 408 || value.status === 504) throw new TransportError("TIMEOUT", "Provider request timed out", true, null, undefined, null, null, "upstream");
   if (value.status === 401 || value.status === 403) throw new TransportError("AUTH", `Provider rejected credentials${suffix}`, false, null, noUsage("http_auth_refused"));
   // Even a structured overload can come from a gateway after it forwarded the request.
   const refusedUnprocessed = [400, 404, 413, 422].includes(value.status);

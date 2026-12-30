@@ -137,7 +137,7 @@ export class CliTransport implements ProviderTransport {
         // runtime must charge the failed turn and approve and reserve the resend.
         if (leftProcessesRunning(error) || !(error instanceof TransportError) || error.retryable && error.code !== "MALFORMED_RESPONSE" || ["QUOTA", "CANCELLED", "TIMEOUT", "OUTPUT_LIMIT", "AUTH", "RATE_LIMIT", "INVALID_REQUEST"].includes(error.code)) throw error;
         if (error.evidence.consumption !== "none") {
-          throw new TransportError(error.code, error.message, true, error.retryAfterMs, error.evidence, error.stream, error.usage);
+          throw new TransportError(error.code, error.message, true, error.retryAfterMs, error.evidence, error.stream, error.usage, error.timeoutOrigin);
         }
       }
     }
@@ -227,7 +227,7 @@ export class CliTransport implements ProviderTransport {
       // Which CLI refused which model: a copy older than the model is refused like a plan without it.
       const refused = `CLI_MODEL_UNAVAILABLE: ${this.#support.displayName} refused the configured model`;
       const error = caught instanceof TransportError && caught.message.startsWith(refused)
-        ? new TransportError(caught.code, `CLI_MODEL_UNAVAILABLE: ${this.#support.displayName} ${version} (${executable.path}) refused ${request.modelId}${caught.message.slice(refused.length)}`, caught.retryable, caught.retryAfterMs, caught.evidence, caught.stream, caught.usage) : caught;
+        ? new TransportError(caught.code, `CLI_MODEL_UNAVAILABLE: ${this.#support.displayName} ${version} (${executable.path}) refused ${request.modelId}${caught.message.slice(refused.length)}`, caught.retryable, caught.retryAfterMs, caught.evidence, caught.stream, caught.usage, caught.timeoutOrigin) : caught;
       if (error instanceof TransportError && error.code === "QUOTA") {
         const now = this.#now();
         await this.#limits?.record({ transport: this.id, ...(sharedLimit?.() ? { shared: true } : this.#support.limitsPerModel === true ? { modelId: request.modelId } : {}), observedAt: now,

@@ -235,3 +235,21 @@ it("refuses filtered Chat before accepting partial JSON or dispatching tool call
   const budget = (await store.listArtifacts()).filter(({ kind }) => kind === "model-token-budget").at(-1);
   expect(JSON.parse((await store.readArtifact(budget?.artifactId ?? "")).content)).toMatchObject({ reservations: [{ usage: { inputTokens: 2, outputTokens: 3 } }] });
 });
+
+it.each([408, 504])("retries upstream HTTP %i without splitting the discovery unit", async (status) => {
+  const { create, send } = await fixture(10_000, 1);
+  send.mockResolvedValue({ status, headers: {}, body: {} });
+  await expect(create().invoke({ ...request(), splitOnTimeLimit: true })).rejects.toMatchObject({
+    name: "ProviderInvocationFailure", causeCode: "TIMEOUT", timeoutOrigin: "upstream", attempts: 2,
+  });
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it("splits a discovery unit when the local deadline expires", async () => {
+  const { create, send } = await fixture(10_000, 1);
+  send.mockImplementation(({ signal }) => new Promise((_resolve, reject) => {
+    signal.addEventListener("abort", () => reject(new Error("stopped")), { once: true });
+  }));
+  await expect(create().invoke({ ...request(), splitOnTimeLimit: true })).rejects.toMatchObject({ name: "ModelTimeLimitError" });
+  expect(send).toHaveBeenCalledTimes(1);
+});

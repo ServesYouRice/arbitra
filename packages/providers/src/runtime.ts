@@ -1,5 +1,5 @@
 import { providerErrorDetail } from "./transports/json-transport.js";
-import { leftProcessesRunning, TransportError, withStreamTrace, withUsage, type ProviderTransport, type StreamTrace, type TransportRequest, type TransportResponse } from "./transport-contract.js";
+import { leftProcessesRunning, TransportError, withStreamTrace, withUsage, type ProviderTransport, type TimeoutOrigin, type StreamTrace, type TransportRequest, type TransportResponse } from "./transport-contract.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { RateLimitScheduler, type SchedulerLease } from "./scheduler.js";
 import { ContinuationStateStore } from "./continuation/store.js";
@@ -72,7 +72,7 @@ export class ProviderBudgetSuspendedError extends Error {
 export class ProviderInvocationFailure extends Error {
   readonly degradedCompleteness = true;
   readonly resumable = true;
-  constructor(message: string, readonly attempts: number, readonly causeCode: string, readonly transportCode: string | null = null, options?: ErrorOptions) { super(message, options); this.name = "ProviderInvocationFailure"; }
+  constructor(message: string, readonly attempts: number, readonly causeCode: string, readonly transportCode: string | null = null, options?: ErrorOptions, readonly timeoutOrigin: TimeoutOrigin | null = null) { super(message, options); this.name = "ProviderInvocationFailure"; }
 }
 /** The code a transport leads its failure's message with (`CLI_MODEL_UNAVAILABLE: …`), or `HTTP_<status>` for `Provider HTTP <status>`. */
 function transportCode(error: TransportError): string | null {
@@ -95,7 +95,7 @@ export class ProviderUsageLimitError extends ProviderInvocationFailure {
  * 212 discovery calls ran past 15 minutes, and each was sent again whole.
  */
 export class ProviderTimeLimitError extends ProviderInvocationFailure {
-  constructor(message: string, attempts: number) { super(message, attempts, "TIMEOUT"); this.name = "ProviderTimeLimitError"; }
+  constructor(message: string, attempts: number) { super(message, attempts, "TIMEOUT", null, undefined, "local"); this.name = "ProviderTimeLimitError"; }
 }
 /**
  * A call the computer's sleep stopped: its last attempt lived through a suspend and then timed out or lost its stream,
@@ -104,7 +104,7 @@ export class ProviderTimeLimitError extends ProviderInvocationFailure {
  * naming a different provider each time, while the Mac slept with only short dark wakes.
  */
 export class HostSuspendedError extends ProviderInvocationFailure {
-  constructor(message: string, attempts: number, causeCode: string, readonly slept: HostSuspend) { super(message, attempts, causeCode); this.name = "HostSuspendedError"; }
+  constructor(message: string, attempts: number, causeCode: string, readonly slept: HostSuspend, origin: TimeoutOrigin | null = null) { super(message, attempts, causeCode, null, undefined, origin); this.name = "HostSuspendedError"; }
 }
 /**
  * How often a call is sent again, without counting an attempt, because a suspend cut it. Each waits for the computer
@@ -224,17 +224,17 @@ export class ProviderInvocationRuntime {
     if (code === "QUOTA") throw new ProviderUsageLimitError(`Provider ${context.providerId} reached its usage limit (${code}${detail}); the run pauses with its completed work kept and goes on when resumed after the reset.`, attempts, lastError instanceof TransportError ? lastError.retryAfterMs : null);
     if (cut && slept !== null) {
       throw new HostSuspendedError(`The computer slept from ${new Date(slept.from).toISOString()} to ${new Date(slept.to).toISOString()} while a call to ${context.providerId} was in flight, and the call could not finish across it (${code}${detail}). `
-        + `The sleep stopped it, not ${context.providerId}: keep the computer awake while the run works, then resume it; completed artifacts are preserved.`, attempts, code, slept);
+        + `The sleep stopped it, not ${context.providerId}: keep the computer awake while the run works, then resume it; completed artifacts are preserved.`, attempts, code, slept, lastError instanceof TransportError ? lastError.timeoutOrigin : null);
     }
     if (timeLimited(lastError, context)) throw new ProviderTimeLimitError(`Provider ${context.providerId}: the call ran past its time limit of ${context.timeoutMs} ms and stopped (${code}${detail}); it is not sent again, since its stage sends less work instead.`, attempts);
-    throw new ProviderInvocationFailure(`Provider ${context.providerId} failed after ${attempts} attempt${attempts === 1 ? "" : "s"} (${code}${detail}); completed artifacts are preserved and the run may resume with degraded completeness.`, attempts, code, lastError instanceof TransportError ? transportCode(lastError) : null);
+    throw new ProviderInvocationFailure(`Provider ${context.providerId} failed after ${attempts} attempt${attempts === 1 ? "" : "s"} (${code}${detail}); completed artifacts are preserved and the run may resume with degraded completeness.`, attempts, code, lastError instanceof TransportError ? transportCode(lastError) : null, undefined, lastError instanceof TransportError ? lastError.timeoutOrigin : null);
   }
 }
 
 /** A call that ran past its time limit and stopped, whose caller sends less work instead of sending it again. A send
  * still running after it was cancelled is not one: nothing starts beside it. */
 function timeLimited(error: unknown, context: ProviderInvocationContext): boolean {
-  return context.retryTimeouts === false && error instanceof TransportError && error.code === "TIMEOUT" && error.retryable;
+  return context.retryTimeouts === false && error instanceof TransportError && error.code === "TIMEOUT" && error.timeoutOrigin === "local" && error.retryable;
 }
 
 /**
