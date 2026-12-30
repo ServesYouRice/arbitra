@@ -450,3 +450,16 @@ it("reports affected surfaces for additions and edits without removals", async (
     { surfaceId: "src", paths: ["src/beta-util.ts", "src/beta.ts"], reasons: ["changed_file:src/beta-util.ts", "import:src/beta-util.ts->src/beta.ts", "manifest:src/beta-util.ts->package.json"] },
   ]);
 });
+
+it("matches non-ASCII hotspot paths in the incremental report", async () => {
+  const path = "src/café.ts";
+  const f = await fixture({ ...baseTree, [path]: "export const value = 1;" });
+  const orchestrator = f.orchestrator();
+  const base = await orchestrator.run(f.config);
+  expect(base.state).toBe("COMPLETED");
+  await f.write({ [path]: "export const value = 2;" });
+  await f.git("commit", "-qam", "fix value");
+  const run = await orchestrator.run(incremental(f.config, base.runId));
+  expect(run.state).toBe("COMPLETED");
+  expect((await orchestrator.incrementalReport(run.runId)).hotspots?.map(({ path }) => path)).toEqual([path]);
+});

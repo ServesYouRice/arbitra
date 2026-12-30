@@ -17,7 +17,7 @@ interface CommitRecord {
 }
 
 /**
- * Parses one `git log` result. The expected format is one record per commit:
+ * Ranks NUL-delimited Git output or legacy preflight snapshots framed as
  * RS + hash US author US ISO timestamp US subject US newline-delimited paths.
  */
 export function rankHotspots(gitLog: string): readonly Hotspot[] {
@@ -83,7 +83,33 @@ export function rankHotspots(gitLog: string): readonly Hotspot[] {
   })));
 }
 
+// --format=%x00%H%x00%an%x00%aI%x00%s --name-only -z
+// An empty field starts each header. Git prefixes only the first name with a newline.
+function parseNulLog(log: string): readonly CommitRecord[] {
+  const fields = log.split("\0");
+  if (fields.pop() !== "") throw new Error("INVALID_GIT_LOG_RECORD");
+  const commits: CommitRecord[] = [];
+  let i = 0;
+  while (i < fields.length) {
+    if (fields[i++] !== "") throw new Error("INVALID_GIT_LOG_RECORD");
+    const hash = fields[i++];
+    const author = fields[i++];
+    const timestamp = fields[i++];
+    const subject = fields[i++];
+    if (!hash || !author || !timestamp || subject === undefined) throw new Error("INVALID_GIT_LOG_RECORD");
+    const paths: string[] = [];
+    while (i < fields.length && fields[i] !== "") {
+      const name = fields[i++] ?? "";
+      if (!paths.length && (!name.startsWith("\n") || name.length === 1)) throw new Error("INVALID_GIT_LOG_RECORD");
+      paths.push(paths.length ? name : name.slice(1));
+    }
+    commits.push({ author, timestamp, subject, paths: Object.freeze(paths) });
+  }
+  return Object.freeze(commits);
+}
+
 export function parseGitLog(gitLog: string): readonly CommitRecord[] {
+  if (gitLog.includes("\0")) return parseNulLog(gitLog);
   return Object.freeze(gitLog.split("\u001e").flatMap((record) => {
     const trimmed = record.trim();
     if (trimmed.length === 0) return [];

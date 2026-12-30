@@ -392,7 +392,7 @@ export async function planIncrementalAudit(input: IncrementalPlanInput): Promise
   let hotspots: { path: string; rank: number; score: number }[] | null = null;
   if (identity.gitHead !== null) {
     try {
-      const log = await input.git.run(input.snapshot.root, ["log", "-n", "500", "--no-renames", "--format=%x1e%H%x1f%an%x1f%aI%x1f%s%x1f", "--name-only"]);
+      const log = await input.git.run(input.snapshot.root, ["log", "-n", "500", "--no-renames", "--format=%x00%H%x00%an%x00%aI%x00%s", "--name-only", "-z"]);
       const changedSet = new Set(changed);
       hotspots = rankHotspots(log).filter(({ path }) => changedSet.has(path)).map(({ path, rank, score }) => ({ path, rank, score }));
     } catch { hotspots = null; }
