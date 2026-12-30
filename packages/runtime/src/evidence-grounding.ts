@@ -42,21 +42,29 @@ export function anchorLineEvidence<T extends LineEvidence>(evidence: T, file: Sn
 function anchorIn<T extends LineEvidence>(evidence: T, file: Lines): T | null {
   const stated = evidence.endLine <= file.lines.length ? file.lines.slice(evidence.startLine - 1, evidence.endLine).join("\n") : null;
   if (stated === evidence.text) return evidence;
-  if (stated !== null && stated.normalize("NFC") === evidence.text.normalize("NFC")) return { ...evidence, text: stated };
+  const decoded = unframedQuote(evidence.text);
+  const spellings = new Set([evidence.text, decoded, decoded.replace(/\n$/u, "")].map((text) => text.normalize("NFC")));
+  if (stated !== null && spellings.has(stated.normalize("NFC"))) return { ...evidence, text: stated };
+
   const source = file.lines.map((line) => line.normalize("NFC"));
-  const decoded = evidence.text.replace(/&(?:quot|apos|lt|gt|amp);/gu, (entity) => entities[entity] ?? entity);
-  for (const text of [...new Set([evidence.text, decoded, decoded.replace(/\n$/u, "")].map((candidate) => candidate.normalize("NFC")))]) {
-    const lines = text.split("\n");
+  const ranges = new Map<string, { startLine: number; endLine: number; distance: number }>();
+  for (const text of spellings) {
     if (text.trim() === "") continue;
-    const starts: number[] = [];
+    const lines = text.split("\n");
     for (let start = 0; start + lines.length <= source.length; start += 1) {
-      if (Math.abs(start + 1 - evidence.startLine) <= MAXIMUM_ANCHOR_DISTANCE && lines.every((line, offset) => source[start + offset] === line)) starts.push(start + 1);
+      const distance = Math.abs(start + 1 - evidence.startLine);
+      if (distance > MAXIMUM_ANCHOR_DISTANCE || !lines.every((line, offset) => source[start + offset] === line)) continue;
+      const startLine = start + 1;
+      const endLine = start + lines.length;
+      ranges.set([startLine, endLine].join(":"), { startLine, endLine, distance });
     }
-    const nearest = Math.min(...starts.map((start) => Math.abs(start - evidence.startLine)));
-    const closest = starts.filter((start) => Math.abs(start - evidence.startLine) === nearest);
-    if (closest.length === 1 && closest[0] !== undefined) return { ...evidence, startLine: closest[0], endLine: closest[0] + lines.length - 1, text: file.lines.slice(closest[0] - 1, closest[0] - 1 + lines.length).join("\n") };
   }
-  return null;
+  const matches = [...ranges.values()];
+  const nearest = Math.min(...matches.map(({ distance }) => distance));
+  const closest = matches.filter(({ distance }) => distance === nearest);
+  if (closest.length !== 1 || closest[0] === undefined) return null;
+  const { startLine, endLine } = closest[0];
+  return { ...evidence, startLine, endLine, text: file.lines.slice(startLine - 1, endLine).join("\n") };
 }
 
 /** A shorter excerpt of a line reads as many lines do, so it does not say which one it quotes. */

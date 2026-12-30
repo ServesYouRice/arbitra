@@ -81,3 +81,12 @@ it("counts a quotation ending in a line break at the last line it may reach, and
   expect(widenToQuote({ startLine: 8, endLine: 12 }, "i\n", short)).toBeNull();
   expect(widenToQuote({ startLine: 8, endLine: 12 }, "target\ni", short)).toEqual({ startLine: 8, endLine: 10 });
 });
+
+it.each([
+  { lines: ["x < y", "x &lt; y"], stated: 1, expected: evidence(1, 1, "x < y") },
+  { lines: ["x < y", "x &lt; y"], stated: 2, expected: evidence(2, 2, "x &lt; y") },
+  { lines: ["x &lt; y", "-", "-", "x < y"], stated: 3, expected: evidence(4, 4, "x < y") },
+  { lines: ["x &lt; y", "-", "x < y"], stated: 2, expected: null },
+])("compares raw and decoded evidence around line $stated in $lines", ({ lines, stated, expected }) => {
+  expect(anchorLineEvidence(evidence(stated, stated, "x &lt; y"), { ...file, lines })).toEqual(expected);
+});
