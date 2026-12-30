@@ -1,3 +1,4 @@
+import { RUN_STATES } from "@arbitra/core/runner/events.js";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { RunConfig } from "@arbitra/schemas/config.js";
@@ -43,16 +44,35 @@ export function orchestratorCore(orchestrator: Orchestrator) {
     return orchestrator.configurations.validate(parsed);
   };
 
-  const completed = async (runId: string, state: string): Promise<CoreCommandResult> => {
-    if (state === "FAILED") {
-      // An operator rejection or a failed gate policy stops the graph, but it is a policy
-      // outcome rather than a system failure; report it exactly as the public gate does.
-      const gate = await orchestrator.gate(runId);
-      if (gate.reasons.some((reason) => reason.startsWith("checkpoint_rejected:") || reason.startsWith("gate_failed:"))) {
-        return { disposition: "failed", reasons: gate.reasons, value: { ...await orchestrator.status(runId), gateStatus: gate.gateStatus } };
+  const statePolicy = async (runId: string, recorded: string) => {
+    const state = RUN_STATES.find((candidate) => candidate === recorded);
+    const reasons = [`run_${recorded.toLowerCase()}`];
+    switch (state) {
+      case "COMPLETED": return { disposition: "passed", reasons: [] } as const;
+      case "FAILED": {
+        const gate = await orchestrator.gate(runId);
+        if (gate.reasons.some((reason) => reason.startsWith("checkpoint_rejected:") || reason.startsWith("gate_failed:"))) {
+          return { disposition: "failed", reasons: gate.reasons, gateStatus: gate.gateStatus } as const;
+        }
+        return { disposition: "system_failure", reasons } as const;
       }
+      case "CREATED": case "SNAPSHOTTED": case "PREFLIGHT_COMPLETE": case "DISCOVERY_RUNNING":
+      case "DISCOVERY_COMPLETE": case "CLUSTERED": case "PEER_REVIEW_RUNNING": case "CONSENSUS_PRELIMINARY":
+      case "VERIFYING": case "CONSENSUS_COMPLETE": case "PLANNING": case "PLAN_REVIEW": case "PLAN_REVISION":
+      case "COMPILED": case "BLOCKED": case "CANCELLED": case "SUSPENDED_BUDGET": case "SUSPENDED_RATE_LIMIT":
+        return { disposition: "suspended", reasons } as const;
+      case undefined: return { disposition: "system_failure", reasons } as const;
+      default: return state satisfies never;
     }
-    if (state !== "COMPLETED") return { disposition: ["BLOCKED", "CANCELLED", "SUSPENDED_BUDGET", "SUSPENDED_RATE_LIMIT"].includes(state) ? "suspended" : "system_failure", reasons: [`run_${state.toLowerCase()}`], value: await orchestrator.status(runId) };
+  };
+
+  const completed = async (runId: string, state: string): Promise<CoreCommandResult> => {
+    if (state !== "COMPLETED") {
+      const policy = await statePolicy(runId, state);
+      const resource = await orchestrator.status(runId);
+      return { disposition: policy.disposition, reasons: policy.reasons,
+        value: policy.disposition === "failed" ? { ...resource, gateStatus: policy.gateStatus } : resource };
+    }
     const gate = await orchestrator.gate(runId);
     return {
       disposition: gate.gateStatus === "passed" ? "passed" : "failed",
@@ -176,7 +196,8 @@ export function orchestratorCore(orchestrator: Orchestrator) {
 
     async status(runId: string): Promise<CoreCommandResult> {
       const resource = await orchestrator.status(runId);
-      return { disposition: resource.state === "COMPLETED" ? "passed" : "suspended", reasons: [], value: resource };
+      const { disposition, reasons } = await statePolicy(runId, resource.state);
+      return { disposition, reasons, value: resource };
     },
 
     async resume(runId: string): Promise<CoreCommandResult> {
