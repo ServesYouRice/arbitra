@@ -1,3 +1,4 @@
+import { requestCapacityError } from "@arbitra/providers/model-pool.js";
 import { callCostUsd, priceOf, PRICES_AS_OF, type TokenPrice } from "@arbitra/providers/pricing.js";
 import { ProviderBudgetSuspendedError, ProviderUsageLimitError } from "@arbitra/providers/runtime.js";
 import type { TransportUsage } from "@arbitra/providers/transport-contract.js";
@@ -47,7 +48,7 @@ export interface ModelRouteState {
 const EMPTY: ModelRouteState = Object.freeze({ schemaVersion: 1, pricesAsOf: PRICES_AS_OF, spentUsd: {}, unpricedCalls: {}, reservedUsd: {}, uncertainUsd: {}, out: {}, switches: [] });
 
 /** A call's size before it is sent: its input as estimated from its bytes, and its output ceiling. */
-export interface CallEstimate { readonly inputTokens: number; readonly outputTokens: number; readonly requestedProfile?: string }
+export interface CallEstimate { readonly inputTokens: number; readonly outputTokens: number; readonly requestedProfile?: string; readonly needsTools?: boolean }
 
 /** The requested profile already has its stage's ceiling. Only a fallback can lower it further. */
 export function routeCeiling(asked: boolean, maximum: number, profileLimit: number | null | undefined): number {
@@ -88,7 +89,7 @@ export class ModelRoutes {
   }
 
   /** The profile a call of `requested` goes to now. Throws, so the run pauses, when every profile it could go to is out. */
-  route(requested: string, effort?: string): Promise<string> { return this.#serial(() => this.#route(requested, effort)); }
+  route(requested: string, effort?: string, request?: CallEstimate): Promise<string> { return this.#serial(() => this.#route(requested, effort, request)); }
 
   /**
    * The profile a call of `requested` goes to now, with what is held for it there: a profile with a dollar limit takes
@@ -98,7 +99,7 @@ export class ModelRoutes {
   admit(requested: string, effort: string | undefined, call: CallEstimate): Promise<Admission> {
     const estimate = { requestedProfile: requested, ...call };
     return this.#serial(async () => {
-      const route = await this.#reachable(requested, new Set(), effort, estimate);
+      const route = await this.#reachable(requested, new Set(), effort, estimate, true);
       if (route === null) throw this.#paused(requested);
       return { route, heldUsd: await this.#hold(route, estimate) };
     });
@@ -121,18 +122,18 @@ export class ModelRoutes {
    * `waits` says the call may still wait (ModelActivities); or neither (null), and the run pauses: no fallback is left. A
    * subscription's near limit the call may not wait for again is switched from as a later one is.
    */
-  exhausted(profile: string, error: ProviderUsageLimitError, effort?: string, waits = true): Promise<AfterLimit> {
+  exhausted(profile: string, error: ProviderUsageLimitError, effort?: string, waits = true, request?: CallEstimate): Promise<AfterLimit> {
     return this.#serial(async (): Promise<AfterLimit> => {
       const state = await this.#load();
       // A concurrent local cap decision cannot supersede the provider's own refusal.
       const previous = state.out[profile];
-      if (previous !== undefined && previous.reason !== "cost_cap") { try { return { route: await this.#route(profile, effort) }; } catch { return null; } }
+      if (previous !== undefined && previous.reason !== "cost_cap") { try { return { route: await this.#route(profile, effort, request) }; } catch { return null; } }
       const subscription = this.#subscription(profile);
       if (waits && subscription && error.retryAfterMs !== null && error.retryAfterMs <= this.#wait) return "wait";
       const next = this.execution.fallbacks?.[profile];
       const resetsAt = subscription && error.retryAfterMs !== null ? new Date(this.now() + error.retryAfterMs).toISOString() : null;
       const reason = subscription ? "usage_limit" : "credit_out";
-      const target = next === undefined ? null : await this.#reachable(next, new Set([profile]));
+      const target = next === undefined ? null : await this.#reachable(next, new Set([profile]), undefined, request);
       if (target === null && previous === undefined) return null;
       await this.#switch(profile, target, { reason, until: resetsAt }, effort, error.message);
       return target === null ? null : { route: target };
@@ -195,8 +196,8 @@ export class ModelRoutes {
     return heldUsd;
   }
 
-  async #route(requested: string, effort?: string): Promise<string> {
-    const target = await this.#reachable(requested, new Set(), effort);
+  async #route(requested: string, effort?: string, request?: CallEstimate): Promise<string> {
+    const target = await this.#reachable(requested, new Set(), effort, request);
     if (target !== null) return target;
     throw this.#paused(requested);
   }
@@ -205,20 +206,32 @@ export class ModelRoutes {
    * The first profile from `id` along its fallbacks that is not out, or null. A profile back in reach (its limit has
    * reset, or a resume raised its cap) is taken again, and that is recorded. A profile met at its cap is put out here.
    */
-  async #reachable(id: string, seen: Set<string>, effort?: string, estimate?: CallEstimate): Promise<string | null> {
+  async #reachable(id: string, seen: Set<string>, effort?: string, request?: CallEstimate, admission = false): Promise<string | null> {
     let current = id;
     for (;;) {
       if (seen.has(current)) return null;
       seen.add(current);
-      const call = estimate === undefined ? 0 : this.#bound(current, estimate);
+      // Preliminary routing and usage-limit switches check suitability too,
+      // but only admission tests the estimated dollar hold.
+      const profile = this.config.models[current];
+      if (request !== undefined && current !== request.requestedProfile && profile !== undefined) {
+        const ceiling = routeCeiling(false, request.outputTokens, profile.limits.maxOutputTokens);
+        if (requestCapacityError(profile, request.inputTokens + ceiling, request.needsTools === true) !== null) {
+          const next = this.execution.fallbacks?.[current];
+          if (next === undefined) return null;
+          current = next;
+          continue;
+        }
+      }
+      const call = admission && request !== undefined ? this.#bound(current, request) : 0;
       const now = (await this.#load()).out[current];
       // A nested search has already visited its target. Return it directly
       // rather than walking the same chain again after recording the switch.
-      if (now === undefined) return this.#capReached(current, call) ? this.#capOut(current, effort, estimate, seen) : current;
+      if (now === undefined) return this.#capReached(current, call) ? this.#capOut(current, effort, request, seen, admission) : current;
       const back = now.reason === "usage_limit" && now.until !== null && this.now() >= Date.parse(now.until) || now.reason === "cost_cap" && !this.#capReached(current, call);
       if (back) {
         // A preliminary route check cannot tell whether the next request fits.
-        if (now.reason === "cost_cap" && estimate === undefined) return current;
+        if (now.reason === "cost_cap" && !admission) return current;
         const cap = this.execution.maximumCostUsd?.[current];
         const raised = now.capUsd !== undefined && cap !== undefined && cap > now.capUsd;
         await this.#back(current, now.reason === "usage_limit" ? "its usage limit has reset"
@@ -232,9 +245,9 @@ export class ModelRoutes {
   }
 
   /** The profile has met its cap: its work goes to its fallback, or nowhere and the run pauses at its next call. */
-  async #capOut(profile: string, effort?: string, estimate?: CallEstimate, seen = new Set([profile])): Promise<string | null> {
+  async #capOut(profile: string, effort?: string, request?: CallEstimate, seen = new Set([profile]), admission = false): Promise<string | null> {
     const next = this.execution.fallbacks?.[profile];
-    const target = next === undefined ? null : await this.#reachable(next, seen, effort, estimate);
+    const target = next === undefined ? null : await this.#reachable(next, seen, effort, request, admission);
     const capUsd = this.execution.maximumCostUsd?.[profile] ?? 0;
     await this.#switch(profile, target, { reason: "cost_cap", until: null, capUsd }, effort, `$${capUsd.toFixed(2)} cap`);
     return target;

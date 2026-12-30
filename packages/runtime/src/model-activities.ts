@@ -379,11 +379,11 @@ export class ModelActivities {
     const rates = inputBytesPerToken(this.#config);
     const estimatedInput = Math.ceil(Buffer.byteLength(JSON.stringify({ messages, tools: input.tools ?? [] }), "utf8") / (input.admittedAsRequired === true ? rates.required : rates.usual));
     const estimatedTokens = estimatedInput + maximumOutputTokens;
-    const estimate = { inputTokens: estimatedInput, outputTokens: maximumOutputTokens, requestedProfile: input.modelProfileId };
+    const estimate = { inputTokens: estimatedInput, outputTokens: maximumOutputTokens, requestedProfile: input.modelProfileId, needsTools: (input.tools?.length ?? 0) > 0 };
     // The profile that answers: the one the stage asked for, or its fallback once its account has run out or its dollar
     // limit could not take this call. A run whose profiles are all out pauses here, before anything is sent. What the
     // call could cost is held against a dollar limit until it is settled (ModelRoutes).
-    await this.#routes.route(input.modelProfileId, input.effort);
+    await this.#routes.route(input.modelProfileId, input.effort, estimate);
     // Record identity before spend so a failed or interrupted activity cannot be
     // resumed with a different prompt/profile under the same durable activity ID.
     const identity = await this.read(`${key}-input`) as { fingerprint?: unknown; protocol?: unknown; modelProfileId?: unknown; messages?: unknown; tools?: unknown } | null;
@@ -456,7 +456,7 @@ export class ModelActivities {
           const resetsAt = this.#clock.now() + (resetIn ?? 0);
           const reset = { resetsAt, until: resetsAt + AFTER_RESET_MS };
           if (!canWait && resetIn !== null) await this.#waits.extend(route, reset);
-          const next = await this.#routes.exhausted(route, error, input.effort, canWait);
+          const next = await this.#routes.exhausted(route, error, input.effort, canWait, estimate);
           if (next === null) throw waited.count === 0 ? error : new UsageLimitAfterWaitError(error, waited.ms);
           if (next !== "wait") { ({ route, heldUsd: held } = await this.#routes.admit(next.route, input.effort, estimate)); continue; }
           refusal = { ...reset, detail: error.message };

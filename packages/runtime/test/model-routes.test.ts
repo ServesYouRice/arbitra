@@ -839,3 +839,53 @@ it.each([
   else await expect(call).rejects.toBeInstanceOf(ProviderBudgetSuspendedError);
   expect(f.send).toHaveBeenCalledTimes(fits ? 1 : 0);
 });
+
+describe("fallback request compatibility", () => {
+  const tools = [{ name: "inspect", description: "Inspect", inputSchema: { type: "object" } }];
+  async function setup(reason: "window" | "tools", later: boolean) {
+    const f = await fixture({ fallbackWaitMs: 0, fallbacks: { "opus-cc": "opus-api", ...(later ? { "opus-api": "second-cc" } : {}) } }, undefined, later);
+    const api = f.config.models["opus-api"];
+    if (!api) throw new Error("FIXTURE_API_ABSENT");
+    const config = runConfigSchema.parse({ ...f.config, models: { ...f.config.models, "opus-api": { ...api,
+      limits: { ...api.limits, contextTokens: reason === "window" ? 100 : 100_000 },
+      supports: { ...api.supports, tools: reason !== "tools" },
+    } } });
+    f.cli.push({ quotaInMs: 600_000 }, { text: "ok" });
+    return { ...f, activities: new ModelActivities(f.store, config, f.options) };
+  }
+  it.each(["window", "tools"] as const)("preserves the original reset when the fallback lacks %s", async (reason) => {
+    const f = await setup(reason, false);
+    const input = { ...request("planner/large", "opus-cc"), messages: [{ role: "user" as const, content: "large ".repeat(500) }], tools };
+    await expect(f.activities.invoke(input)).rejects.toMatchObject({ name: "ProviderUsageLimitError", retryAfterMs: 600_000 });
+    expect(f.send).not.toHaveBeenCalled();
+    expect((await f.routes())?.out["opus-api"]).toBeUndefined();
+    await expect(f.activities.invoke(request("planner/small", "opus-api"))).resolves.toEqual({ answer: "api:planner/small" });
+    expect(f.send).toHaveBeenCalledTimes(1);
+  });
+  it.each(["window", "tools"] as const)("skips the incompatible %s and preserves the prompt", async (reason) => {
+    const f = await setup(reason, true);
+    const content = "unchanged ".repeat(300);
+    const input = { ...request("planner/chain", "opus-cc"), messages: [{ role: "user" as const, content }], tools };
+    await expect(f.activities.invoke(input)).resolves.toEqual({ answer: "cc:" + content });
+    expect(f.cliCalls).toEqual([content, content]);
+    expect(f.send).not.toHaveBeenCalled();
+    expect(await f.switches()).toMatchObject([{ from: "opus-cc", to: "second-cc" }]);
+    await expect(f.activities.invoke({ ...input, activityId: "planner/direct", modelProfileId: "opus-api" })).rejects.toThrow(
+      reason === "window" ? "MODEL_CONTEXT_LIMIT_EXCEEDED" : "MODEL_TOOLS_NOT_SUPPORTED");
+  });
+});
+
+it("checks the actual fallback ceiling and keeps the requested cap pause for a larger call", async () => {
+  const f = await fixture({ maximumCostUsd: { "opus-api": 0.000001 }, fallbacks: { "opus-api": "opus-cc" }, maximumOutputTokens: 2000 });
+  const backup = f.config.models["opus-cc"];
+  if (!backup) throw new Error("FIXTURE_PROFILE_ABSENT");
+  const config = runConfigSchema.parse({ ...f.config, models: { ...f.config.models, "opus-cc": {
+    ...backup, limits: { ...backup.limits, contextTokens: 200, maxOutputTokens: 10 },
+  } } });
+  const model = new ModelActivities(f.store, config, f.options);
+  await expect(model.invoke({ ...request("planner/large"), messages: [{ role: "user", content: "large ".repeat(500) }] })).rejects.toThrow("MODEL_COST_CAP_REACHED:opus-api");
+  expect(f.cliCalls).toHaveLength(0);
+  await expect(model.invoke(request("planner/small"))).resolves.toEqual({ answer: "cc:planner/small" });
+  expect(f.cliCalls).toEqual(["planner/small"]);
+  expect(f.send).not.toHaveBeenCalled();
+});

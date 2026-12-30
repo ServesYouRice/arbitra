@@ -12,6 +12,13 @@ export interface PoolModel {
   readonly profile: Pick<ModelProfile, "provider" | "transport" | "modelId" | "effort" | "limits" | "supports">;
 }
 
+/** Routing uses this same check before choosing a fallback. */
+export function requestCapacityError(profile: Pick<PoolModel["profile"], "limits" | "supports">, estimatedTokens: number, needsTools: boolean): string | null {
+  if (profile.limits.contextTokens !== null && estimatedTokens > profile.limits.contextTokens) return "MODEL_CONTEXT_LIMIT_EXCEEDED";
+  if (needsTools && !profile.supports.tools) return "MODEL_TOOLS_NOT_SUPPORTED";
+  return null;
+}
+
 export interface ModelInvocation {
   readonly activityId: string;
   readonly modelProfileId: string;
@@ -111,8 +118,8 @@ export class ModelPool {
     if (!Number.isSafeInteger(request.maximumOutputTokens) || request.maximumOutputTokens < 1) throw new Error("INVALID_MAXIMUM_OUTPUT_TOKENS");
     if (profile.limits.maxOutputTokens !== null && request.maximumOutputTokens > profile.limits.maxOutputTokens) throw new Error("MODEL_OUTPUT_LIMIT_EXCEEDED");
     if (invocation.estimatedTokens < request.maximumOutputTokens) throw new Error("OUTPUT_RESERVE_MISSING_FROM_ESTIMATE");
-    if (profile.limits.contextTokens !== null && invocation.estimatedTokens > profile.limits.contextTokens) throw new Error("MODEL_CONTEXT_LIMIT_EXCEEDED");
-    if ((request.tools?.length ?? 0) > 0 && !profile.supports.tools) throw new Error("MODEL_TOOLS_NOT_SUPPORTED");
+    const capacityError = requestCapacityError(profile, invocation.estimatedTokens, (request.tools?.length ?? 0) > 0);
+    if (capacityError !== null) throw new Error(capacityError);
     if (request.responseSchema !== undefined && !profile.supports.structuredOutput) throw new Error("MODEL_STRUCTURED_OUTPUT_NOT_SUPPORTED");
     const effort = invocation.effort === undefined ? null : resolveEffort(profile, invocation.effort);
     const binding = this.registry.binding(model.endpointId);
