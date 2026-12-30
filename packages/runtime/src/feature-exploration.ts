@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { featureExplorationSchema, requirementsContractSchema, type FeatureExploration } from "@arbitra/schemas/requirements.js";
 import { createHash } from "node:crypto";
 import type { RequirementsContract } from "@arbitra/workflow/nodes/requirements/index.js";
@@ -84,6 +85,7 @@ export async function exploreWithContext(requirements: RequirementsContract, sna
   await port.publish("exploration-batches", batches.map((requirementIds) => ({ activityId: request(requirementIds).activityId, requirementIds })));
   const parts: FeatureExploration[] = [];
   for (const batch of batches) parts.push(validateFeatureExploration(await port.call(request(batch)), requirements, snapshot));
+  separateSurfaceIds(parts);
   const union = (left: readonly string[], right: readonly string[]) => [...new Set([...left, ...right])];
   const surfaces = new Map<string, FeatureExploration["preflight"]["affectedSurfaces"][number]>();
   for (const surface of parts.flatMap(({ preflight }) => preflight.affectedSurfaces)) {
@@ -98,4 +100,57 @@ export async function exploreWithContext(requirements: RequirementsContract, sna
       migrationInvolvement: parts.some(({ preflight }) => preflight.migrationInvolvement), architectureBreadth: sum(({ preflight }) => preflight.architectureBreadth), testingComplexity: sum(({ preflight }) => preflight.testingComplexity) } }, requirements, snapshot);
   await port.publish("exploration-composition", { kind: "requirement_batches_merged_by_surface", batches: batches.length, surfaces: surfaces.size, metrics: "conservative_upper_bound_of_batch_metrics" });
   return merged;
+}
+
+// Group same-ID surfaces by connected paths before naming them. A later batch may
+// bridge several earlier groups, so allocate IDs only once every link is known.
+function separateSurfaceIds(parts: FeatureExploration[]): void {
+  type Surface = FeatureExploration["preflight"]["affectedSurfaces"][number];
+  const owners = new Map<string, Map<string, Surface>>();
+  const parents = new Map<Surface, Surface>();
+  const root = (surface: Surface): Surface => {
+    let group = surface;
+    while (parents.has(group)) group = parents.get(group) ?? group;
+    if (surface !== group) parents.set(surface, group);
+    return group;
+  };
+  for (const { preflight } of parts) for (const surface of preflight.affectedSurfaces) {
+    const paths = owners.get(surface.id) ?? new Map<string, Surface>();
+    owners.set(surface.id, paths);
+    for (const path of surface.paths) {
+      const key = posix.normalize(path.replaceAll("\\", "/"));
+      const prior = paths.get(key);
+      if (prior === undefined) paths.set(key, surface);
+      else {
+        const group = root(prior);
+        if (group !== surface) parents.set(group, surface);
+      }
+    }
+  }
+
+  const reserved = new Set(owners.keys());
+  const assigned = new Map<Surface, string>();
+  const suffixes = new Map<string, number>();
+  for (const part of parts) {
+    const renamed = new Map<string, string>();
+    for (const surface of part.preflight.affectedSurfaces) {
+      const group = root(surface);
+      let replacement = assigned.get(group);
+      if (replacement === undefined) {
+        let suffix = suffixes.get(surface.id) ?? 1;
+        replacement = surface.id;
+        if (suffix > 1) {
+          while (reserved.has(surface.id + "-" + suffix)) suffix++;
+          replacement = surface.id + "-" + suffix;
+        }
+        suffixes.set(surface.id, suffix + 1);
+        reserved.add(replacement);
+        assigned.set(group, replacement);
+      }
+      if (replacement === surface.id) continue;
+      renamed.set(surface.id, replacement);
+      surface.id = replacement;
+    }
+    for (const entry of part.evidence) entry.surfaceId = renamed.get(entry.surfaceId) ?? entry.surfaceId;
+  }
 }

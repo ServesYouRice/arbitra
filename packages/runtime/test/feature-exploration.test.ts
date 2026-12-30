@@ -110,3 +110,46 @@ it.each(["output", "input", "full", "singleton"] as const)("reconstructs explora
   expect(plans.at(-1)).toEqual(last);
   expect(sent).toEqual(calls);
 });
+
+async function exploreParts(parts: [string, string[]][]) {
+  const files = [...new Set(parts.flatMap(([, paths]) => paths))].map((path) => ({ path, lines: [path], byteLength: path.length, lineStartBytes: [0] }));
+  const ids = parts.map((_, i) => i === 0 ? "ASM" : "ACC-" + i);
+  const contract = { ...requirements, acceptance: ids.slice(1).map((id) => ({ id, assertion: id })) };
+  let next = 0;
+  const result = await exploreWithContext(contract, { ...snapshot, files }, {
+    async fits(stage) { return stage.activityId !== "exploration/full"; },
+    async publish() {},
+    async call() {
+      const part = parts[next];
+      const requirement = ids[next++];
+      if (!part || !requirement) throw new Error("Unexpected call");
+      const [id, paths] = part;
+      const value = exploration();
+      value.preflight.affectedSurfaces = [{ id, paths, riskCategories: [requirement], relevantTo: [requirement] }];
+      value.evidence = paths.map((path) => ({ surfaceId: id, path, startLine: 1, endLine: 1, text: path }));
+      return value;
+    },
+  }, 1);
+  return { ...result, routing: featureComplexityGate(contract, result.preflight) };
+}
+
+it("retains both sensitive surfaces when unrelated batches reuse an ID", async () => {
+  const result = await exploreParts([["s", ["a.ts"]], ["s", ["b.ts"]]]);
+  expect(result.preflight.securitySensitiveSurfaceCount).toBe(2);
+  expect(result.routing.targetedSurfaceIds).toEqual(["s", "s-2"]);
+  expect(result.evidence.map(({ path, surfaceId }) => [path, surfaceId])).toEqual([["a.ts", "s"], ["b.ts", "s-2"]]);
+});
+
+it("reserves IDs across all batches and keeps disjoint components stable", async () => {
+  const parts: [string, string[]][] = [["s", ["a"]], ["s", ["b"]], ["s", ["c"]], ["s-2", ["c"]], ["s", ["b", "d"]]];
+  const result = await exploreParts(parts);
+  expect(result.preflight.affectedSurfaces.map(({ id, paths }) => [id, paths])).toEqual([["s", ["a"]], ["s-3", ["b", "d"]], ["s-4", ["c"]], ["s-2", ["c"]]]);
+  expect(result.evidence.map(({ surfaceId }) => surfaceId)).toEqual(["s", "s-3", "s-4", "s-2", "s-3"]);
+  expect(await exploreParts(parts)).toEqual(result);
+});
+
+it("joins all same-ID components connected by a later batch in input order", async () => {
+  const result = await exploreParts([["s", ["a"]], ["s", ["b"]], ["s", ["b", "a"]]]);
+  expect(result.preflight.affectedSurfaces).toEqual([{ id: "s", paths: ["a", "b"], relevantTo: ["ASM", "ACC-1", "ACC-2"], riskCategories: ["ASM", "ACC-1", "ACC-2"] }]);
+  expect(result.preflight.securitySensitiveSurfaceCount).toBe(1);
+});
