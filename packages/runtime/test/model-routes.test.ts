@@ -10,7 +10,7 @@ import { ProviderBudgetSuspendedError, ProviderInvocationFailure, ProviderUsageL
 import type { TransportFactory } from "@arbitra/providers/registry.js";
 import { redactSecrets } from "@arbitra/security/redaction";
 import { FINDER_LEFT_OUT, MAXIMUM_LIMIT_WAITS, ModelActivities, UsageLimitAfterWaitError } from "../src/model-activities.js";
-import type { WaitClock } from "../src/limit-waits.js";
+import { LimitWaits, type WaitClock } from "../src/limit-waits.js";
 import { leftUsd } from "../src/dollar-limit.js";
 import { MODEL_ROUTES_KIND, type ModelRouteState } from "../src/model-routes.js";
 import { RunStore } from "../src/run-store.js";
@@ -27,7 +27,7 @@ const PRICED_USAGE = { input_tokens: 100_000, cache_creation_input_tokens: 200_0
 const CUT_STREAM = [{ type: "message_start", message: { id: "msg-0", usage: { input_tokens: 1_000, output_tokens: 1 } } }, { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }];
 
 /** A reply of the stand-in CLI: an answer, or its usage limit resetting in `quotaInMs` (null: no reset given), with `detail` in its words. */
-type CliReply = { readonly text: string } | { readonly quotaInMs: number | null; readonly detail?: string };
+type CliReply = { readonly text: string } | { readonly quotaInMs: number | null; readonly gate?: Promise<void>; readonly detail?: string };
 
 /**
  * Opus 5.5 two ways: through an API key (`opus-api`, the Anthropic Messages API answered by `send`) and through Claude
@@ -67,6 +67,7 @@ async function fixture(execution: Record<string, unknown> = {}, root?: string, e
     cliCalls.push(user);
     const reply = cli.length > 1 ? cli.shift() : cli[0];
     if (reply !== undefined && "quotaInMs" in reply) {
+      if (reply.gate !== undefined) await reply.gate;
       throw new TransportError("QUOTA", `CLI_USAGE_LIMIT_REACHED: the Claude Code subscription's usage allowance is exhausted${reply.quotaInMs === null ? "" : ` until ${new Date(Date.now() + reply.quotaInMs).toISOString()}`}${reply.detail === undefined ? "" : `: ${reply.detail}`}`, false, reply.quotaInMs);
     }
     return { text: JSON.stringify({ answer: `cc:${user}` }), structured: null, toolCalls: [], refusal: null, usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 },
@@ -543,4 +544,65 @@ it.each([null, 300, 600])("preserves the earliest subscription reset with a capp
       expect(f.send).toHaveBeenCalledTimes(1);
     }
   } finally { vi.useRealTimers(); }
+});
+
+it.each([true, false])("honours two extensions of a shared reset and cancellation=%s", async (cancel) => {
+  const clock = new FakeWaitClock(0);
+  const events: string[] = [];
+  const waits = new LimitWaits({ runId: "test", async appendEvent(event: { t: string }) { events.push(event.t); } } as unknown as RunStore, clock);
+  const sent: number[] = [];
+  const first = new AbortController();
+  const start = async (until: number, controller = new AbortController(), profile = "shared") => {
+    const ended = await waits.wait(profile, { until, resetsAt: until - 1000, detail: "" }, { cancelled: controller.signal, leftOut: new AbortController().signal });
+    if (ended.outcome === "went_on") sent.push(clock.now());
+    return ended.outcome;
+  };
+  const a = start(5000, first);
+  await Promise.resolve();
+  const b = start(10000);
+  const independent = start(2000, undefined, "other");
+  await Promise.resolve();
+  clock.advance(2000);
+  await independent;
+  clock.advance(3000);
+  await Promise.resolve();
+  expect(clock.pending).toEqual([5000, 5000]);
+  if (cancel) { first.abort(); expect(await a).toBe("cancelled"); }
+  const c = start(10500);
+  const d = start(7000);
+  await Promise.resolve();
+  clock.advance(5000);
+  await Promise.resolve();
+  expect(sent).toEqual([2000]);
+  expect(waits.pending("shared")?.until).toBe(10500);
+  clock.advance(500);
+  await Promise.all([a, b, c, d]);
+  expect(sent).toEqual(cancel ? [2000, 10500, 10500, 10500] : [2000, 10500, 10500, 10500, 10500]);
+  expect(events.filter((event) => event === "model_wait_ended")).toHaveLength(2);
+  expect(waits.pending("shared")).toBeUndefined();
+});
+
+it("routes an existing waiter to fallback when a concurrent reset exceeds its wait allowance", async () => {
+  const f = await fixture({ fallbacks: { "opus-cc": "opus-api" }, fallbackWaitMs: 10 * 60_000 });
+  const clock = new FakeWaitClock();
+  const activities = f.create(clock);
+  const gate = () => {
+    let release!: () => void;
+    const promise = new Promise<void>((resolve) => { release = resolve; });
+    return { promise, release };
+  };
+  const first = gate();
+  const second = gate();
+  f.cli.push({ quotaInMs: 2 * 60_000, gate: first.promise }, { quotaInMs: 20 * 60_000, gate: second.promise }, { text: "unused" });
+  const a = activities.invoke(request("a", "opus-cc"));
+  await vi.waitFor(() => expect(f.cliCalls).toEqual(["a"]));
+  const b = activities.invoke(request("b", "opus-cc"));
+  await vi.waitFor(() => expect(f.cliCalls).toEqual(["a", "b"]));
+  first.release();
+  await vi.waitFor(() => expect(clock.pending).toEqual([3 * 60_000]));
+  second.release();
+  expect(await b).toEqual({ answer: "api:b" });
+  clock.advance(3 * 60_000);
+  expect(await a).toEqual({ answer: "api:a" });
+  expect(f.cliCalls).toEqual(["a", "b"]);
 });

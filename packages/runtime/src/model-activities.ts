@@ -394,10 +394,21 @@ export class ModelActivities {
       // wait counts toward neither its time limit nor its retries, which start afresh with each send. Observed live (a
       // real-project audit, November 21, 2026): Sol met Codex's five-hour limit seven minutes before its reset, its
       // discovery failed, and Sol sat idle for two hours until Opus's discovery ended and the run could pause and resume.
+      let refusal: (LimitReset & { detail: string }) | undefined;
       for (;;) {
-        const pending = waited.count === 0 ? this.#waits.pending(route) : undefined;
-        if (pending !== undefined && this.#mayWait(waited, pending.resetsAt - this.#clock.now())) { await this.#waitForReset(input, route, pending, "", waited); continue; }
-        try { result = await this.#send(input, messages, route, estimatedTokens, maximumOutputTokens, fingerprint, key, beforeResend); break; }
+        try {
+          const pending = refusal ?? this.#waits.pending(route);
+          if (pending !== undefined) {
+            const delay = Math.max(0, pending.resetsAt - this.#clock.now());
+            if (!this.#mayWait(waited, delay)) throw new ProviderUsageLimitError("Profile is waiting for its usage limit to reset.", 0, delay);
+            const detail = refusal?.detail ?? "";
+            refusal = undefined;
+            await this.#waitForReset(input, route, pending, detail, waited);
+            continue;
+          }
+          result = await this.#send(input, messages, route, estimatedTokens, maximumOutputTokens, fingerprint, key, beforeResend);
+          break;
+        }
         catch (error) {
           // The dollar limit has no room for another try: the call goes to the fallback, or the run pauses here.
           if (error instanceof NoRoomForTryError && !input.signal.aborted) { ({ route, heldUsd: held } = await this.#routes.admit(input.modelProfileId, input.effort, estimate)); continue; }
@@ -407,11 +418,14 @@ export class ModelActivities {
           await this.#routes.release(route, held);
           held = 0;
           const resetIn = error.retryAfterMs;
-          const next = await this.#routes.exhausted(route, error, input.effort, resetIn !== null && this.#mayWait(waited, resetIn));
+          const canWait = resetIn !== null && this.#mayWait(waited, resetIn);
+          const resetsAt = this.#clock.now() + (resetIn ?? 0);
+          const reset = { resetsAt, until: resetsAt + AFTER_RESET_MS };
+          if (!canWait && resetIn !== null) await this.#waits.extend(route, reset);
+          const next = await this.#routes.exhausted(route, error, input.effort, canWait);
           if (next === null) throw waited.count === 0 ? error : new UsageLimitAfterWaitError(error, waited.ms);
           if (next !== "wait") { ({ route, heldUsd: held } = await this.#routes.admit(next.route, input.effort, estimate)); continue; }
-          const now = this.#clock.now();
-          await this.#waitForReset(input, route, { resetsAt: now + (resetIn ?? 0), until: now + (resetIn ?? 0) + AFTER_RESET_MS }, error.message, waited);
+          refusal = { ...reset, detail: error.message };
         }
       }
       await settle();
@@ -531,10 +545,12 @@ export class ModelActivities {
    * or as left out, and is not sent.
    */
   async #waitForReset(input: ModelActivityRequest<unknown>, route: string, reset: LimitReset, detail: string, waited: Waited): Promise<void> {
-    const resetIn = Math.max(0, reset.resetsAt - this.#clock.now());
-    const ended = await this.#waits.wait(route, { ...reset, detail }, { cancelled: input.signal, leftOut: this.#leavingSignal(input.modelProfileId) });
-    waited.count += 1; waited.resetsMs += resetIn; waited.ms += ended.waitedMs;
+    const started = this.#clock.now();
+    const maximumResetAt = started + this.#wait - waited.resetsMs;
+    const ended = await this.#waits.wait(route, { ...reset, detail }, { maximumResetAt, cancelled: input.signal, leftOut: this.#leavingSignal(input.modelProfileId) });
+    waited.count += 1; waited.resetsMs += Math.max(0, ended.resetsAt - started); waited.ms += ended.waitedMs;
     if (ended.outcome === "cancelled") throw new ProviderInvocationFailure("Provider request cancelled while it waited for its usage limit to reset", 0, "CANCELLED");
+    if (ended.outcome === "went_on" && ended.resetsAt > maximumResetAt) throw new ProviderUsageLimitError("Extended usage reset exceeds the wait allowance.", 0, Math.max(0, ended.resetsAt - this.#clock.now()));
     if (ended.outcome === "left_out") throw new ProviderInvocationFailure(`${FINDER_LEFT_OUT}: ${input.modelProfileId} was left out of the run`, 0, "LEFT_OUT", FINDER_LEFT_OUT);
   }
 

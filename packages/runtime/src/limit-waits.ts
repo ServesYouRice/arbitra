@@ -26,13 +26,7 @@ export const SYSTEM_WAIT_CLOCK: WaitClock = Object.freeze({
 export interface LimitReset { readonly resetsAt: number; readonly until: number }
 
 /** How one call's wait ended, and how long it waited. */
-export interface WaitOutcome { readonly outcome: ModelWaitOutcome; readonly waitedMs: number }
-
-/**
- * A later reset is recorded again when it is more than this much later: calls refused together reckon the same reset
- * from the provider's time a few milliseconds apart.
- */
-const SAME_RESET_MS = 1_000;
+export interface WaitOutcome { readonly outcome: ModelWaitOutcome; readonly waitedMs: number; readonly resetsAt: number }
 
 /**
  * The calls of each model profile that wait in place for its subscription's usage limit to reset (ModelActivities), as
@@ -47,6 +41,15 @@ export class LimitWaits {
 
   constructor(private readonly store: RunStore, private readonly clock: WaitClock) {}
 
+  /** A refusal beyond the reporting call's allowance can still extend an existing wait. */
+  async extend(profile: string, reset: LimitReset): Promise<void> {
+    const wait = this.#waits.get(profile);
+    if (wait === undefined || reset.until <= wait.until) return;
+    wait.until = reset.until;
+    wait.resetsAt = reset.resetsAt;
+    await this.store.appendEvent({ t: "model_waiting", runId: this.store.runId, profile, resetsAt: iso(reset.resetsAt), until: iso(reset.until) }, "expensive");
+  }
+
   /** The reset the calls of `profile` wait for now; undefined when none waits, or the wait is over. */
   pending(profile: string): LimitReset | undefined {
     const wait = this.#waits.get(profile);
@@ -59,10 +62,10 @@ export class LimitWaits {
    * outcome; a failure to record the wait fails the call. `room` aborts when the limit has room before its reset, and the
    * call goes on. `ended` names the outcome `leftOut` ends the wait with, when that is not a finder left out (FinderWaits).
    */
-  async wait(profile: string, reset: LimitReset & { readonly detail: string }, signals: { readonly cancelled: AbortSignal; readonly leftOut: AbortSignal; readonly room?: AbortSignal; readonly ended?: () => ModelWaitOutcome }): Promise<WaitOutcome> {
+  async wait(profile: string, reset: LimitReset & { readonly detail: string }, signals: { readonly cancelled: AbortSignal; readonly leftOut: AbortSignal; readonly maximumResetAt?: number; readonly room?: AbortSignal; readonly ended?: () => ModelWaitOutcome }): Promise<WaitOutcome> {
     const started = this.clock.now();
     let wait = this.#waits.get(profile);
-    const announce = wait === undefined || reset.until > wait.until + SAME_RESET_MS;
+    const announce = wait === undefined || reset.until > wait.until;
     if (wait === undefined) { wait = { resetsAt: reset.resetsAt, until: reset.until, calls: 0 }; this.#waits.set(profile, wait); }
     else if (announce) { wait.resetsAt = reset.resetsAt; wait.until = reset.until; }
     wait.calls += 1;
@@ -72,7 +75,16 @@ export class LimitWaits {
         const detail = redactSecrets(reset.detail).text.slice(0, 300);
         await this.store.appendEvent({ t: "model_waiting", runId: this.store.runId, profile, resetsAt: iso(reset.resetsAt), until: iso(reset.until), ...(detail === "" ? {} : { detail }) }, "expensive");
       }
-      try { await this.clock.sleep(Math.max(0, reset.until - this.clock.now()), AbortSignal.any([signals.cancelled, signals.leftOut, ...(signals.room === undefined ? [] : [signals.room])])); outcome = "went_on"; }
+      try {
+        const signal = AbortSignal.any([signals.cancelled, signals.leftOut, ...(signals.room === undefined ? [] : [signals.room])]);
+        for (;;) {
+          signal.throwIfAborted();
+          const remaining = wait.until - this.clock.now();
+          if (remaining <= 0 || (signals.maximumResetAt !== undefined && wait.resetsAt > signals.maximumResetAt)) break;
+          await this.clock.sleep(remaining, signal);
+        }
+        outcome = "went_on";
+      }
       catch (error) {
         if (signals.cancelled.aborted) outcome = "cancelled";
         else if (signals.leftOut.aborted) outcome = signals.ended?.() ?? "left_out";
@@ -89,7 +101,7 @@ export class LimitWaits {
         await (outcome === "went_on" ? ended : ended.catch(() => undefined));
       }
     }
-    return { outcome, waitedMs: Math.max(0, this.clock.now() - started) };
+    return { outcome, resetsAt: wait.resetsAt, waitedMs: Math.max(0, this.clock.now() - started) };
   }
 }
 
