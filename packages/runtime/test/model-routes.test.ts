@@ -1,3 +1,4 @@
+import { providerExecutionSchema } from "@arbitra/schemas/provider-execution.js";
 import { readFailure } from "../src/failure-kinds.js";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -11,8 +12,8 @@ import type { TransportFactory } from "@arbitra/providers/registry.js";
 import { redactSecrets } from "@arbitra/security/redaction";
 import { FINDER_LEFT_OUT, MAXIMUM_LIMIT_WAITS, ModelActivities, UsageLimitAfterWaitError } from "../src/model-activities.js";
 import { LimitWaits, type WaitClock } from "../src/limit-waits.js";
-import { leftUsd } from "../src/dollar-limit.js";
-import { MODEL_ROUTES_KIND, type ModelRouteState } from "../src/model-routes.js";
+import { committedUsd, leftUsd } from "../src/dollar-limit.js";
+import { MODEL_ROUTES_KIND, ModelRoutes, type ModelRouteState } from "../src/model-routes.js";
 import { RunStore } from "../src/run-store.js";
 import { loadActivityTraces } from "@arbitra/persistence/trace.js";
 import { FakeWaitClock } from "./wait-clock.js";
@@ -88,7 +89,7 @@ async function fixture(execution: Record<string, unknown> = {}, root?: string, e
   const answer = async (activityId: string) => await recorded(activityId) as { replayIdentity: string; answeredBy?: string; value: unknown } | null;
   const switches = async () => (await store.loadEvents()).filter((event) => event.t === "model_route_switched");
   const waits = async () => (await store.loadEvents()).filter((event) => event.t === "model_waiting" || event.t === "model_wait_ended");
-  return { directory, store, send, cli, cliCalls, create, routes, answer, recorded, switches, waits, setApiOut: (value: boolean) => { apiOut = value; },
+  return { directory, store, config, send, cli, cliCalls, create, routes, answer, recorded, switches, waits, setApiOut: (value: boolean) => { apiOut = value; },
     setApiUsage: (value: Record<string, number> | null) => { apiUsage = value; }, setApiDelay: (ms: number) => { apiDelayMs = ms; } };
 }
 
@@ -605,4 +606,43 @@ it("routes an existing waiter to fallback when a concurrent reset exceeds its wa
   clock.advance(3 * 60_000);
   expect(await a).toEqual({ answer: "api:a" });
   expect(f.cliCalls).toEqual(["a", "b"]);
+});
+
+describe("route publication failures", () => {
+  const profile = "opus-api";
+  const estimate = { inputTokens: 1000, outputTokens: 30000 };
+  const setup = async () => {
+    const f = await fixture({ maximumCostUsd: { [profile]: 1 } });
+    const create = () => new ModelRoutes(f.store, f.config, providerExecutionSchema.parse(f.config.workflow["modelExecution"]));
+    const failure = new Error("one failed publication");
+    const fail = () => vi.spyOn(f.store, "publish").mockRejectedValueOnce(failure);
+    return { ...f, create, failure, fail };
+  };
+
+  it.each(["admit", "readmit"])("drops only an unsaved %s hold across later saves and restart", async (operation) => {
+    const f = await setup();
+    const routes = f.create();
+    const other = await routes.admit(profile, undefined, { inputTokens: 1, outputTokens: 1000 });
+    f.fail();
+    await expect(operation === "admit" ? routes.admit(profile, undefined, estimate) : routes.readmit(profile, estimate)).rejects.toBe(f.failure);
+    expect.soft(committedUsd(await routes.state(), profile)).toBe(other.heldUsd);
+    const next = await routes.admit(profile, undefined, estimate);
+    await routes.release(profile, next.heldUsd);
+    expect(committedUsd(await f.create().state(), profile)).toBeCloseTo(other.heldUsd);
+    expect(await f.switches()).toEqual([]);
+  });
+
+  it.each(["release", "small charge", "large charge", "unknown charge"])("keeps counted spend after failed %s", async (operation) => {
+    const f = await setup();
+    const routes = f.create();
+    const { heldUsd } = await routes.admit(profile, undefined, estimate);
+    const usage = operation === "unknown charge" ? null : { inputTokens: 1000, outputTokens: operation === "large charge" ? 40000 : 100, cacheReadTokens: 0, cacheWriteTokens: 0 };
+    f.fail();
+    await expect(operation === "release" ? routes.release(profile, heldUsd) : routes.charge(profile, usage, undefined, heldUsd)).rejects.toBe(f.failure);
+    const state = await routes.state();
+    expect(committedUsd(state, profile)).toBeGreaterThanOrEqual(heldUsd);
+    if (operation === "large charge") expect(state.spentUsd[profile]).toBeCloseTo(0.804);
+    if (operation === "small charge") expect(state.spentUsd[profile]).toBeCloseTo(0.006);
+    expect(committedUsd(await f.create().state(), profile)).toBeGreaterThanOrEqual(heldUsd);
+  });
 });

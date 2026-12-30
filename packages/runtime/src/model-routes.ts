@@ -106,7 +106,7 @@ export class ModelRoutes {
   /** Lets go of what was held for a call that provably used nothing (refused before it was answered). */
   release(profile: string, heldUsd: number): Promise<void> {
     if (heldUsd <= 0) return Promise.resolve();
-    return this.#serial(async () => { const state = await this.#load(); await this.#save({ ...state, reservedUsd: add(state.reservedUsd, profile, -heldUsd) }); });
+    return this.#serial(async () => { const state = await this.#load(); await this.#save({ ...state, reservedUsd: add(state.reservedUsd, profile, -heldUsd) }, state); });
   }
 
   /**
@@ -163,7 +163,12 @@ export class ModelRoutes {
       const unpricedCalls = cost === null ? { ...state.unpricedCalls, [profile]: (state.unpricedCalls[profile] ?? 0) + 1 } : state.unpricedCalls;
       const reservedUsd = heldUsd > 0 ? add(state.reservedUsd, profile, -heldUsd) : state.reservedUsd ?? {};
       const uncertainUsd = cost === null && heldUsd > 0 ? add(state.uncertainUsd, profile, heldUsd) : state.uncertainUsd ?? {};
-      await this.#save({ ...state, spentUsd, unpricedCalls, reservedUsd, uncertainUsd });
+      const charged = { ...state, spentUsd, unpricedCalls, reservedUsd, uncertainUsd };
+      // A failed write cannot undo a charge. Until settlement is durable, count at
+      // least the original hold, with only the difference classified as uncertain.
+      await this.#save(charged, cost !== null && cost < heldUsd
+        ? { ...charged, uncertainUsd: add(uncertainUsd, profile, heldUsd - cost) }
+        : charged);
       // The cap is met by this call: the next ones go to the fallback, or the run pauses at the next call.
       if (state.out[profile] === undefined && this.#capReached(profile)) await this.#capOut(profile, effort);
       return cost;
@@ -176,7 +181,11 @@ export class ModelRoutes {
   /** Holds what a call could cost on a profile with a dollar limit; 0 on one without. */
   async #hold(profile: string, estimate: CallEstimate): Promise<number> {
     const heldUsd = this.execution.maximumCostUsd?.[profile] === undefined ? 0 : this.#bound(profile, estimate);
-    if (heldUsd > 0) { const state = await this.#load(); await this.#save({ ...state, reservedUsd: add(state.reservedUsd, profile, heldUsd) }); }
+    if (heldUsd > 0) {
+      const state = await this.#load();
+      // A rejected admission never hands the caller a hold it could release.
+      await this.#save({ ...state, reservedUsd: add(state.reservedUsd, profile, heldUsd) }, state);
+    }
     return heldUsd;
   }
 
@@ -296,9 +305,10 @@ export class ModelRoutes {
     return this.#state;
   }
 
-  async #save(next: ModelRouteState): Promise<void> {
+  async #save(next: ModelRouteState, onFailure: ModelRouteState = next): Promise<void> {
+    try { await this.store.publish(MODEL_ROUTES_KIND, next); }
+    catch (error) { this.#state = onFailure; throw error; }
     this.#state = next;
-    await this.store.publish(MODEL_ROUTES_KIND, next);
   }
 
   #serial<T>(work: () => Promise<T>): Promise<T> {
