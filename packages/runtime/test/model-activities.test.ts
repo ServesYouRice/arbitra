@@ -352,3 +352,24 @@ it.each([8, 64])("does not copy the artifact map or enumerate descriptors for ac
   expect(listed.at(-1)).toBe(descriptor);
   expect((await store.listArtifacts()).at(-1)?.kind).toBe("bulk-0");
 });
+
+it("bounds JSON parsing and surplus-closer scans across unmatched opening lines", () => {
+  const work = [256, 512].map(lines => {
+    const text = "[\n".repeat(lines);
+    const parse = vi.spyOn(JSON, "parse");
+    const scan = vi.spyOn(String.prototype, "trimStart");
+    try {
+      expect(() => parsePromptJson(text)).toThrow("MODEL_ACTIVITY_INVALID_JSON");
+      return parse.mock.calls.reduce((sum, [candidate]) => sum + candidate.length, 0)
+        + scan.mock.contexts.reduce<number>((sum, candidate) => sum + String(candidate).length, 0);
+    } finally { parse.mockRestore(); scan.mockRestore(); }
+  });
+  expect(work[0]).toBeLessThanOrEqual(64 * 512);
+  expect(work[1]).toBeLessThanOrEqual(64 * 1024);
+  expect(work[1]).toBeLessThanOrEqual(2.2 * (work[0] ?? 0));
+});
+
+it("keeps the first recoverable document after bracketed prose and unmatched quotes", () => {
+  const prose = '[notes "unfinished\n'.repeat(12);
+  expect(parsePromptJson(prose + '[\n{"answer":"ok"}\n]]')).toEqual([{ answer: "ok" }]);
+});

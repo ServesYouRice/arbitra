@@ -754,7 +754,16 @@ function hash(value: unknown): string { return createHash("sha256").update(JSON.
  * was sent back, and the eight repairs read 0.9M tokens.
  */
 export function parsePromptJson(text: string): unknown {
-  const attempt = (candidate: string): { value: unknown } | null => { try { return { value: JSON.parse(candidate) as unknown }; } catch { return withoutSurplusClosers(candidate); } };
+  // A new line can start a document even inside an earlier candidate's unclosed
+  // string. Keep independent scans in the original order, but bound their total
+  // input, including the surplus-closer pass and its possible prefix parse.
+  let remaining = 96 * text.length;
+  const attempt = (candidate: string): { value: unknown } | null => {
+    remaining -= 3 * candidate.length;
+    if (remaining < 0) throw new Error("MODEL_ACTIVITY_INVALID_JSON");
+    try { return { value: JSON.parse(candidate) as unknown }; }
+    catch { return withoutSurplusClosers(candidate); }
+  };
   const whole = attempt(text);
   if (whole !== null) return whole.value;
   const body = text.replace(/^\s*<quotes>[\s\S]*?<\/quotes>/u, "").trimEnd();
