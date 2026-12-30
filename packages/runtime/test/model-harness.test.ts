@@ -561,3 +561,14 @@ it.each([true, false])("persists an irreducible output gap without repeating spe
     expect(send).toHaveBeenCalledTimes(whole ? 1 : 3);
   }
 });
+
+it("warns a reviewer on the wire when its first tool results could not be sent", async () => {
+  const { create, requests } = await setup(2, 3000);
+  const input = { ...request(), keepsReads: true };
+  expect(await create().invoke(input)).toEqual({ answer: "ok" });
+  const wire = JSON.stringify(requests[1]?.body);
+  expect(wire).toContain("never shown");
+  expect(wire).not.toContain("counts as read");
+  expect(await create().invoke(input)).toEqual({ answer: "ok" });
+  expect(requests).toHaveLength(2);
+});

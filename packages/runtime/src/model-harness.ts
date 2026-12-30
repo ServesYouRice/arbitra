@@ -285,12 +285,15 @@ export class ModelHarness {
       : snapshotTools({ ...this.snapshot, files: this.snapshot.files.filter(({ path }) => allowedPaths.has(path)) }, this.store, input.activityId, undefined, new Set(this.snapshot.files.map(({ path }) => path)));
     const maximumContext = Math.min(execution.maximumContextTokens ?? 128_000, profile.limits.contextTokens ?? Number.POSITIVE_INFINITY);
     const events: HarnessEvent[] = [];
+    // The adapter retains the full history, even when an earlier request omitted an exchange.
+    const shownEnds = new Set<number>();
     const adapter = new CanonicalHarnessAdapter({ invoke: async (request, context) => {
       // A request admitted as required input keeps that rate through its tool turns, or its first turn could not
       // be sent. Every other request is measured, and its history archived, as before.
       const rates = inputBytesPerToken(this.config); const rate = input.admittedAsRequired === true ? rates.required : rates.usual;
-      const bounded = await boundModelHistory(initialMessages, context.turn === 0 ? [] : request.messages.slice(1),
-        (messages) => promptTokens(Buffer.byteLength(JSON.stringify({ messages, tools: request.tools }), "utf8"), rate, profile.transport) + requestCeiling(this.config, input) <= maximumContext, toolSet.archive, input.keepsReads === true);
+      const history = context.turn === 0 ? [] : request.messages.slice(1);
+      const bounded = await boundModelHistory(initialMessages, history,
+        (messages) => promptTokens(Buffer.byteLength(JSON.stringify({ messages, tools: request.tools }), "utf8"), rate, profile.transport) + requestCeiling(this.config, input) <= maximumContext, toolSet.archive, input.keepsReads === true, shownEnds);
       if (bounded.archiveRef !== null) await this.store.publish(`model-history-${key}-${context.turn}`, { activityId: input.activityId, turn: context.turn, archiveRef: bounded.archiveRef, archivedMessages: bounded.archivedMessages, maximumEstimatedTokens: maximumContext });
       const [opening, ...rest] = bounded.messages;
       const messages = sharedStart === undefined || opening === undefined ? bounded.messages : [{ ...opening, sharedStart }, ...rest];
@@ -305,7 +308,11 @@ export class ModelHarness {
         toolCallErrors: events.filter((event) => event.type === "tool_result" && event.turn === context.turn - 1 && !event.result.ok && event.result.error?.code !== "ZERO_RESULTS" && event.result.error?.code !== TOOL_TURN_LIMIT_REACHED).length,
         harnessIdentity: { id: harnessProfile.id, version: harnessProfile.version, policyHash: createHash("sha256").update(JSON.stringify({ policy: harnessProfile.policy, sourcePaths: input.sourcePaths === undefined ? null : [...input.sourcePaths].sort(), historyPolicy: "archive-complete-exchanges-v1", maximumContext, ...(this.testing === undefined ? {} : { testingWritePolicy: this.testing.policyIdentity }), ...(beyond === undefined ? {} : { readBeyondSource: beyond }), ...(input.sourceReadBytes === undefined ? {} : { sourceReadBytes: input.sourceReadBytes }) })).digest("hex") },
       });
-      return answered;
+      const response = await answered;
+      for (let end = bounded.archivedMessages + 1; end <= history.length; end += 1) {
+        if (end === history.length || history[end]?.role === "assistant") shownEnds.add(end);
+      }
+      return response;
     } }, harnessProfile);
     const prompt = compiled ?? { text: JSON.stringify(initialMessages), hash: createHash("sha256").update(JSON.stringify(initialMessages)).digest("hex") };
     const runtime = this.testing?.createRuntime(toolSet.runtime, input.activityId, input.signal, input.sourcePaths) ?? toolSet.runtime;

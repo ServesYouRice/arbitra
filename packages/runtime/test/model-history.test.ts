@@ -44,3 +44,30 @@ describe("bounded tool history", () => {
     expect(await bound(false)).toBe(await bound());
   });
 });
+
+it("never credits unsent results as read and keeps the archive available", async () => {
+  const history = exchange("only", 3000);
+  const archived: string[] = [];
+  const fits = (messages: readonly TransportMessage[]) => JSON.stringify(messages).length <= 1100;
+  const result = await boundModelHistory(initial, history, fits, async (text) => { archived.push(text); return "saved-ref"; }, true);
+  expect(result.messages[1]?.content).toContain("never shown");
+  expect(result.messages[1]?.content).toContain("do not count as read");
+  expect(result.messages[1]?.content).toContain("smaller ranges");
+  expect(result.messages[1]?.content).not.toContain("counts as read");
+  expect(result.messages[1]?.content).toContain("saved-ref");
+  expect(JSON.parse(archived[0] ?? "null")).toEqual(history);
+  expect(fits(result.messages)).toBe(true);
+});
+
+it("separates previously shown exchanges from unseen ones and preserves a fitting newest pair", async () => {
+  const older = [...exchange("seen", 3000), ...exchange("unseen", 3000)];
+  const fits = (messages: readonly TransportMessage[]) => JSON.stringify(messages).length <= 1400;
+  const mixed = await boundModelHistory(initial, older, fits, async () => "ref", true);
+  expect(mixed.messages[1]?.content).toContain("Previously shown exchanges: 1.");
+  expect(mixed.messages[1]?.content).toContain("What those exchanges read counts as read");
+  expect(mixed.messages[1]?.content).toContain("Results for exchange numbers 2 were never shown");
+  const next = exchange("recent", 20);
+  const later = await boundModelHistory(initial, [...older, ...next], fits, async () => "ref", true, new Set([2]));
+  expect(later.messages.slice(-2)).toEqual(next);
+  expect(later.messages[1]?.content).toEqual(mixed.messages[1]?.content);
+});

@@ -10,7 +10,7 @@ const ARCHIVED_COUNTS_AS_READ = "What those exchanges read counts as read: do no
 
 /** Compact only complete exchanges; the original instructions/decision context stay
  * intact and the archived content remains available through activity-local tools. */
-export async function boundModelHistory(initial: readonly TransportMessage[], history: readonly TransportMessage[], fits: (messages: readonly TransportMessage[]) => boolean, archive: (content: string) => Promise<string>, keepsReads = false): Promise<{ messages: readonly TransportMessage[]; archiveRef: string | null; archivedMessages: number }> {
+export async function boundModelHistory(initial: readonly TransportMessage[], history: readonly TransportMessage[], fits: (messages: readonly TransportMessage[]) => boolean, archive: (content: string) => Promise<string>, keepsReads = false, shownEnds?: ReadonlySet<number>): Promise<{ messages: readonly TransportMessage[]; archiveRef: string | null; archivedMessages: number }> {
   if (fits([...initial, ...history])) return { messages: [...initial, ...history], archiveRef: null, archivedMessages: 0 };
   const boundaries: number[] = [];
   let index = 0;
@@ -27,8 +27,20 @@ export async function boundModelHistory(initial: readonly TransportMessage[], hi
     if (remaining.size > 0) throw new Error("INCOMPLETE_TOOL_HISTORY_EXCHANGE");
     boundaries.push(index);
   }
-  const marker = (ref: string, count: number): TransportMessage => ({ role: "user", content: frameUntrusted(JSON.stringify({ archivedToolMessages: count, artifact: ref, instruction: keepsReads ? `${ARCHIVED} ${ARCHIVED_COUNTS_AS_READ}` : ARCHIVED }), { sourceId: "tool-history-archive" }) });
-  for (const end of boundaries) {
+  // The adapter appends results before the next request. Try older prefixes first and only
+  // consider archiving the newly appended exchange at the final boundary.
+  const shown: number[] = [];
+  const unseen: number[] = [];
+  for (const [position, end] of boundaries.entries()) {
+    const delivered = shownEnds?.has(end) ?? (end < history.length);
+    (delivered ? shown : unseen).push(position + 1);
+    const instructions = [ARCHIVED];
+    if (keepsReads && shown.length > 0) {
+      if (unseen.length > 0) instructions.push(`Previously shown exchanges: ${shown.join(", ")}.`);
+      instructions.push(ARCHIVED_COUNTS_AS_READ);
+    }
+    if (unseen.length > 0) instructions.push(`Results for exchange numbers ${unseen.join(", ")} were never shown and do not count as read. Read them again in smaller ranges.`);
+    const marker = (ref: string, count: number): TransportMessage => ({ role: "user", content: frameUntrusted(JSON.stringify({ archivedToolMessages: count, artifact: ref, instruction: instructions.join(" ") }), { sourceId: "tool-history-archive" }) });
     if (!fits([...initial, marker("x".repeat(160), end), ...history.slice(end)])) continue;
     // Tool archives can be read back as text. Keep opaque replay state out of them.
     const archiveRef = await archive(JSON.stringify(history.slice(0, end).map((message) => message.toolCalls === undefined ? message : {
