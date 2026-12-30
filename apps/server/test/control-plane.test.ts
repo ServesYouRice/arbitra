@@ -233,3 +233,26 @@ it("keeps early stream failures as JSON and sends only fixed error codes after t
     }
   } finally { await app.close(); }
 });
+
+it("validates resume bodies before dispatch and preserves supported options", async () => {
+  const port = core();
+  const received: unknown[] = [];
+  port.runs.resume = async (_, body) => { received.push(body); return {}; };
+  const app = buildServer(port);
+  const send = (body: unknown) => app.inject({ method: "POST", url: "/runs/run-1/resume",
+    ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, payload: JSON.stringify(body) }) });
+  try {
+    const profiles = { models: { extra: { modelId: "fixture" } }, endpoints: [{ id: "sub", transport: "claude-code-cli" }], modelEndpoints: { extra: "sub" } };
+    const accepted = [undefined, {}, { maximumTokens: 1234 }, { maximumCostUsd: { finder: 2.5 } }, { leaveOut: ["finder"] },
+      { skipBelowPlanScope: false }, { reassign: { roles: { verifier: "extra" }, ...profiles } },
+      { addFallbacks: { fallbacks: { finder: "extra" }, ...profiles } }];
+    for (const body of accepted) expect((await send(body)).statusCode).toBe(200);
+    expect(received).toEqual(accepted);
+    for (const body of [[], "text", 3, false, null, { maximumToken: 42 }, { maximumTokens: 3, other: true },
+      { maximumTokens: "1" }, { maximumCostUsd: { a: -1 } }, { leaveOut: [] }, { skipBelowPlanScope: 1 },
+      { reassign: [] }, { addFallbacks: { fallbacks: { a: "" } } }]) {
+      expect.soft((await send(body)).statusCode).toBe(400);
+    }
+    expect(received).toEqual(accepted);
+  } finally { await app.close(); }
+});

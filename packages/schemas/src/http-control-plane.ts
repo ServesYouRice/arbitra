@@ -18,6 +18,28 @@ const configurationBody = { type: "object", additionalProperties: false, require
 const workflowParams = { type: "object", additionalProperties: false, required: ["id"], properties: { id: { type: "string", minLength: 1, maxLength: 128, pattern: WORKFLOW_GRAPH_ID_PATTERN.source } } } as const;
 const workflowVersionParams = { type: "object", additionalProperties: false, required: ["id", "version"], properties: { ...workflowParams.properties, version: { type: "string", pattern: WORKFLOW_GRAPH_VERSION_PATTERN.source } } } as const;
 const jsonResponse = { 200: true, 201: true, 202: true } as const;
+// Resume can add partially specified profiles. Their full validation depends on the saved run.
+const resumeProfiles = {
+  models: z.record(z.string(), z.unknown()).optional(),
+  endpoints: z.array(z.looseObject({ id: z.string() })).optional(),
+};
+const nonblank = z.string().regex(/\S/u);
+const profileNames = z.record(z.string(), nonblank);
+const resumeRequestSchema = z.strictObject({
+  maximumTokens: z.int().positive().optional(),
+  maximumCostUsd: z.record(z.string(), z.number().positive()).optional(),
+  leaveOut: z.array(nonblank).min(1).optional(),
+  skipBelowPlanScope: z.boolean().optional(),
+  reassign: z.strictObject({ ...resumeProfiles, roles: z.record(z.string(), z.string()), modelEndpoints: z.record(z.string(), z.string()).optional() }).optional(),
+  addFallbacks: z.strictObject({ ...resumeProfiles, fallbacks: profileNames.refine((names) => Object.keys(names).length > 0),
+    modelEndpoints: profileNames.optional() }).optional(),
+});
+/** Keep bodyless requests distinct from explicit null, including callers outside HTTP. */
+export function assertResumeBody(body: unknown): void {
+  if (body !== undefined && !resumeRequestSchema.safeParse(body).success) throw Object.assign(new Error("INVALID_RESUME_REQUEST"), { statusCode: 400 });
+}
+// Fastify validates an absent body as null. The handler can distinguish explicit JSON null.
+const resumeBody = z.toJSONSchema(resumeRequestSchema.nullable(), { target: "draft-7", unrepresentable: "any" });
 const runBody = { type: "object", additionalProperties: false, required: ["configurationId"], properties: { configurationId: idParams.properties.id, repository: { type: "string", minLength: 1 }, incremental: z.toJSONSchema(incrementalAuditSchema, { target: "draft-7" }) } } as const;
 /** Start also takes the files the check showed, so a run never reads others (`Orchestrator.start`). */
 const selectedPaths = { type: "array", maxItems: 10_000, items: { type: "string", minLength: 1, maxLength: 4_096 } } as const;
@@ -68,7 +90,7 @@ export const HTTP_ROUTE_SCHEMAS = Object.freeze({
   "GET /runs/:id/overview": { params: idParams, response: jsonResponse },
   // Read-only: what the run has done so far (`RunProgress` in run-progress.ts).
   "GET /runs/:id/progress": { params: idParams, response: jsonResponse },
-  "POST /runs/:id/resume": { params: idParams, response: jsonResponse },
+  "POST /runs/:id/resume": { params: idParams, body: resumeBody, response: jsonResponse },
   // Frees a run another computer left owned; the body is the owner the page showed, so no other is freed.
   "POST /runs/:id/take-over": { params: idParams, body: { type: "object", additionalProperties: false, required: ["pid", "host", "since"], properties: { pid: { type: "integer" }, host: { type: "string", maxLength: 256 }, since: { type: "string", maxLength: 64 } } }, response: jsonResponse },
   "GET /runs/:id/events": { params: idParams },

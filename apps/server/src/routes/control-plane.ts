@@ -1,3 +1,4 @@
+import { assertResumeBody } from "@arbitra/schemas/http-control-plane";
 import { ROUTE_INVENTORY } from "./inventory.js";
 import { redactSecrets } from "@arbitra/security/redaction";
 import { streamSse, type SseReply } from "../sse.js";
@@ -29,7 +30,10 @@ export function registerControlPlaneRoutes(server: RouteServer, core: ControlPla
   route("POST", "/runs", ({ body }) => core.runs.start(body));
   route("GET", "/runs/:id", ({ params }) => core.runs.status(required(params, "id")));
   route("GET", "/runs/:id/overview", ({ params }) => core.runs.overview(required(params, "id")));
-  route("POST", "/runs/:id/resume", ({ params, body }) => core.runs.resume(required(params, "id"), body));
+  route("POST", "/runs/:id/resume", ({ params, body }) => {
+    assertResumeBody(body);
+    return core.runs.resume(required(params, "id"), body);
+  });
   route("POST", "/runs/:id/take-over", ({ params, body }) => core.runs.takeOver(required(params, "id"), body));
   route("GET", "/runs/:id/events", async ({ params }, reply) => streamSse(reply as SseReply, guardedEvents(core.runs.events(required(params, "id")))));
   route("POST", "/runs/:id/cancel", ({ params }) => core.runs.cancel(required(params, "id")));

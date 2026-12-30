@@ -1,3 +1,4 @@
+import { assertResumeBody } from "@arbitra/schemas/http-control-plane";
 import { queryActivityTraces } from "@arbitra/persistence/metrics/query.js";
 import { protocolIdentity } from "@arbitra/persistence/index-db/rebuild.js";
 import { CrossProtocolComparisonError } from "@arbitra/persistence/metrics/queries.js";
@@ -82,7 +83,11 @@ export function controlPlaneCore(orchestrator: Orchestrator) {
       start: async (body: unknown) => { const request = await configured(body); return orchestrator.start(request.config, request.repository, (body as { selection?: CheckedSelection }).selection); },
       status: (id: string) => orchestrator.status(id),
       // arbitra has no accounts: whoever changes a run's limits on a resume came through the control plane (web app or HTTP API).
-      resume: (id: string, body?: unknown) => orchestrator.resume(id, { by: "operator", ...raisedLimit(body), ...leftOut(body), ...belowPlanScope(body), ...reassigned(body), ...addedFallbacks(body), ...costCaps(body) }),
+      resume: (id: string, body?: unknown) => {
+        const options = { ...raisedLimit(body), ...leftOut(body), ...belowPlanScope(body), ...reassigned(body), ...addedFallbacks(body), ...costCaps(body) };
+        assertResumeBody(body);
+        return orchestrator.resume(id, { by: "operator", ...options });
+      },
       // The route's schema has checked the body: the owner the page showed.
       takeOver: (id: string, body: unknown) => orchestrator.takeOver(id, body as SeenOwner),
       events: (id: string) => orchestrator.events(id),
