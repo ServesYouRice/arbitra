@@ -111,7 +111,7 @@ export function interpretCliReply(reply: string, request: TransportRequest, boun
   // and an answer built on it (observed live with Claude Haiku 4.5 through Claude Code). A
   // native tool call would have stopped at the request, so the first envelope wins and the
   // invented continuation is discarded.
-  const document = tools.length > 0 && !isEnvelope(trailing) ? firstEnvelope(text) ?? trailing : trailing;
+  const document = tools.length > 0 ? firstEnvelope(text) ?? trailing : trailing;
   if (tools.length > 0 && isEnvelope(document)) {
     const calls = document.toolCalls;
     if (!Array.isArray(calls) || calls.length === 0) throw new TransportError("MALFORMED_RESPONSE", "CLI_TOOL_CALL_ENVELOPE_INVALID: toolCalls must be a non-empty array", false);

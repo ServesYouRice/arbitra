@@ -1300,3 +1300,25 @@ it.each(["split", "head only", "ordinary"] as const)("checks bounded Antigravity
     expect(error.message).not.toContain("private-value");
   }
 });
+
+describe("first complete CLI tool envelope", () => {
+  const tools = [{ name: "lookup", description: "look up", inputSchema: { type: "object" } }];
+  const envelope = (...ids: number[]) => JSON.stringify({ toolCalls: ids.map((id) => ({ name: "lookup", arguments: { id } })) });
+  const value = request({ tools, responseSchema: { type: "object" } });
+  it.each(["\n", " ", "\nInvented result\n"])("keeps all calls from the first request separated by %j", (separator) => {
+    const reply = interpretCliReply(envelope(1, 2) + separator + envelope(3), value, "boundary");
+    expect(reply.toolCalls.map((call) => call.arguments)).toEqual([{ id: 1 }, { id: 2 }]);
+  });
+  it("skips a broken prefix, preserves trailing fallback and ordinary final JSON", () => {
+    for (const prefix of ['{"toolCalls":[', "Searching now\n"]) {
+      expect(interpretCliReply(prefix + envelope(4), value, "boundary").toolCalls[0]?.arguments).toEqual({ id: 4 });
+    }
+    expect(interpretCliReply('Done\n{"answer":42}', value, "boundary")).toMatchObject({ toolCalls: [], structured: { answer: 42 } });
+    expect(interpretCliReply('Done\n' + envelope(5).replace("toolCalls", "tool\\u0043alls"), value, "boundary").toolCalls[0]?.arguments).toEqual({ id: 5 });
+  });
+  it("discards the invented second request through the CLI transport", async () => {
+    const f = await fixture({ vendor: "codex", replies: [{ kind: "text", text: envelope(1) + "\n" + envelope(2) }] });
+    expect((await send(f.transport, request({ tools }))).toolCalls.map((call) => call.arguments)).toEqual([{ id: 1 }]);
+    await f.registry.close();
+  });
+});
