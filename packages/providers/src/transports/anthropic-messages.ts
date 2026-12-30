@@ -75,6 +75,7 @@ export function messageFromEvents(events: readonly unknown[], redact: (text: str
   let message = null as Record<string, unknown> | null;
   const blocks: Record<string, unknown>[] = [];
   const json: string[] = [];
+  const openBlocks = new Set<number>();
   let stopped = false;
   let unreadable: unknown = null;
   for (const event of events) {
@@ -83,6 +84,7 @@ export function messageFromEvents(events: readonly unknown[], redact: (text: str
       case "message_start": message = { ...object(entry["message"], "message_start message"), content: blocks }; break;
       case "content_block_start": {
         const index = number(entry["index"]) ?? blocks.length;
+        openBlocks.add(index);
         blocks[index] = { ...object(entry["content_block"], "content block") };
         json[index] = "";
         break;
@@ -99,6 +101,7 @@ export function messageFromEvents(events: readonly unknown[], redact: (text: str
       }
       case "content_block_stop": {
         const index = number(entry["index"]) ?? -1;
+        openBlocks.delete(index);
         const block = blocks[index];
         if (block?.["type"] === "tool_use" && (json[index] ?? "") !== "") try { block["input"] = JSON.parse(json[index] ?? "") as unknown; } catch (error) { unreadable ??= error; }
         break;
@@ -117,6 +120,7 @@ export function messageFromEvents(events: readonly unknown[], redact: (text: str
     }
   }
   if (message === null || !stopped) throw new TransportError("HTTP", "anthropic stream ended before message_stop", true);
+  if (openBlocks.size > 0) throw new TransportError("HTTP", "anthropic stream ended before content_block_stop", true);
   // An answer stopped part-way can end inside a call's input; its stop reason, which comes after, says what happened.
   if (unreadable !== null && !["max_tokens", "model_context_window_exceeded", "refusal", "schema_enforcement_failed"].includes(string(message["stop_reason"]) ?? "")) throw unreadable;
   return message;

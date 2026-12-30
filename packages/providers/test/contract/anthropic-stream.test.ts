@@ -119,3 +119,17 @@ describe("Anthropic context window exhaustion", () => {
     expect(() => new AnthropicBatchDriver(config).parse(text, request())).toThrow(expect.objectContaining({ code: "OUTPUT_LIMIT" }));
   });
 });
+
+it.each([0, 1, 2])("retries a stream with block %i left open even after message_stop", async (index) => {
+  const body = streamed().filter((event) => event.type !== "content_block_stop" || event.index !== index);
+  const client = new ScriptedHttpClient([{ status: 200, headers: {}, body }]);
+  const transport = new AnthropicMessagesTransport({ endpoint: "https://fixture.invalid/", apiKeyEnv: "TEST" }, client, () => "fixture");
+  await expect(transport.send(request(), signal())).rejects.toMatchObject({
+    code: "HTTP", retryable: true, message: expect.stringContaining("content_block_stop") as string,
+  });
+});
+
+it("allows closed tool blocks with empty input", () => {
+  const body = streamed().filter((event) => event.type !== "content_block_delta" || event.index !== 2);
+  expect(anthropicMessagesCodec.parse(body, request(), {}).toolCalls).toMatchObject([{ id: "call-1", arguments: {} }]);
+});
