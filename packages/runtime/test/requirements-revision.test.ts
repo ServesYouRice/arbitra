@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RequirementsContract } from "@arbitra/schemas/requirements.js";
-import { validateRequirementsRevision } from "../src/requirements-revision.js";
+import { batchRevisionContext, validateRequirementsRevision } from "../src/requirements-revision.js";
 
 const contract: RequirementsContract = { schemaVersion: 1, featureRequest: "Feature", assumptions: [{ id: "ASM", statement: "Keep compatibility", confidence: "high" }], ambiguities: [{ id: "AMB", question: "Migrate?", proposedDefault: "Keep", blastRadius: "high" }], acceptance: [{ id: "ACC", assertion: "Feature works" }], outOfScope: ["No migration"], decision: { mode: "automatic", acceptedDefaults: [{ ambiguityId: "AMB", value: "Keep", acceptedBy: "automatic_mode" }] } };
 const revision = () => ({ draft: { assumptions: contract.assumptions, ambiguities: [{ ...contract.ambiguities[0], id: "AMB", question: "Migrate?", proposedDefault: "Keep sessions", blastRadius: "high" as const }], acceptance: contract.acceptance, outOfScope: contract.outOfScope },
@@ -31,4 +31,30 @@ describe("requirements revision validation", () => {
     if (kind === "invented_approval") Object.assign(input.draft, { decision: contract.decision });
     expect(() => validateRequirementsRevision(input, contract, ["AMB"])).toThrow();
   });
+});
+
+it("preserves split, merged, removed and added history across review batches", () => {
+  const originalRequirements = structuredClone(contract);
+  originalRequirements.assumptions.push({ id: "removed", statement: "Unlinked", confidence: "low" });
+  originalRequirements.acceptance.push({ id: "second", assertion: "Another check" });
+  const lineage = Object.entries({ ASM: ["a", "b"], removed: [], AMB: ["c"], ACC: ["d"], second: ["d"] })
+    .map(([previousRequirementId, nextRequirementIds]) => ({ previousRequirementId, nextRequirementIds, rationale: "because" }));
+  const decisions = lineage.map(({ previousRequirementId: requirementId }) => ({ requirementId, disposition: "accept" as const, reason: "ok", proposedChange: null, evidence: [] }));
+  const originalReviews = [{ summary: "Overall verdict", decisions, limitations: ["global"], documentedBehaviourConflicts: [],
+    outsideFacts: [{ requirementIds: ["ASM", "AMB"], toVerify: "shared" }] }];
+  const history = { originalRequirements, originalReviews, lineage, addedRequirementIds: ["added"],
+    proposedResolutions: decisions.map(({ requirementId }) => ({ requirementId, resolution: "fixed" })) };
+  const batches = ["a", "b", "c", "d", "added"].map(id => batchRevisionContext(history, new Set([id])));
+  expect(batches.map(batch => batch.originalReviews[0]?.decisions.map(item => item.requirementId))).toEqual([
+    ["ASM", "removed"], ["ASM", "removed"], ["removed", "AMB"], ["removed", "ACC", "second"], ["removed"],
+  ]);
+  expect(batches[0]?.originalRequirements).toMatchObject({ ambiguities: [], acceptance: [], decision: { acceptedDefaults: [] } });
+  expect(batches[2]?.originalRequirements.decision).toEqual(contract.decision);
+  expect(batches.map(batch => batch.originalReviews[0]?.outsideFacts?.length)).toEqual([1, 1, 1, 0, 0]);
+  expect(new Set(batches.flatMap(batch => batch.lineage))).toEqual(new Set(lineage));
+  expect(new Set(batches.flatMap(batch => batch.proposedResolutions))).toEqual(new Set(history.proposedResolutions));
+  expect(batches.flatMap(batch => batch.addedRequirementIds)).toEqual(["added"]);
+  for (const field of ["assumptions", "ambiguities", "acceptance"] as const) {
+    expect(new Set(batches.flatMap(batch => batch.originalRequirements[field].map(item => item.id)))).toEqual(new Set(originalRequirements[field].map(item => item.id)));
+  }
 });

@@ -76,6 +76,28 @@ it.each(["clean", "resolved", "persistent", "missing", "unknown", "duplicate", "
   reviewing = true;
   const reviewOptions = { ...options, maximumRounds: 2, reviewerIds: ["reviewer-a", "reviewer-b"], exploration: explored.exploration };
   await expect(modelFeatureReview(store, config, snapshot, restarted.checkpoint, { ...reviewOptions, reviewerIds: ["reviewer-a", "reviewer-a"] })).rejects.toThrow("FEATURE_REVIEW_INDEPENDENCE_REQUIRED");
+  if (scenario === "clean") {
+    const ids = ["assumption", "migration", "acceptance"];
+    const decisions = ids.map(requirementId => ({ requirementId, disposition: "accept" as const, reason: "x".repeat(8000), proposedChange: null, evidence: [] }));
+    const history = { originalRequirements: await restarted.checkpoint.requireResolved(),
+      originalReviews: [{ summary: "Original", decisions, limitations: [], documentedBehaviourConflicts: [] }],
+      proposedResolutions: [], addedRequirementIds: [], lineage: ids.map(id => ({ previousRequirementId: id, nextRequirementIds: [id], rationale: "same" })) };
+    const sent: string[][] = [];
+    const harness = {
+      outputLimited: async () => false, withinInputBudget: (payload: unknown) => JSON.stringify(payload).length <= 15_000,
+      estimateInitialTokens: () => 1,
+      invoke: async (request: { messages: { content: string }[] }) => {
+        const input = JSON.parse(request.messages[1]?.content ?? "") as { reviewScope: { requirementIds: string[] }; revisionContext: typeof history };
+        const scoped = input.revisionContext.originalReviews.flatMap(review => review.decisions);
+        expect(scoped.map(item => item.requirementId)).toEqual(input.reviewScope.requirementIds);
+        sent.push(input.reviewScope.requirementIds);
+        return { summary: "Reviewed", decisions: scoped.map(item => ({ ...item, reason: "Consistent" })), limitations: [] };
+      },
+    } as unknown as ModelHarness;
+    await modelFeatureReview(store, config, snapshot, restarted.checkpoint, { ...reviewOptions, harness, revisionContext: history });
+    expect(sent).toHaveLength(6);
+    expect(sent.every(batch => batch.length === 1)).toBe(true);
+  }
   const reviewed = await modelFeatureReview(store, config, snapshot, restarted.checkpoint, reviewOptions);
   expect(reviewed.blockingRequirementIds).toEqual([]);
   expect(await modelFeatureReview(new RunStore(root, "run"), config, snapshot, restarted.checkpoint, reviewOptions)).toEqual(reviewed);

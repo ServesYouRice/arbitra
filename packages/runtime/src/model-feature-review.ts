@@ -14,13 +14,14 @@ import { validateFeatureExploration } from "./feature-exploration.js";
 import { checkReviewCoverage, groundFeatureReview, reviewFeatureRounds, featureReviewInputFingerprint } from "./feature-review.js";
 import { asksOutsideFacts, countsWhatWasRead, limitationsRule, mergeOutsideFacts } from "./outside-facts.js";
 import { asksRefinements, mergeRefinements, REFINEMENTS_RULE, reviewOutputSchema } from "./refinements.js";
+import { batchRevisionContext, type RevisionContext } from "./requirements-revision.js";
 import type { RequirementsCheckpoint } from "./requirements-checkpoint.js";
 import type { RepositorySnapshot } from "./repository.js";
 import type { RunStore } from "./run-store.js";
 import { DOCUMENTED_BEHAVIOUR_RULE, documentedBehaviourConflicts, REQUIREMENT_BEHAVIOUR_CONFLICTS, REVIEW_REQUIREMENTS_NOT_CODE } from "./prompt-conventions.js";
 
 export async function modelFeatureReview(store: RunStore, config: RunConfig, snapshot: RepositorySnapshot, checkpoint: RequirementsCheckpoint,
-  options: { readonly reviewerIds: readonly string[]; readonly exploration: unknown; readonly signal: AbortSignal; readonly maximumRounds?: number; readonly harness?: ModelHarness; readonly transport?: TransportFactoryOptions; readonly revisionContext?: unknown }) {
+  options: { readonly reviewerIds: readonly string[]; readonly exploration: unknown; readonly signal: AbortSignal; readonly maximumRounds?: number; readonly harness?: ModelHarness; readonly transport?: TransportFactoryOptions; readonly revisionContext?: RevisionContext }) {
   if (config.mode !== "feature" || config.harness.mode !== "canonical") throw new Error("FEATURE_REVIEW_CONFIGURATION_REQUIRED");
   const requirements = await checkpoint.requireResolved();
   const exploration = validateFeatureExploration(options.exploration, requirements, snapshot);
@@ -81,7 +82,9 @@ export async function modelFeatureReview(store: RunStore, config: RunConfig, sna
     const batchSource = (batch: readonly string[]) => {
       const selected = new Set(batch);
       return { requirements: { ...requirements, assumptions: requirements.assumptions.filter(({ id: key }) => selected.has(key)), ambiguities: requirements.ambiguities.filter(({ id: key }) => selected.has(key)), acceptance: requirements.acceptance.filter(({ id: key }) => selected.has(key)) },
-        exploration: scopedExploration(exploration, batch), ...revisionFields,
+        exploration: scopedExploration(exploration, batch),
+        ...(revisionContext === undefined ? {} : { revisionContext: batchRevisionContext(revisionContext, selected),
+          revisionInstruction: `${revisionFields.revisionInstruction} This batch includes history only for its requirements and records without a current requirement.` }),
         ...peerFields(peerReviews.map((review) => ({ ...review, decisions: review.decisions.filter(({ requirementId }) => selected.has(requirementId)) }))),
         reviewScope: { completeRequirementSet: false, requirementIds: batch, requirementIndex: requirementIndex(requirements), instruction: "Return exactly one decision for each requirement in requirementIds. Other requirements are reviewed in separate durable batches by this same reviewer; use the index for relationships and do not decide requirements outside this batch." } };
     };

@@ -62,9 +62,42 @@ export async function requirementsRevisionContext(store: RunStore, contract: Req
   const proposal = await readRequirementsProposal(store, current.artifactId);
   const { assumptions, ambiguities, acceptance, outOfScope } = contract;
   if (canonicalJson({ assumptions, ambiguities, acceptance, outOfScope }) !== canonicalJson(proposal.revision.draft)) return undefined;
-  const originalRequirements: unknown = JSON.parse((await store.readArtifact(proposal.baseArtifactId)).content);
-  const review = JSON.parse((await store.readArtifact(proposal.reviewArtifactId)).content) as { reviewers: { review: unknown }[] };
+  const originalRequirements = JSON.parse((await store.readArtifact(proposal.baseArtifactId)).content) as RequirementsContract;
+  const review = JSON.parse((await store.readArtifact(proposal.reviewArtifactId)).content) as FeatureReviewRecord;
   return { originalRequirements, originalReviews: review.reviewers.map(({ review }) => review), proposedResolutions: proposal.revision.resolutions, lineage: proposal.revision.lineage, addedRequirementIds: proposal.revision.addedRequirementIds };
+}
+
+export type RevisionContext = NonNullable<Awaited<ReturnType<typeof requirementsRevisionContext>>>;
+
+/** A removed requirement has no successor to carry it, so every batch checks its removal.
+ * Keep a shared record intact whenever any of its linked requirements is being reviewed. */
+export function batchRevisionContext(history: RevisionContext, selected: ReadonlySet<string>) {
+  const linked = new Set(history.addedRequirementIds);
+  for (const item of history.lineage) {
+    if (item.nextRequirementIds.length) linked.add(item.previousRequirementId);
+    for (const id of item.nextRequirementIds) linked.add(id);
+  }
+  const lineage = history.lineage.filter(item => !item.nextRequirementIds.length || item.nextRequirementIds.some(id => selected.has(id)));
+  const previous = new Set(lineage.map(item => item.previousRequirementId));
+  const keep = (id: string) => selected.has(id) || previous.has(id) || !linked.has(id);
+  const relevant = ({ requirementIds }: { requirementIds: string[] }) => !requirementIds.length || requirementIds.some(keep);
+  const original = history.originalRequirements;
+  return {
+    originalRequirements: { ...original,
+      assumptions: original.assumptions.filter(item => keep(item.id)),
+      ambiguities: original.ambiguities.filter(item => keep(item.id)),
+      acceptance: original.acceptance.filter(item => keep(item.id)),
+      decision: { ...original.decision, acceptedDefaults: original.decision.acceptedDefaults.filter(item => keep(item.ambiguityId)) },
+    },
+    originalReviews: history.originalReviews.map(review => ({ ...review,
+      decisions: review.decisions.filter(item => keep(item.requirementId)),
+      ...(review.documentedBehaviourConflicts === undefined ? {} : { documentedBehaviourConflicts: review.documentedBehaviourConflicts.filter(relevant) }),
+      ...(review.outsideFacts === undefined ? {} : { outsideFacts: review.outsideFacts.filter(relevant) }),
+      ...(review.refinements === undefined ? {} : { refinements: review.refinements.filter(relevant) }),
+    })),
+    proposedResolutions: history.proposedResolutions.filter(item => keep(item.requirementId)),
+    lineage, addedRequirementIds: history.addedRequirementIds.filter(id => selected.has(id)),
+  };
 }
 
 function sameIds(expected: readonly string[], actual: readonly string[]): boolean {
