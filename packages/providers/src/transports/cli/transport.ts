@@ -318,7 +318,7 @@ export class CliTransport implements ProviderTransport {
     // file's size and modification time with the probe's, and a changed file is resolved and its version probed again.
     const cached = this.#executable;
     if (cached !== undefined) {
-      if (cached.stamp === null || await executableStamp(cached.executable.path) === cached.stamp) return cached;
+      if (await executableStamp(cached.executable.path) === cached.stamp) return cached;
       if (this.#executable === cached) this.#executable = undefined;
     }
     checkCancellation(signal);
@@ -327,7 +327,8 @@ export class CliTransport implements ProviderTransport {
       const controller = new AbortController();
       const result = this.#probe(controller.signal).then((resolved) => {
         checkCancellation(controller.signal);
-        this.#executable = resolved;
+        // An unreadable or unstable stamp requires a fresh probe on the next request.
+        if (resolved.stamp !== null) this.#executable = resolved;
         return resolved;
       }).finally(() => {
         if (this.#probing?.controller === controller) this.#probing = undefined;
@@ -352,11 +353,10 @@ export class CliTransport implements ProviderTransport {
 
   async #probe(signal: AbortSignal): Promise<CliResolution> {
     const options: CliCommandOptions = { lookup: this.#lookup, process: this.#process, platform: this.#platform, nodeExecutable: this.#node, temporaryDirectory: this.#temporary, signal };
-    const { resolution, version: known } = await supportedCliExecutable(this.#support, { platform: this.#platform, lookup: this.#lookup, nodeExecutable: this.#node }, options);
+    const { resolution, version: known, stamp: knownStamp } = await supportedCliExecutable(this.#support, { platform: this.#platform, lookup: this.#lookup, nodeExecutable: this.#node }, options);
     if (!resolution.found) throw new TransportError("INVALID_REQUEST", `CLI_NOT_INSTALLED: ${resolution.detail}. ${this.#support.installInstruction}`, false, null, noUsage("cli_unavailable"));
-    // Taken before the probe, so a change while it runs is seen on the next call.
-    const stamp = await executableStamp(resolution.executable.path);
-    const version = known ?? await probeCliVersion(resolution.executable, this.#support, options);
+    const { version, stamp } = known === null ? await stampedVersion(resolution.executable, this.#support, options)
+      : { version: known, stamp: knownStamp };
     if (version === null) throw new TransportError("INVALID_REQUEST", `CLI_VERSION_UNREADABLE: ${this.#support.displayName} at ${resolution.executable.path} did not report a version`, false, null, noUsage("cli_unavailable"));
     if (!versionInRange(version, this.#support.versionRange)) {
       throw new TransportError("INVALID_REQUEST", `CLI_VERSION_UNSUPPORTED: ${this.#support.displayName} ${version} is outside the supported range ${this.#support.versionRange.minimum} to below ${this.#support.versionRange.below}`, false, null, noUsage("cli_unavailable"));
@@ -425,6 +425,17 @@ export async function probeCliVersion(executable: CliExecutable, support: CliTra
   return /(\d{1,6}\.\d{1,6}\.\d{1,6})/u.exec(result.stdout)?.[1] ?? null;
 }
 
+async function stampedVersion(executable: CliExecutable, support: CliTransportSupport, options: CliCommandOptions) {
+  for (let attempt = 0; ; attempt++) {
+    const before = await executableStamp(executable.path);
+    const version = await probeCliVersion(executable, support, options);
+    const after = await executableStamp(executable.path);
+    if (before === after) return { version, stamp: before };
+    if (before === null || after === null || attempt >= 1) return { version, stamp: null };
+    if (options.signal) checkCancellation(options.signal);
+  }
+}
+
 /** One installation of a CLI on this host, with the version it reported (null: it reported none). */
 export interface CliInstallation { readonly path: string; readonly version: string | null }
 
@@ -435,21 +446,21 @@ export interface CliInstallation { readonly path: string; readonly version: stri
  * since an older copy can predate a model: observed live (October 26, 2026, macOS), the Codex CLI inside the ChatGPT
  * app (0.158.0-alpha.2.1) did not know GPT-6.1 Sol, which the npm CLI (0.164.0) served.
  */
-export async function supportedCliExecutable(support: CliTransportSupport, host: DiscoveryHost, options: CliCommandOptions): Promise<{ readonly resolution: CliExecutableResolution; readonly version: string | null; readonly installations: readonly CliInstallation[] }> {
+export async function supportedCliExecutable(support: CliTransportSupport, host: DiscoveryHost, options: CliCommandOptions): Promise<{ readonly resolution: CliExecutableResolution; readonly stamp: string | null; readonly version: string | null; readonly installations: readonly CliInstallation[] }> {
   const candidates = await cliExecutableCandidates(support, host);
   const installed = candidates.flatMap((candidate) => candidate.found ? [candidate] : []);
   const first = installed[0] ?? candidates[0] ?? { found: false as const, reason: "not_found" as const, detail: `${support.command} was not found through ${support.executableEnvVar}, PATH or the documented install locations` };
-  if (installed.length <= 1) return { resolution: first, version: null, installations: [] };
-  const probed = await Promise.all(installed.map(async (candidate) => ({ candidate, version: await probeCliVersion(candidate.executable, support, options).catch((error: unknown) => {
+  if (installed.length <= 1) return { resolution: first, stamp: null, version: null, installations: [] };
+  const probed = await Promise.all(installed.map(async (candidate) => ({ candidate, ...await stampedVersion(candidate.executable, support, options).catch((error: unknown) => {
     if (leftProcessesRunning(error) || (error instanceof TransportError && error.code === "CANCELLED")) throw error;
-    return null;
+    return { version: null, stamp: null };
   }) })));
-  let newest: { readonly candidate: (typeof installed)[number]; readonly version: string } | undefined;
-  for (const { candidate, version } of probed) {
-    if (version !== null && versionInRange(version, support.versionRange) && (newest === undefined || (compareVersions(version, newest.version) ?? 0) > 0)) newest = { candidate, version };
+  let newest: { readonly candidate: (typeof installed)[number]; readonly stamp: string | null; readonly version: string } | undefined;
+  for (const { candidate, version, stamp } of probed) {
+    if (version !== null && versionInRange(version, support.versionRange) && (newest === undefined || (compareVersions(version, newest.version) ?? 0) > 0)) newest = { candidate, version, stamp };
   }
   const installations = probed.map(({ candidate, version }) => ({ path: candidate.executable.path, version }));
-  return newest === undefined ? { resolution: first, version: null, installations } : { resolution: newest.candidate, version: newest.version, installations };
+  return newest === undefined ? { resolution: first, stamp: null, version: null, installations } : { resolution: newest.candidate, stamp: newest.stamp, version: newest.version, installations };
 }
 
 export function cliTransportFactory(dialectId: string) {

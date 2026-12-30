@@ -303,10 +303,10 @@ async function injected(answer: (call: number, argv: readonly string[]) => { rea
   const home = join(root, "home"); const temporary = join(root, "tmp"); const executable = join(root, "claude");
   await Promise.all([home, temporary].map((directory) => mkdir(directory)));
   await writeFile(executable, "", { mode: 0o755 });
-  const state = { version: "2.1.296", probe: (async () => ({})) as (signal: AbortSignal) => Promise<Partial<NativeProcessResult>>, probes: 0, calls: [] as string[][] };
+  const state = { version: "2.1.296", probe: (async () => ({})) as (signal: AbortSignal, path: string) => Promise<Partial<NativeProcessResult>>, probes: 0, calls: [] as string[][] };
   const port: NativeProcessPort = { async run(input): Promise<NativeProcessResult> {
     const result = { pid: null, exitCode: 0, exitSignal: null, stopped: null, violation: null, stdout: "", stderr: "", treeTerminated: true };
-    if (input.arguments.includes("--version")) { state.probes += 1; return { ...result, stdout: `${state.version} (Claude Code)\n`, ...await state.probe(input.signal) }; }
+    if (input.arguments.includes("--version")) { state.probes += 1; return { ...result, stdout: `${state.version} (Claude Code)\n`, ...await state.probe(input.signal, input.executable) }; }
     state.calls.push([...input.arguments]);
     const reply = answer(state.calls.length - 1, input.arguments);
     for (const line of reply.lines) input.onLine?.(JSON.stringify(line));
@@ -537,6 +537,30 @@ describe("Claude Code over an injected process", { timeout: 30_000 }, () => {
     expect(await (other ?? send(f.transport))).toMatchObject({ text: "pong" });
     expect(f.state.calls).toHaveLength(1);
     expect(f.state.probes).toBe(shared ? 1 : 2);
+  });
+
+  it.each(["changed", "missing"] as const)("does not cache a stale version when the selected file is %s during probing", async (action) => {
+    const f = await injected((call) => stream(`session-${call}`, "pong"));
+    delete f.env[f.support.executableEnvVar];
+    const name = process.platform === "win32" ? "claude.exe" : "claude";
+    const selected = join(f.home, name);
+    for (const dir of [f.home, f.temporary]) await writeFile(join(dir, name), "", { mode: 0o755 });
+    f.env["PATH"] = [f.home, f.temporary].join(process.platform === "win32" ? ";" : ":");
+    let probes = 0;
+    f.state.probe = async (_, path) => {
+      if (path !== selected) return { stdout: "2.1.290" };
+      if (++probes === 1) {
+        if (action === "missing") await rm(selected);
+        else await writeFile(selected, "replacement");
+        return { stdout: "2.1.296" };
+      }
+      return { stdout: "2.1.300" };
+    };
+    await send(f.transport);
+    if (action === "missing") await writeFile(selected, "replacement", { mode: 0o755 });
+    expect((await send(f.transport)).transportVersion).toBe("claude-code/2.1.300");
+    await send(f.transport);
+    expect(probes).toBe(2);
   });
 
   it("probes the version again, and checks its range, when the executable changes in place", async () => {
