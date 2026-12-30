@@ -77,3 +77,27 @@ it("restricts proposed test writes to normalized test and framework paths", asyn
   for (const path of ["auth.test.ts", "tests/new.test.ts", "new_test.go", "vitest.config.ts"]) expect(isTestingWritePath(path, inventory)).toBe(true);
   for (const path of ["auth.ts", "jest-helper.ts", "../tests/a.ts", "tests/../auth.ts", "tests//a.ts", "./tests/a.ts", "C:/tests/a.ts", "/tests/a.ts"]) expect(isTestingWritePath(path, inventory)).toBe(false);
 });
+
+it.each([
+  "cypress/e2e/login.cy.ts", "login.cy.tsx", "login.cy.js", "login.cy.jsx", "integration_test/app_test.dart",
+  "integration_test/session.dart", "lib/app_test.dart", "Tests/AppTests/FooTests.swift", "pkg/Tests/Helper.swift",
+  "src/FooTests.swift", "src/FooTests.cs", "App.Tests/FooTests.cs", "App.Tests/Helper.cs", "pkg/App.Test/Helper.cs",
+])("recognises existing and proposed test paths for %s", (path) => {
+  const snapshot = { root: "fixture", files: ["auth.ts", path].map((name) => ({ path: name, lines: ["x"], byteLength: 1, lineStartBytes: [0] })) };
+  const inventory = testInventory(snapshot.files.map(({ path }) => ({ path, kind: "file" })));
+  expect(inventory.testFiles).toEqual([path]);
+  expect(isTestingWritePath(path, inventory)).toBe(true);
+  const before = testInventory([{ path: "auth.ts", kind: "file" }]);
+  expect(isTestingWritePath(path, before)).toBe(true);
+  const risk = { summary: "Risk", reviewedSourcePaths: ["auth.ts"], reviewedTestPaths: [path], surfaces: [], limitations: [] };
+  expect(validateTestingRisk(risk, snapshot, inventory).reviewedTestPaths).toEqual([path]);
+  expect(() => validateTestingRisk(risk, snapshot, before)).toThrow("TESTING_REVIEWED_PATH_INVALID");
+});
+
+it.each(["src/latest.ts", "src/contest.ts", "src/Contest.java", "src/Contests.cs", "src/Contests.swift", "TestsExtra/A.cs",
+  "App.TestsHelper/A.cs", "src/integration_tests/app.dart", "login.cy.ts.backup"])("keeps %s out of test write scope", (path) => {
+  const inventory = testInventory([{ path, kind: "file" }]);
+  expect(inventory.sourceFiles).toEqual([path]);
+  expect(isTestingWritePath(path, inventory)).toBe(false);
+  expect(isTestingWritePath(path, testInventory([]))).toBe(false);
+});

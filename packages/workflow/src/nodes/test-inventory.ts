@@ -50,5 +50,8 @@ export function testTasks(gaps: readonly TestGap[], repositoryTestCommand: strin
 function route(gap: TestGap): TestTaskIR["routing"] { const frontier = ["race-condition", "concurrency", "migration", "recovery", "security-sensitive", "end-to-end"].includes(gap.category); return Object.freeze({ capability: frontier ? "frontier" as const : gap.priority === "medium" ? "fast" as const : "balanced" as const, effort: frontier ? "high" as const : "medium" as const, reason: Object.freeze([`production_risk:${gap.productionRisk}`, `category:${gap.category}`]) }); }
 function priority(value: TestGap["priority"]): number { return value === "critical" ? 3 : value === "high" ? 2 : 1; }
 function normalise(path: string): string { return path.replaceAll("\\", "/").replace(/^\.\//u, ""); }
-function isTestFile(path: string): boolean { return /(?:^|\/)(?:test|tests|__tests__|spec)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]+\.py$|_test\.(?:py|go|rb)$|_spec\.rb$/u.test(path); }
+function isTestFile(path: string): boolean {
+  if (/(?:^|\/)(?:test|tests|Tests|__tests__|spec|integration_test|[^/]+\.Tests?)\//u.test(path)) return true;
+  return /\.(?:test|spec)\.[cm]?[jt]sx?$|\.cy\.[jt]sx?$|(?:^|\/)test_[^/]+\.py$|_test\.(?:py|go|rb|dart)$|_spec\.rb$|Tests\.(?:swift|cs)$/u.test(path);
+}
 function categoryPattern(category: TestCategory): RegExp { return new RegExp(category.replace("-", "[-_/ ]?"), "iu"); }
