@@ -10,6 +10,7 @@ import { ModelOutputLimitError, ModelRefusalError, ModelTimeLimitError } from ".
 import type { ModelActivities, ModelActivityRequest } from "../src/model-activities.js";
 import { discoverWithModel, injectionWindows } from "../src/model-discovery.js";
 import { INSTRUCTION_SHAPED_TEXT_RULE } from "../src/prompt-conventions.js";
+import { digestArtifact, summariseProgress } from "../src/run-progress.js";
 import { RunStore } from "../src/run-store.js";
 
 const directories: string[] = [];
@@ -694,6 +695,11 @@ describe("independent model discovery", () => {
       expect(scopes.scopes).toEqual([expect.objectContaining({ scopeId: "whole", paths: ["src/a.ts"], declined: cause })]);
       expect(await artifact(store, "discovery-validation-auditor-a")).toMatchObject({ acceptedCount: 0, unexaminedDueToBudget: [`discovery_${cause}:src/a.ts`], limitations: expect.arrayContaining([`discovery_${cause}`]) });
       expect(await artifact(store, "discovery-declined-auditor-a-whole")).toMatchObject({ scopeId: "whole", cause, surfaces: ["src/a.ts"] });
+      const progress = await summariseProgress({ runId: "run-declined-whole", state: "COMPLETED", live: false, now: "2026-10-25T09:00:00Z",
+        graph: { schemaVersion: 1, id: "audit-balanced", entryNodeId: "auditor-a", nodes: [{ id: "auditor-a", kind: "model", label: "Audit", goal: "Audit" }], edges: [] },
+        events: [], configuration: undefined, descriptors: await store.listArtifacts(), traces: [],
+        digest: async ({ kind }) => digestArtifact(kind, await artifact(store, kind), "auditor-a") });
+      expect(progress.auditors[0]).toMatchObject({ finished: true, partsRead: 0, partsDeclined: 1, coverage: { answered: 0 } });
       // A resumed discovery records the same without asking the provider again.
       expect(await run()).toEqual([]);
       expect(spent).toHaveLength(1);

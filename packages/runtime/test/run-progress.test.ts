@@ -106,6 +106,25 @@ describe("a run's progress, read from its records", () => {
     expect(progress.readAt).toBe(at(10));
   });
 
+  it.each([
+    ["declined", "whole", 0, 0],
+    ["answered", null, 1, 1],
+    ["answered with a refused follow-up", "window-abcd", 1, 1],
+    ["legacy decline", "whole", null, 0],
+    ["legacy follow-up", "window-abcd", null, 1],
+    ["coverage alone records the refusal", null, 0, 0],
+  ] as const)("counts whole-snapshot parts read: %s", async (_, declined, answered, partsRead) => {
+    const kinds = ["findings-auditor-a"];
+    if (declined !== null) kinds.push(`discovery-declined-auditor-a-${declined}`);
+    if (answered !== null) kinds.push("discovery-scopes-auditor-a");
+    const scopes = [{ scopeId: "whole", ...(answered === 0 ? { declined: "provider_refused" } : {}) }];
+    const progress = await summariseProgress({ runId, state: "COMPLETED", live: false, now: at(2), graph, events: [], configuration: undefined,
+      descriptors: kinds.map((kind) => ({ kind, artifactId: kind + "-1", nodeId: "auditor-a" })), traces: [],
+      digest: async ({ kind }) => digestArtifact(kind, kind.startsWith("discovery-scopes-") ? { scopes } : [], "auditor-a") });
+    expect(progress.auditors[0]).toMatchObject({ finished: true, partsRead, partsDeclined: declined === null ? 0 : 1,
+      coverage: answered === null ? null : { units: 1, answered } });
+  });
+
   it("reads a scripted run, which has no model and no finding of its own per part, without failing", async () => {
     const progress = await summariseProgress({ runId, state: "COMPLETED", live: false, now: at(2), graph, events: [state("CREATED", 0), state("COMPLETED", 2)], configuration: undefined,
       descriptors: [{ artifactId: "findings-auditor-a-1", kind: "findings-auditor-a", nodeId: "auditor-a" }], traces: [],

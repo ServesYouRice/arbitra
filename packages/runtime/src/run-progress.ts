@@ -137,8 +137,13 @@ export async function summariseProgress(input: ProgressInput): Promise<RunProgre
     // The record of the units is final once the auditor finished: a whole-snapshot audit writes it before its one call.
     const scopes = final === undefined ? undefined : input.descriptors.findLast(({ kind }) => kind === `${SCOPES}${auditorId}`);
     const sent = scopes === undefined ? null : await input.digest(scopes);
-    auditors.push({ auditorId, modelId: input.configuration?.models?.[auditorId]?.modelId ?? null, partsRead: units.length === 0 && final !== undefined ? 1 : units.length, partsDeclined: declined,
-      findings: found.length, finished: final !== undefined, coverage: sent?.kind === "units" ? sent.coverage : null });
+    const coverage = sent?.kind === "units" ? sent.coverage : null;
+    // Older runs can lack coverage. A refused follow-up window says nothing about the primary answer.
+    const answered = coverage === null
+      ? !input.descriptors.some(({ kind }) => kind === `discovery-declined-${auditorId}-whole`)
+      : coverage.answered > 0;
+    auditors.push({ auditorId, modelId: input.configuration?.models?.[auditorId]?.modelId ?? null, partsRead: units.length === 0 && final !== undefined && answered ? 1 : units.length, partsDeclined: declined,
+      findings: found.length, finished: final !== undefined, coverage });
   }
   const rank = (severity: ProgressSeverity): number => PROGRESS_SEVERITIES.indexOf(severity);
   const ordered = items.map((item, index) => ({ item, index })).sort((a, b) => rank(a.item.severity) - rank(b.item.severity) || a.index - b.index).map(({ item }) => item);
