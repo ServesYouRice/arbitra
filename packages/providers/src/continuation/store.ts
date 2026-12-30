@@ -21,6 +21,7 @@ export interface ContinuationStoreOptions {
 }
 
 export class ContinuationStateStore {
+  get enabled(): boolean { return this.options.enabled; }
   constructor(private readonly backend: ContinuationBackend, private readonly options: ContinuationStoreOptions) {}
 
   async save(activityId: string, state: SessionContinuationState): Promise<ContinuationTrace | null> {

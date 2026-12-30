@@ -36,6 +36,8 @@ export interface TransportRequest {
   readonly maximumOutputTokens: number;
   readonly effortParams?: Readonly<Record<string, string | number | boolean | null>>;
   readonly continuation?: string;
+  /** Whether the provider must retain this response for a later turn. */
+  readonly continuationEnabled?: boolean;
 }
 export interface TransportUsage {
   /** Total input tokens, including cached reads/writes when reported separately. */

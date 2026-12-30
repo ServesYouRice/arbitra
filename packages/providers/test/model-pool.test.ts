@@ -6,7 +6,7 @@ import { RateLimitScheduler } from "../src/scheduler.js";
 import type { InvocationTrace } from "../src/runtime.js";
 import type { HttpRequest } from "../src/transport-contract.js";
 
-function fixture() {
+function fixture(enabled = true) {
   const requests: HttpRequest[] = [];
   const traces: InvocationTrace[] = [];
   const records = new Map<string, PersistedContinuation>();
@@ -32,7 +32,7 @@ function fixture() {
   const pool = new ModelPool(registry, models, {
     scheduler: new RateLimitScheduler(Object.fromEntries(["one", "two"].map((id) => [id, { rpm: 100, tpm: 100_000, maxConcurrent: 2 }]))),
     budget: { reserve, recordActual: actual },
-    continuation: new ContinuationStateStore({ async save(id, value) { records.set(id, value); }, async load(id) { return records.get(id) ?? null; } }, { enabled: true, now: () => 0 }),
+    continuation: new ContinuationStateStore({ async save(id, value) { records.set(id, value); }, async load(id) { return records.get(id) ?? null; } }, { enabled, now: () => 0 }),
     traces: { record(trace) { traces.push(trace); } },
   });
   return { pool, requests, traces, records, reserve, actual, profile };
@@ -73,4 +73,13 @@ describe("configured model pool", () => {
     await expect(pool.invoke(request, { ...invocation, modelProfileId: "toString" })).rejects.toThrow("UNKNOWN_MODEL_PROFILE");
     expect(reserve).not.toHaveBeenCalled();
   });
+});
+
+it.each([true, false])("sets response storage from continuation policy on both turns: %s", async (enabled) => {
+  const { pool, requests } = fixture(enabled);
+  await pool.invoke(request, invocation);
+  await pool.invoke(request, invocation);
+  expect(requests.map(({ body }) => body)).toMatchObject([{ store: enabled }, { store: enabled }]);
+  expect((requests[0]?.body as Record<string, unknown>)["previous_response_id"]).toBeUndefined();
+  expect((requests[1]?.body as Record<string, unknown>)["previous_response_id"]).toBe(enabled ? "response-1" : undefined);
 });

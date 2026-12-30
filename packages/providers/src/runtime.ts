@@ -134,6 +134,7 @@ export class ProviderInvocationRuntime {
     const restored = await this.options.continuation.load(context.activityId, { transport: context.transportId, modelId: context.modelId });
     const continuation = restored?.opaque;
     const effectiveRequest: TransportRequest = { ...request,
+      continuationEnabled: this.options.continuation.enabled,
       ...(continuation === undefined ? {} : { continuation: typeof continuation === "string" ? continuation : Buffer.from(continuation).toString("base64") }) };
 
     let lastError: unknown;

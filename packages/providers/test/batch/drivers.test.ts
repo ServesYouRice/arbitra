@@ -51,7 +51,7 @@ describe("OpenAI batch driver", () => {
     const upload = requests[0];
     expect(upload).toMatchObject({ bodyEncoding: "multipart", headers: { authorization: "Bearer secret-value" }, body: { fields: { purpose: "batch" }, file: { field: "file", filename: "arbitra-key.jsonl" } } });
     const line = JSON.parse(((upload?.body as { file: { content: string } }).file.content).trim()) as Record<string, unknown>;
-    expect(line).toMatchObject({ custom_id: "a1-first", method: "POST", url: "/v1/responses", body: { model: "configured-model", max_output_tokens: 10, text: { format: { type: "json_schema" } } } });
+    expect(line).toMatchObject({ custom_id: "a1-first", method: "POST", url: "/v1/responses", body: { store: false, model: "configured-model", max_output_tokens: 10, text: { format: { type: "json_schema" } } } });
     expect(requests[1]?.body).toEqual({ input_file_id: "file-in", endpoint: "/v1/responses", completion_window: "24h", metadata: { arbitra_submission_key: "arbitra-key" } });
 
     await expect(driver.status("batch_1", signal)).resolves.toEqual({ submissionKey: "arbitra-key", ended: true, terminalOutcome: "completed", providerStatus: "completed", jobFailure: null });

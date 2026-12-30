@@ -13,7 +13,7 @@ export const openAiResponsesCodec: ProtocolCodec = {
   }), max_output_tokens: request.maximumOutputTokens,
     tools: request.tools?.map((tool) => ({ type: "function", name: tool.name, description: tool.description, parameters: tool.inputSchema })),
     text: request.responseSchema === undefined ? undefined : { format: { type: "json_schema", name: "response", strict: true, schema: request.responseSchema } },
-    reasoning: request.effortParams, previous_response_id: request.continuation }),
+    reasoning: request.effortParams, store: request.continuationEnabled ?? (request.continuation !== undefined), previous_response_id: request.continuation }),
   parse(body, request, headers, redact) {
     const root = object(body, "openai-responses response");
     const status = root["status"];
