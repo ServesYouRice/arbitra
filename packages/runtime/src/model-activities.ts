@@ -399,9 +399,34 @@ export class ModelActivities {
     await this.#routes.route(input.modelProfileId, input.effort, estimate);
     // Record identity before spend so a failed or interrupted activity cannot be
     // resumed with a different prompt/profile under the same durable activity ID.
-    const identity = await this.read(`${key}-input`) as { fingerprint?: unknown; protocol?: unknown; modelProfileId?: unknown; messages?: unknown; tools?: unknown } | null;
+    const identity = await this.read(`${key}-input`) as {
+      fingerprint?: unknown; protocol?: unknown; modelProfileId?: unknown; messages?: unknown; tools?: unknown;
+      settings?: Record<string, string>; settingsChange?: { previousInput: string; changed: string[]; unknown: string[] };
+    } | null;
     if (identity !== null && identity.fingerprint !== fingerprint && identity.fingerprint !== legacy && !sameRequest(identity, { protocol: input.protocol, modelProfileId: input.modelProfileId, messages, tools: input.tools ?? [] })) throw await this.#inputChanged(input.activityId);
-    const requestArtifact = await this.store.publish(`${key}-input`, { activityId: input.activityId, fingerprint, protocol: input.protocol, modelProfileId: input.modelProfileId, messages, tools: input.tools ?? [] });
+    // Keep comparisons stable across serialization without recording endpoint or profile details.
+    const endpointId = this.#execution.modelEndpoints[input.modelProfileId];
+    const settings: Record<string, string> = {
+      effort: hash(input.effort ?? null), maximumOutputTokens: hash(maximumOutputTokens), profile: hash(canonicalJson(profile)),
+      endpoint: hash(canonicalJson(this.#execution.endpoints.find(item => item.id === endpointId) ?? null)),
+      protocolIdentity: hash(canonicalJson(input.protocolIdentity ?? null)), responseMode: hash(input.responseMode ?? "json"),
+      harnessIdentity: hash(canonicalJson(input.harnessIdentity ?? null)),
+    };
+    let settingsChange = identity?.settingsChange;
+    if (identity !== null) {
+      const changed: string[] = []; const unknown: string[] = [];
+      for (const name of Object.keys(settings)) {
+        if (identity.settings?.[name] === undefined) unknown.push(name);
+        else if (identity.settings[name] !== settings[name]) changed.push(name);
+      }
+      if (changed.length || unknown.length) {
+        // Preserve the old input and its link to any earlier settings before replacing the active kind.
+        const previous = await this.store.publish(`superseded-${key}-${hash(canonicalJson(identity))}`, identity, input.activityId);
+        settingsChange = { previousInput: previous.artifactId, changed, unknown };
+      }
+    }
+    const requestArtifact = await this.store.publish(`${key}-input`, { activityId: input.activityId, fingerprint, protocol: input.protocol,
+      modelProfileId: input.modelProfileId, messages, tools: input.tools ?? [], settings, ...(settingsChange ? { settingsChange } : {}) });
     // Held last, once nothing before the call can fail: a hold nobody settles would count as possibly charged.
     let { route, heldUsd: held } = await this.#routes.admit(input.modelProfileId, input.effort, estimate);
     let result: ModelInvocationResult | undefined;

@@ -411,3 +411,44 @@ it("keeps fingerprint-only recovery for legacy trace and output artifacts", asyn
   expect(await new ModelActivities(legacy, config, client).invoke(request())).toEqual({ answer: "old" });
   expect(send).toHaveBeenCalledTimes(1);
 });
+
+it.each(["effort", "maximumOutputTokens", "profile", "endpoint", "protocolIdentity", "responseMode", "harnessIdentity", "unchanged", "legacy"])(
+  "records unanswered input settings on restart: %s", async field => {
+    const { config, store, create, root, send, client } = await fixture();
+    send.mockResolvedValueOnce({ status: 500, headers: {}, body: {} });
+    await expect(create().invoke(request())).rejects.toThrow("Provider openai failed");
+    const prior = (await store.listArtifacts()).find(item => item.kind.endsWith("-input"));
+    if (!prior) throw new Error("INPUT_ABSENT");
+    const old = JSON.parse((await store.readArtifact(prior.artifactId)).content) as Record<string, unknown>;
+    if (field === "legacy") {
+      delete old["settings"];
+      await store.publish(prior.kind, old);
+    }
+    const changed = structuredClone(config);
+    if (field === "profile") Object.assign(changed.models["auditor-a"] ?? {}, { modelId: "other-model" });
+    if (field === "endpoint") {
+      const execution = changed.workflow["modelExecution"] as { endpoints: { endpoint: string }[] };
+      Object.assign(execution.endpoints[0] ?? {}, { endpoint: "https://other.example/v1" });
+    }
+    const resumed = new ModelActivities(new RunStore(root, store.runId), changed, client);
+    await resumed.invoke({ ...request(), schema: { parse: (value: unknown) => value },
+      ...(field === "effort" ? { effort: "high" as const } : {}),
+      ...(field === "maximumOutputTokens" ? { maximumOutputTokens: 5 } : {}),
+      ...(field === "responseMode" ? { responseMode: "harness_turn" as const } : {}),
+      ...(field === "protocolIdentity" ? { protocolIdentity: { protocolId: "discovery", protocolVersion: "1", protocolHash: "0".repeat(64) } } : {}),
+      ...(field === "harnessIdentity" ? { harnessIdentity: { id: "custom", version: "1", policyHash: "policy" } } : {}),
+    });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect((await loadActivityTraces(root, store.runId)).map(trace => trace.attempt)).toEqual([1, 2]);
+    const current = await store.artifactByKind(prior.kind);
+    const recorded = (await store.readArtifact(current?.artifactId ?? "")).content;
+    const change = (JSON.parse(recorded) as { settingsChange?: { previousInput: string; changed: string[]; unknown: string[] } }).settingsChange;
+    if (field === "unchanged") { expect(change).toBeUndefined(); return; }
+    expect(change).toBeDefined();
+    if (!change) throw new Error("CHANGE_ABSENT");
+    expect(change.changed).toEqual(field === "legacy" ? [] : [field]);
+    expect(change.unknown).toHaveLength(field === "legacy" ? 7 : 0);
+    const previous = (await store.readArtifact(change.previousInput)).content;
+    expect(JSON.parse(previous)).toEqual(old);
+    expect(recorded + previous).not.toMatch(/fixture-credential|FIXTURE_KEY|https:\/\//u);
+  });
