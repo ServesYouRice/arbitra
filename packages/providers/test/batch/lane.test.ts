@@ -756,3 +756,18 @@ it("keeps the reservation when a cancellation conflicts with another line for th
   expect((await env.budget()).reservations[0]?.settlement).toBeUndefined();
   expect((await env.lane().submissions())[0]?.anomalies).toEqual([expect.stringMatching(/^duplicate:/u)]);
 });
+
+it("isolates a failed Responses result from a completed sibling", async () => {
+  const env = environment();
+  const driver = new OpenAiBatchDriver({ endpoint: "https://fixture.invalid/", apiKeyEnv: "TEST" });
+  env.driver.parse = driver.parse.bind(driver);
+  env.driver.onResults = async () => (env.driver.submits[0]?.items ?? []).map(({ customId }, index) => ({
+    customId, outcome: "succeeded" as const, error: null,
+    body: { body: index === 0 ? { status: "failed", output: [] } : { status: "completed", output_text: "ok" } },
+  }));
+  const lane = env.lane();
+  const results = await Promise.allSettled([lane.execute(item("audit/a")), lane.execute(item("audit/b"))]);
+  expect(env.driver.submits).toHaveLength(1);
+  expect(results[0]).toMatchObject({ status: "rejected" });
+  expect(results[1]).toMatchObject({ status: "fulfilled", value: { response: { text: "ok" } } });
+});

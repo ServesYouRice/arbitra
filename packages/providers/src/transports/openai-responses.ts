@@ -1,4 +1,4 @@
-import type { HttpClient, TransportConfiguration } from "../transport-contract.js";
+import { TransportError, type HttpClient, type TransportConfiguration } from "../transport-contract.js";
 import { JsonProtocolTransport, assertOutputComplete, array, number, object, response, string, type ProtocolCodec } from "./json-transport.js";
 
 export const openAiResponsesCodec: ProtocolCodec = {
@@ -14,9 +14,28 @@ export const openAiResponsesCodec: ProtocolCodec = {
     tools: request.tools?.map((tool) => ({ type: "function", name: tool.name, description: tool.description, parameters: tool.inputSchema })),
     text: request.responseSchema === undefined ? undefined : { format: { type: "json_schema", name: "response", strict: true, schema: request.responseSchema } },
     reasoning: request.effortParams, previous_response_id: request.continuation }),
-  parse(body, request, headers) {
+  parse(body, request, headers, redact) {
     const root = object(body, "openai-responses response");
-    assertOutputComplete(root["status"] === "incomplete" && object(root["incomplete_details"] ?? {}, "incomplete details")["reason"] === "max_output_tokens");
+    const status = root["status"];
+    if (status === "incomplete") {
+      const reason = object(root["incomplete_details"] ?? {}, "incomplete details")["reason"];
+      assertOutputComplete(reason === "max_output_tokens");
+      if (reason === "content_filter") {
+        return response(request, { refusal: "content_filter", usage: openAiResponsesCodec.usage(body), requestId: headers["x-request-id"] ?? null });
+      }
+    }
+    if (status === "failed") {
+      const error = object(root["error"] ?? {}, "response error");
+      const code = error["code"];
+      const limited = code === "rate_limit_exceeded";
+      // Batch parsing has no credential in scope. Never copy an unmasked diagnostic into its item failure.
+      const detail = redact?.(string(error["message"]) ?? "");
+      throw new TransportError(limited ? "RATE_LIMIT" : "HTTP", "OpenAI response failed" + (detail ? ": " + detail : ""),
+        limited || code === "server_error");
+    }
+    if (status !== undefined && status !== "completed") {
+      throw new TransportError("MALFORMED_RESPONSE", "OpenAI response did not complete", false);
+    }
     if (!Array.isArray(root["output"]) && typeof root["output_text"] !== "string" && typeof root["refusal"] !== "string") {
       throw new Error("openai-responses response has no output");
     }
@@ -24,6 +43,10 @@ export const openAiResponsesCodec: ProtocolCodec = {
     let text: string | null = null; let refusal = string(root["refusal"]); const calls = [];
     for (const item of array(root["output"])) {
       const value = object(item, "output item");
+      if ((value["type"] === "message" || value["type"] === "function_call")
+        && value["status"] !== undefined && value["status"] !== "completed") {
+        throw new TransportError("MALFORMED_RESPONSE", "OpenAI output item did not complete", false);
+      }
       if (value["type"] === "function_call") {
         const raw = string(value["arguments"]) ?? "{}";
         calls.push({ id: string(value["call_id"]) ?? "", name: string(value["name"]) ?? "", arguments: JSON.parse(raw) as unknown });

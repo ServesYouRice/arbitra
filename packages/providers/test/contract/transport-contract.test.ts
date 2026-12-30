@@ -403,3 +403,40 @@ it.each([
     ? { code: "QUOTA", retryable: false }
     : { code: "RATE_LIMIT", retryable: true, retryAfterMs: 2500 });
 });
+
+describe("Responses completion", () => {
+  const send = (fields: Record<string, unknown>) => factory(OpenAiResponsesTransport)(new ScriptedHttpClient([
+    http(200, { usage: { input_tokens: 10, output_tokens: 2 }, output: [], ...fields }),
+  ])).send(request(), signal());
+
+  it.each([
+    ["failed", "server_error", "HTTP", true],
+    ["failed", "rate_limit_exceeded", "RATE_LIMIT", true],
+    ["failed", "invalid_request", "HTTP", false],
+    ["cancelled", null, "MALFORMED_RESPONSE", false],
+    ["queued", null, "MALFORMED_RESPONSE", false],
+    ["in_progress", null, "MALFORMED_RESPONSE", false],
+    ["unknown", null, "MALFORMED_RESPONSE", false],
+    ["incomplete", null, "MALFORMED_RESPONSE", false],
+  ] as const)("rejects %s (%s) and preserves usage", async (status, reason, code, retryable) => {
+    const error = { code: reason, message: "unavailable fixture-secret" };
+    const call = send({ status, error });
+    await expect(call).rejects.toMatchObject({ code, retryable, usage: { inputTokens: 10, outputTokens: 2 } });
+    if (status === "failed") await expect(call).rejects.toThrow("unavailable <redacted>");
+  });
+
+  it("returns only a refusal when content filtering interrupted output", async () => {
+    await expect(send({ status: "incomplete", incomplete_details: { reason: "content_filter" }, output_text: "partial",
+      output: [{ type: "function_call", name: "discard" }] })).resolves.toMatchObject({ refusal: "content_filter", text: null, toolCalls: [], usage: { outputTokens: 2 } });
+  });
+
+  it.each(["message", "function_call"])("rejects incomplete %s even with completed top-level status", async (type) => {
+    await expect(send({ status: "completed", output_text: "partial", output: [{ type, status: "incomplete" }] }))
+      .rejects.toMatchObject({ code: "MALFORMED_RESPONSE", retryable: false, usage: { outputTokens: 2 } });
+  });
+
+  it.each([{}, { status: "completed" }])("accepts completed or omitted status %j", async (fields) => {
+    await expect(send({ ...fields, output: [{ ...fields, type: "message", content: [{ type: "output_text", text: "done" }] }] }))
+      .resolves.toMatchObject({ text: "done" });
+  });
+});
