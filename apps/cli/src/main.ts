@@ -1,3 +1,4 @@
+import { redactSecrets } from "@arbitra/security/redaction";
 import type { OrchestratorCore } from "./core.js";
 import { executeCommand } from "./commands/execute.js";
 import { exitPolicy, type ExitCode } from "./exit-policy.js";
@@ -40,5 +41,5 @@ export async function runCli(
 }
 
 function describeError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return redactSecrets(error instanceof Error ? error.message : String(error)).text;
 }

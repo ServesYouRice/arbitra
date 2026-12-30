@@ -31,6 +31,16 @@ export type AuditCliTarget = Readonly<
   | { kind: "diff"; target: "staged" | "working_tree" | "range"; base?: string; head?: string; range?: string }
 >;
 
+/** SyntaxError can quote a fragment of the file, including a truncated secret. */
+async function readOperatorJson(path: string): Promise<unknown> {
+  const contents = await readFile(resolve(path), "utf8");
+  try { return JSON.parse(contents) as unknown; }
+  catch (error) {
+    if (error instanceof SyntaxError) throw new Error(`INVALID_JSON_FILE:${path}`);
+    throw error;
+  }
+}
+
 /**
  * The CLI's port, satisfied by the one orchestrator.
  *
@@ -40,7 +50,7 @@ export type AuditCliTarget = Readonly<
  */
 export function orchestratorCore(orchestrator: Orchestrator) {
   const load = async (configPath: string): Promise<RunConfig> => {
-    const parsed = JSON.parse(await readFile(resolve(configPath), "utf8")) as unknown;
+    const parsed = await readOperatorJson(configPath);
     return orchestrator.configurations.validate(parsed);
   };
 
@@ -99,7 +109,7 @@ export function orchestratorCore(orchestrator: Orchestrator) {
      * "acceptSuggested": true}`; with `acceptSuggested`, `answers` may be left out. */
     async respondCheckpoint(runId: string, checkpointId: string, version: string, decision: string): Promise<CoreCommandResult> {
       if (checkpointId !== PLAN_QUESTIONS_CHECKPOINT_ID) return { disposition: "passed", value: await orchestrator.respondCheckpoint(runId, checkpointId, { version, decision }) };
-      const file: unknown = JSON.parse(await readFile(resolve(decision), "utf8"));
+      const file: unknown = await readOperatorJson(decision);
       const { answers, acceptSuggested } = typeof file === "object" && file !== null && !Array.isArray(file) ? file as { answers?: unknown; acceptSuggested?: unknown } : { answers: undefined, acceptSuggested: undefined };
       return { disposition: "passed", value: await orchestrator.respondCheckpoint(runId, checkpointId, { version, answers: answers ?? (acceptSuggested === true ? [] : undefined), ...(acceptSuggested === undefined ? {} : { acceptSuggested }) }) };
     },
@@ -117,7 +127,7 @@ export function orchestratorCore(orchestrator: Orchestrator) {
     async workflow(request: WorkflowCliRequest): Promise<CoreCommandResult> {
       if (request.action === "list") return { disposition: "passed", value: await orchestrator.listWorkflowGraphs() };
       if (request.action === "show") return { disposition: "passed", value: request.version === undefined ? await orchestrator.workflowGraphVersions(request.graphId) : await orchestrator.workflowGraph(request.graphId, request.version) };
-      const graph: unknown = JSON.parse(await readFile(resolve(request.graphPath), "utf8"));
+      const graph: unknown = await readOperatorJson(request.graphPath);
       const body = { graph, authorize: request.authorize, ...(request.configurationId === undefined ? {} : { configurationId: request.configurationId }) };
       const validation = await orchestrator.validateWorkflowGraph(body);
       if (!validation.valid) return { disposition: "failed", reasons: [...new Set(validation.diagnostics.map(({ code }) => code))], value: validation };
@@ -131,13 +141,13 @@ export function orchestratorCore(orchestrator: Orchestrator) {
       return { disposition: "passed", value: await orchestrator.approveRequirements(runId, { artifactId, ambiguityIds }) };
     },
     async reviseRequirements(runId: string, artifactId: string, draftPath: string): Promise<CoreCommandResult> {
-      const draft: unknown = JSON.parse(await readFile(resolve(draftPath), "utf8"));
+      const draft: unknown = await readOperatorJson(draftPath);
       return { disposition: "passed", value: await orchestrator.reviseRequirements(runId, artifactId, draft) };
     },
     /** Configuration errors fail validation; environment readiness is reported alongside. */
     async validate(configPath: string): Promise<CoreCommandResult> {
       let parsed: unknown;
-      try { parsed = JSON.parse(await readFile(resolve(configPath), "utf8")) as unknown; }
+      try { parsed = await readOperatorJson(configPath); }
       catch (error) {
         return { disposition: "failed", reasons: ["invalid_configuration"], value: { valid: false, message: describe(error) } };
       }
@@ -212,7 +222,7 @@ export function orchestratorCore(orchestrator: Orchestrator) {
 
     /** A mode-specific replay request read from a JSON file; the same request the HTTP route accepts. */
     async replayRequest(runId: string, requestPath: string): Promise<CoreCommandResult> {
-      const request: unknown = JSON.parse(await readFile(resolve(requestPath), "utf8"));
+      const request: unknown = await readOperatorJson(requestPath);
       const replayed = await orchestrator.replay(runId, request as ReplayRequest);
       return completed(replayed.runId, replayed.state);
     },
