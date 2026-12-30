@@ -169,7 +169,7 @@ export class CliTransport implements ProviderTransport {
       try {
         result = await this.#process.run({ executable: executable.command, arguments: [...executable.prefixArguments, ...invocation.arguments], cwd: directories.work,
           environment: invocation.environment, stdin: invocation.stdin, timeoutMs: this.#timeoutMs, maximumOutputBytes: this.#maximumOutputBytes, signal: processSignal,
-          onLine: (line) => { recorder.line(line); reader.line(line); }, onStderr: (chunk) => recorder.stderr(chunk) });
+          onLine: (line) => { recorder.line(line); reader.line(line); }, onStderr: (chunk) => { recorder.stderr(chunk); reader.stderr?.(chunk); } });
       } finally {
         // Resolve any pending reason before accepting a reply or removing the conversation database.
         await reader.settle?.();

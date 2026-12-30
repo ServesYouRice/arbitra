@@ -1205,3 +1205,34 @@ describe("Antigravity pending reason", () => {
     } finally { clearTimeout(timer); }
   });
 });
+
+it("rejects a denied tool after the captured stderr head despite SUCCESS", async () => {
+  const stderr = "ordinary log\n".repeat(7000) + "Tool run_command requires approval\nfinal trace marker";
+  const f = await fixture({ vendor: "antigravity", replies: [{ kind: "text", text: "untrusted", stderr }] });
+  const error = await failure(send(f.transport));
+  expect(error).toMatchObject({ code: "MALFORMED_RESPONSE", retryable: true });
+  expect(error.message).toContain("Tool run_command requires approval");
+  expect(error.stream?.stderrTail).toContain("final trace marker");
+});
+
+it.each(["split", "head only", "ordinary"] as const)("checks bounded Antigravity stderr (%s)", async (mode) => {
+  const port: NativeProcessPort = { async run(input) {
+    const done = { pid: null, exitCode: 0, exitSignal: null, stopped: null, violation: null, stdout: "", stderr: "", treeTerminated: true };
+    if (input.arguments.includes("--version")) return { ...done, stdout: "agy 1.3.3\n" };
+    if (mode !== "head only") {
+      for (let i = 0; i < 80; i++) input.onStderr?.("x".repeat(8192));
+      input.onStderr?.(mode === "split" ? " Tool token=private-value requires appro" : " EACCES: permission den");
+      input.onStderr?.(mode === "split" ? "val" : "ied");
+    }
+    input.onLine?.(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "answer" } }));
+    return { ...done, stderr: mode === "head only" ? "Tool token=private-value requires approval" : "x".repeat(65536) };
+  } };
+  const f = await fixture({ vendor: "antigravity", replies: [] }, { port });
+  if (mode === "ordinary") await expect(send(f.transport)).resolves.toMatchObject({ text: "answer" });
+  else {
+    const error = await failure(send(f.transport));
+    expect(error).toMatchObject({ code: "MALFORMED_RESPONSE", retryable: true });
+    expect(error.message).toContain("requires approval");
+    expect(error.message).not.toContain("private-value");
+  }
+});

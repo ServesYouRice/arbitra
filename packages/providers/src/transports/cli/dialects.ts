@@ -3,6 +3,7 @@ import { writeFile, mkdir, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { TransportError, type TransportRequest, type TransportUsage } from "../../transport-contract.js";
+import { redactCliDiagnostic } from "./redact.js";
 import type { CliPrompt } from "./prompt.js";
 import { classifyCliFailure, cliFailureDetail, type CliFailureContext } from "./classify.js";
 import { requireCliTransportSupport, type CliAuthMode, type CliTransportSupport } from "./support.js";
@@ -39,6 +40,7 @@ export interface CliStreamReader {
   /** A process may exit while its final diagnostic is still being written. */
   settle?(): Promise<void>;
   line(line: string): void;
+  stderr?(chunk: string): void;
   /** The CLI's own session or conversation ID, once the stream has named it. */
   sessionId?(): string | null;
   /** The completed reply, or a classified failure. Called only when the process was not stopped. */
@@ -598,6 +600,22 @@ export const antigravityDialect: CliDialect = {
     let envelope: Record<string, unknown> | null = null; let streamed = ""; let conversation: string | null = null;
     // A failed function call the CLI reports after the model wrote its whole reply as text: kept, not thrown at once.
     let functionCallFailure: TransportError | null = null;
+    let notice: string | undefined;
+    let tail: string | undefined;
+    function scanStderr(chunk: string, final = false): void {
+      if (notice !== undefined) return;
+      const buffer = (tail ?? "") + chunk;
+      const match = ANTIGRAVITY_DENIAL.exec(buffer);
+      // A word boundary at a chunk end might disappear when the next chunk arrives.
+      if (match && (final || match.index + match[0].length < buffer.length)) {
+        notice = redactCliDiagnostic(match[0]).slice(0, 80);
+        return;
+      }
+      // The pattern spans at most 120 intervening code points plus its keywords.
+      // Keep enough UTF-16 units for a split match and preserve its leading word boundary.
+      const start = Math.max(buffer.lastIndexOf("\n") + 1, buffer.length - 320);
+      tail = (start > 0 && /\w/u.test(buffer[start - 1] ?? "") ? "x" : "") + buffer.slice(start);
+    }
     const pending: Promise<void>[] = [];
     function classify(reason: StepText): void {
       const failure = antigravityModelFailure(reason);
@@ -616,6 +634,7 @@ export const antigravityDialect: CliDialect = {
     }
     return {
       async settle() { await Promise.all(pending); },
+      stderr: scanStderr,
       sessionId: () => conversation,
       // Events are {"event": <kind>, <kind>: {...}}: init, step_update (one per agent step) and result.
       line(line) {
@@ -642,7 +661,8 @@ export const antigravityDialect: CliDialect = {
         } else if (kind !== "init" && /tool|function|command|action|permission/iu.test(kind)) throw forbiddenToolUse(ANTIGRAVITY, `a ${kind.slice(0, 60)} event`, true);
       },
       finish(exitCode, stderr) {
-        if (ANTIGRAVITY_DENIAL.test(stderr)) throw forbiddenToolUse(ANTIGRAVITY, `a tool call that was soft-denied (${stderr.split(/\r?\n/u).find((line) => ANTIGRAVITY_DENIAL.test(line))?.trim().slice(0, 80) ?? "stderr notice"})`, true);
+        scanStderr(tail === undefined ? stderr : "", true);
+        if (notice !== undefined) throw forbiddenToolUse(ANTIGRAVITY, `a tool call that was soft-denied (${notice})`, true);
         if (envelope === null) {
           if (functionCallFailure !== null && exitCode === 0 && stderr.trim() === "") {
             return answeredBeforeFunctionCallFailure({}, streamed, conversation, functionCallFailure);
