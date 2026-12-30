@@ -31,6 +31,10 @@ export const requirementsIndexSchema = z.strictObject({
   requirements: z.array(z.strictObject({ id: text, kind: z.enum(["assumption", "ambiguity", "acceptance"]), title: z.string().min(1).max(300) })).min(1),
   outOfScope: z.array(text),
 }).superRefine((value, context) => {
+  const kinds = new Set(value.requirements.map(({ kind }) => kind));
+  for (const kind of ["assumption", "acceptance"] as const) {
+    if (!kinds.has(kind)) context.addIssue({ code: "custom", path: ["requirements"], message: `Missing required kind: ${kind}` });
+  }
   if (new Set(value.requirements.map(({ id }) => id)).size !== value.requirements.length) context.addIssue({ code: "custom", path: ["requirements"], message: "Duplicate requirements identifier" });
 });
 export const requirementsFragmentSchema = z.strictObject({ assumptions: z.array(assumption), ambiguities: z.array(ambiguity), acceptance: z.array(acceptance) }).superRefine(uniqueIdentifiers);

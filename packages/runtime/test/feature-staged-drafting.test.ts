@@ -32,7 +32,7 @@ const RECORDS = new Map<string, Record<string, unknown>>([
 ]);
 const INDEX = { requirements: [{ id: "assumption", kind: "assumption", title: "Existing sessions" }, { id: "migration", kind: "ambiguity", title: "Session migration" }, ...ACCEPTANCE.map(({ id }) => ({ id, kind: "acceptance", title: `Preference ${id}` }))], outOfScope: ["Billing changes"] };
 
-it.each(["complete", "interrupted"] as const)("drafts and explores oversized Feature requirements through durable staged paths: %s", async (scenario) => {
+it.each(["complete", "interrupted", "repair"] as const)("drafts and explores oversized Feature requirements through durable staged paths: %s", async (scenario) => {
   const root = await mkdtemp(join(tmpdir(), "feature-drafting-")); roots.push(root);
   await writeFile(join(root, "session.ts"), "export const version = 1;\n");
   const snapshot = await snapshotRepository(root);
@@ -41,7 +41,7 @@ it.each(["complete", "interrupted"] as const)("drafts and explores oversized Fea
   if (profile === undefined) throw new Error("FIXTURE_PROFILE_ABSENT");
   const config = runConfigSchema.parse({ ...example, mode: "feature", scope: { kind: "repository" }, models: { analyst: { ...profile, limits: { ...profile.limits, contextTokens: 60_000 } } }, workflow: {
     modelExecution: { endpoints: [{ id: "primary", providerId: profile.provider, transport: profile.transport, endpoint: "https://fixture.example/v1", apiKeyEnvVar: "FIXTURE_KEY" }],
-      modelEndpoints: { analyst: "primary" }, maximumOutputTokens: 2000, maximumTokens: 100_000_000, maximumRetries: 0, timeoutMs: 30_000,
+      modelEndpoints: { analyst: "primary" }, maximumOutputTokens: 2000, maximumTokens: 100_000_000, maximumRetries: 0, maximumOutputRepairs: scenario === "repair" ? 1 : 0, timeoutMs: 30_000,
       rateLimits: { [profile.provider]: { rpm: 100_000, tpm: 100_000_000, maxConcurrent: 4 } } },
   } });
   const calls: { stage: string; input: Record<string, unknown> }[] = [];
@@ -52,7 +52,11 @@ it.each(["complete", "interrupted"] as const)("drafts and explores oversized Fea
     const truncated = (stage: string) => { calls.push({ stage, input }); return { status: 200, headers: {}, body: { status: "incomplete", incomplete_details: { reason: "max_output_tokens" }, output_text: '{"assumptions":[', usage: { input_tokens: 20, output_tokens: 2000 } } }; };
     // The complete draft and any record batch of more than two records exceed the output ceiling.
     if (system.startsWith("Derive a requirements draft")) return truncated("requirements-full");
-    if (system.startsWith("The complete requirements draft")) return respond("requirements-index", INDEX);
+    if (system.startsWith("The complete requirements draft")) {
+      if (scenario === "repair" && calls.length === 1) return respond("incomplete-index", { ...INDEX, requirements: INDEX.requirements.filter(({ kind }) => kind !== "assumption") });
+      if (scenario === "repair") expect(JSON.stringify(request.body)).toContain("Missing required kind: assumption");
+      return respond("requirements-index", INDEX);
+    }
     if (system.startsWith("Write the complete requirement records")) {
       const ids = (input["draftScope"] as { requirementIds: string[] }).requirementIds;
       if (ids.length > 2) return truncated("requirements-records");
@@ -78,6 +82,9 @@ it.each(["complete", "interrupted"] as const)("drafts and explores oversized Fea
   };
   if (scenario === "interrupted") await expect(run()).rejects.toThrow("Provider openai failed");
   const { exploration, routing } = await run();
+  if (scenario === "repair") {
+    expect(calls.slice(0, 3).map(({ stage }) => stage)).toEqual(["requirements-full", "incomplete-index", "requirements-index"]);
+  }
   const stages = calls.map(({ stage }) => stage);
   // The one-call draft was output-limited once and never repeated; oversized record batches split.
   expect(stages.filter((stage) => stage === "requirements-full")).toHaveLength(1);
