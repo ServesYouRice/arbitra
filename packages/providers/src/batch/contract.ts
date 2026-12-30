@@ -38,6 +38,8 @@ export type BatchLookup =
   | { readonly kind: "unsupported"; readonly reason: string };
 
 export interface BatchJobStatus {
+  /** Echo of the submitted key, null when unavailable. Older drivers may omit it. */
+  readonly submissionKey?: string | null;
   /** Applies only to absent item lines. Older drivers can omit it. */
   readonly terminalOutcome?: "completed" | "failed" | "cancelled" | "expired" | null;
   readonly ended: boolean;

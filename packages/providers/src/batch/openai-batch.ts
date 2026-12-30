@@ -76,6 +76,7 @@ export class OpenAiBatchDriver implements BatchDriver {
     const errorData = record(batch["errors"] ?? {}, "openai batch errors")["data"];
     const first = Array.isArray(errorData) && errorData.length > 0 ? record(errorData[0], "openai batch error") : null;
     return {
+      submissionKey: text(record(batch["metadata"] ?? {}, "openai batch metadata")[METADATA_KEY]),
       ended: ENDED.has(status), providerStatus: status,
       terminalOutcome: status === "completed" || status === "failed" || status === "cancelled" || status === "expired" ? status : null,
       jobFailure: status === "failed" ? { code: text(first?.["code"]) ?? "BATCH_FAILED", message: text(first?.["message"]) ?? "OpenAI batch failed" } : null,

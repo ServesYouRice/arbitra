@@ -132,7 +132,7 @@ describe("batch lane", () => {
 
   it("binds an operator-found job only against the current version after checking it exists, and never twice", async () => {
     const env = environment();
-    env.driver.onSubmit = async (input) => { if (input.items.some(({ customId }) => customId.includes(BatchLane.itemIdFor("audit/a")))) throw new BatchRequestError("TIMEOUT", "timed out", "unknown", true); return { providerJobId: "job-other" }; };
+    env.driver.onSubmit = async (input) => { if (input.items.some(({ request }) => request.messages[0]?.content === "question audit/a")) throw new BatchRequestError("TIMEOUT", "timed out", "unknown", true); return { providerJobId: "job-other" }; };
     const error = await env.lane().execute(item("audit/a")).catch((caught: unknown) => caught) as BatchSubmissionUncertainError;
     await env.lane().execute(item("audit/b"));
     const view = (await env.lane().view()).find(({ id }) => id === error.submissionId);
@@ -152,7 +152,7 @@ describe("batch lane", () => {
 
     // Collected normally on the next execution; the item keeps its identity and is never resubmitted.
     env.driver.onStatus = async () => ({ ended: true, providerStatus: "ended", jobFailure: null });
-    env.driver.onResults = async (jobId) => jobId === "job-found" ? [{ customId: `a1-${BatchLane.itemIdFor("audit/a")}`, outcome: "succeeded", body: { text: "found" }, error: null }] : [];
+    env.driver.onResults = async (jobId) => jobId === "job-found" ? [{ customId: env.driver.submits[0]?.items[0]?.customId ?? "", outcome: "succeeded", body: { text: "found" }, error: null }] : [];
     await expect(env.lane().execute(item("audit/a"))).resolves.toMatchObject({ response: { text: "found" }, provenance: { traceId: "trace-audit/a", attempt: 1, providerJobId: "job-found" } });
     expect(env.driver.submits).toHaveLength(2);
   });
@@ -617,7 +617,7 @@ it("allows a slow upload and creation that each finish before the request timeou
     } },
   });
   Object.assign(env.driver, { submit: driver.submit.bind(driver) });
-  env.driver.onResults = async () => [{ customId: "a1-" + BatchLane.itemIdFor("audit/a"), outcome: "succeeded", body: { text: "ok" }, error: null }];
+  env.driver.onResults = async () => [{ customId: (await env.lane().item("audit/a"))?.attempts[0]?.customId ?? "", outcome: "succeeded", body: { text: "ok" }, error: null }];
   await expect(env.lane().execute(item("audit/a"))).resolves.toMatchObject({ provenance: { providerJobId: "job" } });
   expect(env.driver.finds).toEqual([]);
 });
@@ -770,4 +770,44 @@ it("isolates a failed Responses result from a completed sibling", async () => {
   expect(env.driver.submits).toHaveLength(1);
   expect(results[0]).toMatchObject({ status: "rejected" });
   expect(results[1]).toMatchObject({ status: "fulfilled", value: { response: { text: "ok" } } });
+});
+
+async function uncertainItem() {
+  const env = environment();
+  env.driver.onSubmit = async () => { throw new BatchRequestError("NETWORK", "lost reply", "unknown", true); };
+  await expect(env.lane().execute(item("same"))).rejects.toBeInstanceOf(BatchSubmissionUncertainError);
+  const [submission] = await env.lane().submissions();
+  if (!submission) throw new Error("missing submission");
+  const bind = () => env.lane().resolveUncertain(submission.id, BatchLane.versionOf(submission), { decision: "provider_job", providerJobId: "selected" }, "operator");
+  return { env, submission, bind };
+}
+
+it.each(["namespace", "fingerprint"])("never delivers another request's response after binding without metadata: %s", async (difference) => {
+  const other = environment();
+  const lane = new BatchLane({ namespace: difference === "namespace" ? "run-2" : "run-1", driver: () => other.driver,
+    backend: other.backend, timer: other.timer, requestTimeoutMs: 5000, budget: { reserve: async () => ({ allowed: true }), recordActual: async () => {} } });
+  await lane.execute(item("same", difference === "fingerprint" ? { fingerprint: "other" } : {}));
+  const { env, bind } = await uncertainItem();
+  env.driver.onStatus = async () => ({ submissionKey: null, ended: true, providerStatus: "ended", jobFailure: null });
+  env.driver.onResults = async () => other.driver.succeedAll();
+  await bind();
+  await expect(env.lane().execute(item("same"))).rejects.toThrow(/BATCH_RESULT_MISSING|No result line/u);
+  const foreign = other.driver.submits[0]?.items[0]?.customId;
+  expect(foreign).toMatch(/^a1-[a-f0-9]{40}$/u);
+  expect((await env.lane().submissions())[0]?.anomalies).toEqual(["unmatched:" + foreign]);
+  expect(env.driver.submits).toHaveLength(1);
+});
+
+it("refuses a mismatched submission key without writing or releasing the reservation", async () => {
+  const { env, bind } = await uncertainItem();
+  const before = structuredClone(env.backend.values);
+  const budget = await env.budget();
+  let submissionKey = "other";
+  env.driver.onStatus = async () => ({ submissionKey, ended: false, providerStatus: "running", jobFailure: null });
+  await expect(bind()).rejects.toThrow("BATCH_PROVIDER_JOB_KEY_MISMATCH");
+  expect(env.backend.values).toEqual(before);
+  submissionKey = env.driver.submits[0]?.submissionKey ?? "";
+  await expect(bind()).resolves.toMatchObject({ providerJobId: "selected" });
+  expect(await env.budget()).toEqual(budget);
+  expect(env.driver.submits).toHaveLength(1);
 });

@@ -215,7 +215,7 @@ describe.skipIf(!enabled)("P15 live batch validation", () => {
       const deadline = Date.now() + 120_000;
       let submission: BatchSubmissionRecord | undefined;
       while (Date.now() < deadline) {
-        submission = (await submissions()).find((record) => record.members.some(({ customId }) => customId.endsWith(BatchLane.itemIdFor(entry.activityId))));
+        submission = (await submissions()).find((record) => record.members.some(({ itemId }) => itemId === BatchLane.itemIdFor(entry.activityId)));
         if (submission !== undefined && submission.state !== "prepared" && submission.state !== "sending") break;
         if (await Promise.race([execution, delay(250, null)]) !== null) break;
       }

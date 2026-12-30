@@ -43,7 +43,7 @@ export class AnthropicBatchDriver implements BatchDriver {
   async status(providerJobId: string, signal: AbortSignal, options?: BatchCallOptions): Promise<BatchJobStatus> {
     const batch = await this.#batch(providerJobId, signal, options);
     const status = requiredText(batch["processing_status"], "anthropic processing_status");
-    return { ended: status === "ended", terminalOutcome: status === "ended" ? "completed" : null, providerStatus: status, jobFailure: null };
+    return { submissionKey: null, ended: status === "ended", terminalOutcome: status === "ended" ? "completed" : null, providerStatus: status, jobFailure: null };
   }
 
   async results(providerJobId: string, signal: AbortSignal, options?: BatchCallOptions): Promise<readonly BatchRawItemResult[]> {

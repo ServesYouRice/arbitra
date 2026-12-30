@@ -222,7 +222,7 @@ export class BatchLane {
 
   async execute(item: BatchLaneItem): Promise<BatchLaneResult> {
     validateItem(item);
-    if (item.signal.aborted) throw new BatchItemCancelledError(LaneIds.custom(1, BatchLane.itemIdFor(item.activityId)));
+    if (item.signal.aborted) throw new BatchItemCancelledError(LaneIds.custom(1, this.options.namespace, item));
     const itemId = BatchLane.itemIdFor(item.activityId);
     const plan = await this.#serial(() => this.#plan(item, itemId));
     if (plan.action === "deliver") return this.#resultOf(item, itemId, plan.attempt);
@@ -298,8 +298,11 @@ export class BatchLane {
       if (!PROVIDER_JOB_ID.test(jobId)) throw new Error("INVALID_PROVIDER_JOB_ID");
       const bound = (await this.submissions()).find((other) => other.id !== submissionId && other.providerJobId === jobId);
       if (bound !== undefined) throw new Error(`BATCH_PROVIDER_JOB_ALREADY_BOUND:${jobId}:${bound.id}`);
-      try { providerStatus = (await this.options.driver(decided.endpointId).status(jobId, ...this.#request())).providerStatus; }
+      let status: BatchJobStatus;
+      try { status = await this.options.driver(decided.endpointId).status(jobId, ...this.#request()); }
       catch (error) { throw new Error(`BATCH_PROVIDER_JOB_UNVERIFIED:${jobId}: ${error instanceof Error ? error.message : String(error)}`); }
+      if (status.submissionKey != null && status.submissionKey !== decided.key) throw new Error(`BATCH_PROVIDER_JOB_KEY_MISMATCH:${jobId}`);
+      providerStatus = status.providerStatus;
     }
     return this.#serial(async () => {
       const submission = await current();
@@ -395,7 +398,7 @@ export class BatchLane {
       reservationId = reservation.reservationId ?? null;
     }
     const attempt: BatchAttemptRecord = {
-      attempt: attemptNumber, customId: LaneIds.custom(attemptNumber, itemId), reservationId, estimatedTokens: item.estimatedTokens,
+      attempt: attemptNumber, customId: LaneIds.custom(attemptNumber, this.options.namespace, item), reservationId, estimatedTokens: item.estimatedTokens,
       reservationTransferred: false, submissionId: null, state: "queued", cancelRequested: false, late: false, body: null, error: null, usage: null,
     };
     record = {
@@ -802,7 +805,10 @@ export class BatchLane {
   }
 }
 
-const LaneIds = { custom: (attempt: number, itemId: string): string => `a${attempt}-${itemId}` };
+const LaneIds = {
+  custom: (attempt: number, namespace: string, item: BatchLaneItem): string =>
+    `a${attempt}-${digest(JSON.stringify([namespace, item.activityId, item.fingerprint])).slice(0, 40)}`,
+};
 
 function digest(value: string): string { return createHash("sha256").update(value).digest("hex"); }
 
