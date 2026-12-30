@@ -1,7 +1,8 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { ModelHarness } from "../src/model-harness.js";
+import { afterEach, expect, it, vi } from "vitest";
 import { runConfigSchema } from "@arbitra/schemas/config.js";
 import { modelTestingAnalysis } from "../src/model-testing-analysis.js";
 import { snapshotRepository } from "../src/repository.js";
@@ -9,12 +10,26 @@ import { RunStore } from "../src/run-store.js";
 import { TestingPipeline } from "../src/testing-pipeline.js";
 
 const roots: string[] = [];
-afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
+afterEach(async () => { vi.restoreAllMocks(); await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
 
-it.each(["complete", "limited", "restart", "invalid-selection", "fabricated-evidence", "non-frontier", "empty"])("runs read-only grounded Testing analysis: %s", async (scenario) => {
+it.each(["complete", "omitted", "read-all", "read-part", "truncated", "partition", "limited", "restart", "invalid-selection", "fabricated-evidence", "non-frontier", "empty"])("runs read-only grounded Testing analysis: %s", async (scenario) => {
   const root = await mkdtemp(join(tmpdir(), "model-testing-")); roots.push(root);
-  await writeFile(join(root, "auth.ts"), "export const authorized = false;\n");
-  await writeFile(join(root, "auth.unit.test.ts"), "test('unrelated', () => {});\n");
+  const omit = ["omitted", "read-all", "read-part", "truncated", "partition"].includes(scenario);
+  const tool = ["read-all", "read-part", "truncated"].includes(scenario);
+  if (omit) {
+    // Make only auth.ts too large, both for the complete request and individual source sizing.
+    const cost = ModelHarness.prototype.estimateSourceTokens;
+    vi.spyOn(ModelHarness.prototype, "estimateSourceTokens").mockImplementation(function (this: ModelHarness, source) {
+      return (source as { path: string }).path === "auth.ts" ? Number.MAX_SAFE_INTEGER : cost.call(this, source);
+    });
+    const within = ModelHarness.prototype.withinInputBudget;
+    vi.spyOn(ModelHarness.prototype, "withinInputBudget").mockImplementation(function (this: ModelHarness, payload, maximum) {
+      const files = (payload as { repository?: { path: string }[] }).repository;
+      return !files?.some(file => file.path === "auth.ts") && within.call(this, payload, maximum);
+    });
+  }
+  await writeFile(join(root, "auth.ts"), "export const authorized = false;\n" + (omit ? "// " + "x".repeat(scenario === "truncated" ? 40_000 : 10) + "\n" : ""));
+  if (scenario !== "partition") await writeFile(join(root, "auth.unit.test.ts"), "test('unrelated', () => {});\n");
   await writeFile(join(root, "package.json"), '{"scripts":{"test":"vitest run"}}');
   const snapshot = await snapshotRepository(root, 10, { includeTestMetadata: true });
   const example = runConfigSchema.parse(JSON.parse(await readFile(new URL("../../../examples/audit-balanced.json", import.meta.url), "utf8")));
@@ -27,12 +42,18 @@ it.each(["complete", "limited", "restart", "invalid-selection", "fabricated-evid
       rateLimits: { [profile.provider]: { rpm: 100, tpm: 1000000, maxConcurrent: 4 } } },
   } });
   const risk = { summary: "Auth tests need assertions", surfaces: scenario === "empty" ? [] : [{ id: "auth", paths: ["auth.ts"], categories: ["unit"], severity: "high", failureModes: ["unauthorized access"], evidence: [{ path: "auth.ts", startLine: 1, endLine: 1, text: scenario === "fabricated-evidence" ? "invented" : "export const authorized = false;" }] }],
-    reviewedSourcePaths: ["auth.ts"], reviewedTestPaths: scenario === "limited" ? [] : ["auth.unit.test.ts"], limitations: [] };
+    reviewedSourcePaths: ["auth.ts"], reviewedTestPaths: scenario === "limited" || scenario === "partition" ? [] : ["auth.unit.test.ts"], limitations: [] };
   const selection = { selectedGapIds: scenario === "empty" || scenario === "invalid-selection" ? [] : ["GAP-auth-1"], rejected: [], limitations: [] };
   const responses: unknown[] = [risk, ...(scenario === "restart" ? [new Error("FIXTURE_INTERRUPTED")] : []), selection];
   let calls = 0;
   const options = { signal: new AbortController().signal, transport: { credential: () => "fixture-credential", client: { async send() {
     calls += 1;
+    if (calls === 1 && scenario === "partition") return { status: 200, headers: {}, body: { status: "incomplete", incomplete_details: { reason: "max_output_tokens" }, output_text: "{", usage: { input_tokens: 10, output_tokens: 2000 } } };
+    if (calls === 1 && tool) {
+      const ranges = scenario === "truncated" ? [{}] : scenario === "read-all" ? [{ endLine: 1 }, { startLine: 2 }] : [{ endLine: 1 }];
+      return { status: 200, headers: {}, body: { output_text: "", output: ranges.map((range, i) => ({ type: "function_call", name: "repo_read_file", call_id: "read-" + i,
+        arguments: JSON.stringify({ path: "auth.ts", ...range }) })), usage: { input_tokens: 10, output_tokens: 10 } } };
+    }
     const response = responses.shift();
     if (response instanceof Error) throw response;
     if (response === undefined) throw new Error("UNEXPECTED_PROVIDER_CALL");
@@ -49,12 +70,14 @@ it.each(["complete", "limited", "restart", "invalid-selection", "fabricated-evid
   if (scenario === "restart") await expect(modelTestingAnalysis(store(), config, snapshot, options)).rejects.toThrow("Provider openai failed");
   const result = await modelTestingAnalysis(store(), config, snapshot, options);
   expect(result.gaps.map(({ id }) => id)).toEqual(scenario === "empty" ? [] : ["GAP-auth-1"]);
-  expect(result.coverageComplete).toBe(scenario !== "limited");
-  expect(result.limitations).toEqual(scenario === "limited" ? ["test_not_reviewed:auth.unit.test.ts"] : []);
+  const unsupported = omit && scenario !== "read-all";
+  expect(result.coverageComplete).toBe(scenario !== "limited" && !unsupported);
+  if (omit) expect(result.risk.reviewedSourcePaths).toEqual(unsupported ? [] : ["auth.ts"]);
+  expect(result.limitations).toEqual(scenario === "limited" ? ["test_not_reviewed:auth.unit.test.ts"] : unsupported ? ["source_not_reviewed:auth.ts"] : []);
   expect(result.testsExecuted).toBe(false);
   expect(result.commands[0]?.command).toBe("npm run test");
   expect(await modelTestingAnalysis(store(), config, snapshot, options)).toEqual(result);
-  expect(calls).toBe(scenario === "restart" ? 3 : 2);
+  expect(calls).toBe(scenario === "restart" || scenario === "partition" || tool ? 3 : 2);
   expect((await snapshotRepository(root, 10, { includeTestMetadata: true })).files).toEqual(snapshot.files);
 });
 

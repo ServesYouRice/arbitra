@@ -1,3 +1,4 @@
+import type { HarnessEvent } from "@arbitra/harness/adapter.js";
 import { createHash } from "node:crypto";
 import { canonicalJson } from "@arbitra/core/config/config-store.js";
 import type { RunConfig } from "@arbitra/schemas/config.js";
@@ -53,11 +54,25 @@ export async function modelTestingAnalysis(store: RunStore, config: RunConfig, s
     catch (error) { if (isCapacityError(error)) return undefined; throw error; }
   };
   await store.publish("testing-inventory", { inventory, commands, scope: config.scope }, "testing");
-  const risk = await replanOnOutputLimit(async () => {
+  // Validate every original claim (including surface membership) before reducing
+  // the coverage credit. A grounded risk remains useful even for a partial read.
+  const supported = new Set<string>();
+  const analyse = async (sent: ModelActivityRequest<TestingRisk>, fullPaths: readonly string[]) => {
+    const ranges = new Map<string, [number, number][]>();
+    const result = await harness.invoke(sent, events => collectReads(events, ranges));
+    const supplied = new Set(fullPaths);
+    for (const path of [...result.reviewedSourcePaths, ...result.reviewedTestPaths]) {
+      const file = files.get(path);
+      if (supplied.has(path) || (file && coversFile(file.lines, ranges.get(path)))) supported.add(path);
+    }
+    return result;
+  };
+  const claimed = await replanOnOutputLimit(async () => {
+    supported.clear();
     const allocated = await allocate({ goal: settings.goal, inventory, repository: sources(snapshot.files.map(({ path }) => path)) });
     if (allocated !== undefined) {
       await store.publish("testing-risk-context", { ...allocated.coverage, maximumEstimatedTokens: maximum }, "testing");
-      return await harness.invoke({ ...request(allocated.input), schema: { parse: (value: unknown) => validateTestingRisk(value, snapshot, inventory, settings.goal) } });
+      return await analyse({ ...request(allocated.input), schema: { parse: (value: unknown) => validateTestingRisk(value, snapshot, inventory, settings.goal) } }, allocated.coverage.fullPaths);
     }
     // Partition reviewed paths; each partition carries its complete files, the scoped inventory
     // and global counts. Surfaces, evidence, reviewed paths and limitations merge verbatim.
@@ -90,7 +105,7 @@ export async function modelTestingAnalysis(store: RunStore, config: RunConfig, s
       if (allocated === undefined) throw new Error(`TESTING_RISK_PATH_CONTEXT_EXCEEDED:${paths[0] ?? ""}`);
       const activityId = request(allocated.input, paths).activityId;
       await store.publish(`testing-risk-context-${createHash("sha256").update(activityId).digest("hex").slice(0, 24)}`, { activityId, ...allocated.coverage, maximumEstimatedTokens: maximum }, "testing");
-      parts.push(await harness.invoke({ ...request(allocated.input, paths), schema: { parse: (value: unknown) => validateTestingRisk(value, snapshot, scoped, settings.goal) } }));
+      parts.push(await analyse({ ...request(allocated.input, paths), schema: { parse: (value: unknown) => validateTestingRisk(value, snapshot, scoped, settings.goal) } }, allocated.coverage.fullPaths));
     }
     // Surface IDs from separate partitions stay distinct; a repeated ID is scoped, never merged away.
     const seen = new Set<string>();
@@ -102,6 +117,8 @@ export async function modelTestingAnalysis(store: RunStore, config: RunConfig, s
       reviewedSourcePaths: parts.flatMap(({ reviewedSourcePaths }) => reviewedSourcePaths), limitations: [...new Set(parts.flatMap(({ limitations }) => limitations))],
       documentedBehaviourConflicts: [...new Map(parts.flatMap(({ documentedBehaviourConflicts }) => documentedBehaviourConflicts).map((conflict) => [canonicalJson(conflict), conflict])).values()] }, snapshot, inventory, settings.goal);
   });
+  const risk = { ...claimed, reviewedSourcePaths: claimed.reviewedSourcePaths.filter(path => supported.has(path)),
+    reviewedTestPaths: claimed.reviewedTestPaths.filter(path => supported.has(path)) };
   await store.publish("testing-risk", risk, "testing");
   const selectionProtocol = await protocols.resolve("testing-audit");
   let selectionLimitations: readonly string[] = [];
@@ -164,4 +181,34 @@ export async function modelTestingAnalysis(store: RunStore, config: RunConfig, s
     interpretation: "risk_based_plan_input_not_coverage_proof", testsExecuted: false };
   await store.publish("testing-analysis", result, "testing");
   return result;
+}
+
+/** The footprint records requested lines before delivery. Only the paired tool result
+ * tells whether they reached the model. The canonical harness replays these turns on resume. */
+function collectReads(events: readonly HarnessEvent[], ranges: Map<string, [number, number][]>): void {
+  for (const [index, event] of events.entries()) {
+    if (event.type !== "tool_call" || event.call.name !== "repo_read_file") continue;
+    const next = events[index + 1];
+    if (next?.type !== "tool_result" || next.callId !== event.call.id || !next.result.ok || next.result.truncated) continue;
+    const args = event.call.arguments as { path?: unknown; startLine?: unknown; endLine?: unknown } | null;
+    if (typeof args?.path !== "string") continue;
+    const start = args.startLine ?? 1;
+    const end = args.endLine ?? Number.MAX_SAFE_INTEGER;
+    if (typeof start !== "number" || typeof end !== "number") continue;
+    const reads = ranges.get(args.path) ?? [];
+    reads.push([start, end]);
+    ranges.set(args.path, reads);
+  }
+}
+
+function coversFile(lines: readonly string[], reads: [number, number][] | undefined): boolean {
+  if (!reads?.length) return false;
+  // The read tool includes the final newline with the last line it returns.
+  const last = Math.max(1, lines.length - (lines.at(-1) === "" ? 1 : 0));
+  let through = 0;
+  for (const [start, end] of reads.sort(([a], [b]) => a - b)) {
+    if (start > through + 1) break;
+    through = Math.max(through, end);
+  }
+  return through >= last;
 }

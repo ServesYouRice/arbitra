@@ -184,12 +184,12 @@ export class ModelHarness {
     return promptTokens(Buffer.byteLength(JSON.stringify({ messages: initialMessages, tools }), "utf8"), inputBytesPerToken(this.config).required, profile.transport) + requestCeiling(this.config, input);
   }
 
-  async invoke<T>(input: ModelActivityRequest<T>): Promise<T> {
+  async invoke<T>(input: ModelActivityRequest<T>, recorded?: (events: readonly HarnessEvent[]) => void): Promise<T> {
     const execution = providerExecutionSchema.parse(this.config.workflow["modelExecution"]);
     let attempt = input;
     const reads: InspectionRead[] = [];
     for (let repair = 1; ; repair += 1) {
-      try { return await this.invokeBounded(attempt); }
+      try { return await this.invokeBounded(attempt, recorded); }
       catch (error) {
         // A repair that stops at the output ceiling means the activity's own reply does not fit: the activity is
         // marked, so the stage that composed it splits it. Observed live (P20 pilot): only the repair was marked,
@@ -233,13 +233,13 @@ export class ModelHarness {
     }
   }
 
-  private async invokeBounded<T>(input: ModelActivityRequest<T>): Promise<T> {
+  private async invokeBounded<T>(input: ModelActivityRequest<T>, recorded?: (events: readonly HarnessEvent[]) => void): Promise<T> {
     // Never repeat spend on an activity already known to exceed the output ceiling.
     if (await this.outputLimited(input.activityId)) throw new ModelOutputLimitError(input.activityId);
     if (await this.refused(input.activityId)) throw new ModelRefusalError(input.activityId, "recorded before this process");
     // Nor send whole again an activity its stage splits after a call of it ran past the time limit.
     if (await this.timeLimited(input.activityId)) throw new ModelTimeLimitError(input.activityId);
-    try { return await this.invokeTurns(input); }
+    try { return await this.invokeTurns(input, recorded); }
     catch (error) {
       if (error instanceof ModelRefusalError) { await this.markRefused(input.activityId, error.refusal); throw error; }
       if (error instanceof ModelTimeLimitError) { await this.markTimeLimited(input.activityId, error.activityId); throw new ModelTimeLimitError(input.activityId); }
@@ -266,7 +266,7 @@ export class ModelHarness {
     (await (this.#outputLimited ?? Promise.resolve(new Set<string>()))).add(refusalKind(activityId));
   }
 
-  private async invokeTurns<T>(input: ModelActivityRequest<T>): Promise<T> {
+  private async invokeTurns<T>(input: ModelActivityRequest<T>, recorded?: (events: readonly HarnessEvent[]) => void): Promise<T> {
     const { profile, execution, tools, spec, compiled, initialMessages, discovery } = prepareModelInput(input, this.config, this.testing);
     const harnessProfile = this.testing === undefined ? CANONICAL_HARNESS_PROFILE : CANONICAL_TESTING_HARNESS_PROFILE;
     const key = createHash("sha256").update(input.activityId).digest("hex");
@@ -339,6 +339,7 @@ export class ModelHarness {
       if (toolUse !== null) this.#toolUse.set(input.activityId, toolUse);
       await this.store.publish(`harness-${key}`, { activityId: input.activityId, profile: harnessProfile, events,
         inspection: toolSet.footprints.inspection(input.activityId), exposure: toolSet.footprints.exposure(input.activityId), ...(readsBeyondSource === null ? {} : { readsBeyondSource }), ...(toolUse === null ? {} : { toolUse }) }, input.activityId);
+      recorded?.(events);
     }
   }
 }
