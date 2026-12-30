@@ -253,17 +253,34 @@ describe("Finding 18 · Group identical issue locations and evidence with proven
     // 3 identical excerpts collapse into 1 entry with 3 reports; conflicting excerpt and other-file excerpt remain separate.
     expect(grouped.evidence).toHaveLength(3);
     expect(grouped.evidence[0]?.reports).toHaveLength(3);
-    expect(grouped.evidence[0]?.place).toBe("src/auth.ts:10–20");
+    expect(grouped.evidence[0]?.places).toEqual(["src/auth.ts:10–20"]);
     expect(grouped.evidence[1]?.text).toBe("different conflicting excerpt at same line");
-    expect(grouped.evidence[2]?.place).toBe("src/other.ts:5–8");
+    expect(grouped.evidence[2]?.places).toEqual(["src/other.ts:5–8"]);
   });
 
-  it("shows '1 location · 3 reports' in Issues list and deduplicates evidence with expandable provenance in the drawer", async () => {
+  it("groups equal citation sets regardless of order without losing unresolved excerpts", () => {
+    const common = { category: "SECURITY", title: "Missing check", severity: "high", status: "confirmed", productionBlocker: false } as const;
+    const linked: PersistedFinding[] = [
+      { ...common, sourceFindingId: "first", locations: [{ id: "a", path: "x.ts", startLine: 1, endLine: 2 }],
+        evidence: [{ id: "1", text: "same", locationIds: ["a", "missing", "b", "a"] },
+          { id: "2", text: "same", locationIds: ["a"] }, { id: "3", text: "unknown", locationIds: ["missing"] }] },
+      { ...common, sourceFindingId: "second", locations: [{ id: "b", path: "y.ts", startLine: 4, endLine: 6 }],
+        evidence: [{ id: "4", text: " same ", locationIds: ["b", "a"] }] },
+    ];
+    const { evidence } = groupFindingLocationsAndEvidence(linked, id => id);
+    expect(evidence).toMatchObject([
+      { text: "same", places: ["x.ts:1–2", "y.ts:4–6"], reports: [{ evidenceId: "1" }, { evidenceId: "4" }] },
+      { text: "same", places: ["x.ts:1–2"], reports: [{ evidenceId: "2" }] },
+      { text: "unknown", places: [] },
+    ]);
+  });
+
+  it.each([1, 2])("shows %i cited locations and deduplicates evidence with expandable provenance in the drawer", async count => {
     stubBrowser();
     const identical = (id: string): PersistedFinding => ({
       sourceFindingId: id, category: "SECURITY", title: "Duplicate place issue", severity: "high", status: "confirmed", productionBlocker: false,
-      locations: [{ id: "loc-1", path: "src/auth.ts", startLine: 10, endLine: 20 }],
-      evidence: [{ id: "ev-1", text: "exact same excerpt", locationIds: ["loc-1"] }],
+      locations: [{ id: "loc-1", path: "src/auth.ts", startLine: 10, endLine: 20 }, ...(count === 2 ? [{ id: "loc-2", path: "src/helper.ts", startLine: 2, endLine: 3 }] : [])],
+      evidence: [{ id: "ev-1", text: "exact same excerpt", locationIds: count === 1 ? ["loc-1"] : ["loc-1", "loc-2"] }],
     });
     const findings = [identical("auditor-a/f1"), identical("auditor-b/f2"), identical("auditor-c/f3")];
     const issues = [{
@@ -284,11 +301,15 @@ describe("Finding 18 · Group identical issue locations and evidence with proven
     visit("?run=run-1&view=issues");
     render(<App />);
     const row = (await screen.findByText("Duplicate place issue")).closest("li") as HTMLElement;
-    expect(row.textContent).toContain("src/auth.ts:10 · 1 location · 3 reports");
-    expect(row.textContent).not.toContain("more places");
+    if (count === 1) {
+      expect(row.textContent).toContain("src/auth.ts:10 · 1 location · 3 reports");
+      expect(row.textContent).not.toContain("more places");
+    }
     fireEvent.click(within(row).getByRole("button", { name: "Review evidence: Duplicate place issue" }));
     const drawer = await screen.findByRole("complementary", { name: "details · issue C-dup" });
     expect(drawer.querySelectorAll(".issue-panel__quote")).toHaveLength(1);
+    const heading = drawer.querySelector(".issue-panel__evidence .data")?.textContent;
+    expect(heading).toBe(count === 1 ? "src/auth.ts:10–20 · 1 location · 3 reports" : "Cited places · src/auth.ts:10–20, src/helper.ts:2–3 · 2 locations · 3 reports");
     expect(within(drawer).getByText("Provenance · 3 reports")).toBeTruthy();
   });
 });

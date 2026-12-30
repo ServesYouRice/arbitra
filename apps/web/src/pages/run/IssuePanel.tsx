@@ -74,8 +74,11 @@ function IssueRecord({ notices, runId, view, reasoned, overview, artifacts, refr
     <section aria-label="evidence" className="details-section">
       <h4 className="panel-title">Evidence</h4>
       {notices.findings !== null ? notice(notices.findings) : evidence.length === 0 ? <p className="state" data-state="unexamined">No evidence was recorded with it.</p>
-        : <ul className="plain-list issue-panel__evidence">{evidence.map(({ id, text, place, reports }) => <li key={id}>
-          {place === null && reports.length <= 1 ? null : <span className="data">{[place, ...(reports.length > 1 ? [`1 location · ${counted(reports.length, "report")}`] : [])].filter((part) => part !== null).join(" · ")}</span>}
+        : <ul className="plain-list issue-panel__evidence">{evidence.map(({ id, text, places, reports }) => <li key={id}>
+          {places.length === 0 ? null : <span className="data">
+            {places.length === 1 ? places[0] : `Cited places · ${places.join(", ")}`}
+            {reports.length > 1 ? ` · ${counted(places.length, "location")} · ${counted(reports.length, "report")}` : null}
+          </span>}
           <pre className="issue-panel__quote">{text}</pre>
           {reports.length <= 1 ? null : <details className="disclosure">
             <summary>Provenance · {counted(reports.length, "report")}</summary>

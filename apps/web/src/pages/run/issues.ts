@@ -47,7 +47,7 @@ export interface EvidenceReport {
 export interface GroupedEvidence {
   readonly id: string;
   readonly text: string;
-  readonly place: string | null;
+  readonly places: readonly string[];
   readonly reports: readonly EvidenceReport[];
 }
 
@@ -73,18 +73,20 @@ export function groupFindingLocationsAndEvidence(
       else existing.reports.push(report);
     }
   }
-  const evidenceGroups = new Map<string, { readonly id: string; readonly text: string; readonly place: string | null; readonly reports: EvidenceReport[] }>();
+  const evidenceGroups = new Map<string, { readonly id: string; readonly text: string; readonly places: readonly string[]; readonly reports: EvidenceReport[] }>();
   for (const finding of linked) {
     const finder = finderOf(finding.sourceFindingId);
     const ownLocated = new Map(finding.locations.map((location) => [location.id, location]));
     for (const item of finding.evidence) {
-      const resolved = item.locationIds.map((locationId) => ownLocated.get(locationId)).find((location) => location !== undefined)
-        ?? item.locationIds.map((locationId) => allLocated.get(locationId)).find((location) => location !== undefined);
-      const place = resolved === undefined ? null : placeRange(resolved);
-      const key = `${place ?? ""}\u0000${item.text.trim()}`;
+      const places = [...new Set(item.locationIds.flatMap(locationId => {
+        const location = ownLocated.get(locationId) ?? allLocated.get(locationId);
+        return location === undefined ? [] : [placeRange(location)];
+      }))];
+      // Group by the set, but display the order in which the first report cited it.
+      const key = JSON.stringify([[...places].sort(), item.text.trim()]);
       const existing = evidenceGroups.get(key);
       const report: EvidenceReport = { findingId: finding.sourceFindingId, finder, evidenceId: item.id };
-      if (existing === undefined) evidenceGroups.set(key, { id: `${finding.sourceFindingId}:${item.id}`, text: item.text, place, reports: [report] });
+      if (existing === undefined) evidenceGroups.set(key, { id: `${finding.sourceFindingId}:${item.id}`, text: item.text, places, reports: [report] });
       else existing.reports.push(report);
     }
   }
