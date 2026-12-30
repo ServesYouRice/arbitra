@@ -46,10 +46,17 @@ export function mergeRefinements(...lists: readonly (readonly Refinement[] | und
   return [...merged.values()];
 }
 
+/** Planner requests carry ambiguities globally. Review batches instead select every kind explicitly. */
+export function linkedToScope(ids: readonly string[], addressable?: ReadonlySet<string>) {
+  const selected = new Set(ids);
+  return (links: readonly string[]) => links.some((id) => selected.has(id))
+    || (addressable !== undefined && !links.some((id) => addressable.has(id)));
+}
+
 /** The refinements that bear on these requirements. */
-export function scopedRefinements(refinements: readonly Refinement[], requirementIds: readonly string[]): readonly Refinement[] {
-  const selected = new Set(requirementIds);
-  return refinements.filter(({ requirementIds: named }) => named.some((id) => selected.has(id)));
+export function scopedRefinements(refinements: readonly Refinement[], requirementIds: readonly string[], addressable?: ReadonlySet<string>): readonly Refinement[] {
+  const includes = linkedToScope(requirementIds, addressable);
+  return refinements.filter(({ requirementIds: named }) => includes(named));
 }
 
 export const CARRY_REFINEMENTS_RULE = "refinements lists what reviewers who accepted the requirements say must also hold. Carry every one: a task that addresses one of its requirementIds states it in what it must do or in how it is verified. A refinement never changes, narrows or replaces a requirement or an approved default: where one would, or where two disagree, keep the requirement and add an open question that does not block.";

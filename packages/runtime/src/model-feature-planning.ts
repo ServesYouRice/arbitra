@@ -11,7 +11,7 @@ import { ModelHarness } from "./model-harness.js";
 import { ModelProtocols } from "./model-protocols.js";
 import { replanOnOutputLimit } from "./context-budget.js";
 import { reviseWithContext } from "./revision-context.js";
-import { scopedExploration, scopedRequirements } from "./requirement-records.js";
+import { requirementRecordIds, scopedExploration, scopedRequirements } from "./requirement-records.js";
 import { harnessStagePort } from "./staged-model-port.js";
 import { modelFeaturePlan } from "./model-feature-plan.js";
 import { modelFeatureCritic } from "./model-feature-critic.js";
@@ -70,8 +70,9 @@ export async function modelFeaturePlanning(
     return replanOnOutputLimit(() => reviseWithContext({ ...input, canonicalIssues: [], repository: [] }, port, { mode: "feature",
       diagnostics: (candidate) => [...validateTraceability(candidate, []), ...validateFeaturePlanTraceability(requirements, candidate)],
       recordContext: (tasks) => {
+        const addressable = new Set(requirementRecordIds(requirements));
         const ids = [...new Set(tasks.flatMap(({ addresses }) => addresses.requirements))];
-        return { requirements: scopedRequirements(requirements, ids), exploration: scopedExploration(exploration, ids), ...(refinements.length === 0 ? {} : { refinements: scopedRefinements(refinements, ids) }) };
+        return { requirements: scopedRequirements(requirements, ids), exploration: scopedExploration(exploration, ids, addressable), ...(refinements.length === 0 ? {} : { refinements: scopedRefinements(refinements, ids, addressable) }) };
       } }, { rechecked: true }));
   } });
   // A revising planner may reword a fact to verify, so the facts are put back as they were recorded.
