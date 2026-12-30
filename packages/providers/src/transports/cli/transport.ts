@@ -26,6 +26,8 @@ export interface CliTransportOptions {
   /** `null` disables the host-local usage-limit record. */
   readonly limits?: CliLimitLedger | null;
   readonly now?: () => number;
+  /** A path that still could not be cleaned up at close. */
+  readonly onCleanupFailure?: (path: string) => void;
 }
 
 const DEFAULT_TIMEOUT_MS = 30 * 60 * 1_000;
@@ -36,7 +38,7 @@ const CONVERSATION_TTL_MS = 2 * 60 * 60 * 1_000;
 interface CliDirectories { readonly root: string; readonly work: string; readonly control: string; readonly isolatedHome: string; readonly scratch: string }
 type CliUsage = TransportResponse["usage"];
 /** A CLI session whose model asked for tools, kept for the turn that answers them, with the usage it reported so far. */
-interface CliConversation { readonly sessionId: string; readonly boundary: string; readonly directories: CliDirectories; readonly at: number; readonly usage: CliUsage }
+interface CliConversation { readonly startedAt: number; readonly sessionId: string; readonly boundary: string; readonly directories: CliDirectories; readonly at: number; readonly usage: CliUsage }
 /** The CLI a transport runs and the version it reported, with its file's size and modification time then (null: unreadable). */
 interface CliResolution { readonly executable: CliExecutable; readonly version: string; readonly stamp: string | null }
 
@@ -70,6 +72,8 @@ export class CliTransport implements ProviderTransport {
   readonly #maximumOutputBytes: number;
   readonly #limits: CliLimitLedger | null;
   readonly #now: () => number;
+  readonly #onCleanupFailure: (path: string) => void;
+  readonly #pendingCleanup: { directories: CliDirectories; session: string | null | undefined; startedAt: number; removeRoot: boolean }[] = [];
   #executable: CliResolution | undefined;
   #probing: { controller: AbortController; result: Promise<CliResolution>; waiters: number } | undefined;
   /** Kept sessions by `conversationKey`; one input completed twice with the same tool calls keeps two. */
@@ -95,6 +99,7 @@ export class CliTransport implements ProviderTransport {
     const ledgerPath = options.limits === undefined ? defaultLimitLedgerPath(this.#lookup, this.#platform) : null;
     this.#limits = options.limits === undefined ? ledgerPath === null ? null : fileLimitLedger(ledgerPath) : options.limits;
     this.#now = options.now ?? Date.now;
+    this.#onCleanupFailure = options.onCleanupFailure ?? ((path) => process.emitWarning(`Could not remove CLI data at ${path}`, { code: "CLI_CLEANUP_FAILED" }));
   }
 
   async send(request: TransportRequest, signal: AbortSignal): Promise<TransportResponse> {
@@ -117,9 +122,15 @@ export class CliTransport implements ProviderTransport {
     const last = lastToolRequest(request.messages);
     const previous = last < 0 ? undefined : this.#take(conversationKey(request, last, request.messages[last]?.toolCalls ?? []));
     if (previous !== undefined) {
+      let followUp: CliPrompt;
       try {
-        const followUp: CliPrompt = { system: prompt.system, body: serializeCliFollowUp(request, last + 1, previous.boundary), boundary: prompt.boundary, callIds: prompt.callIds };
-        return await this.#call(run, followUp, previous.directories, { id: previous.sessionId, resume: true }, previous.boundary, previous.usage);
+        followUp = { system: prompt.system, body: serializeCliFollowUp(request, last + 1, previous.boundary), boundary: prompt.boundary, callIds: prompt.callIds };
+      } catch (error) {
+        await this.#remove(previous.directories, previous.sessionId, previous.startedAt);
+        throw error;
+      }
+      try {
+        return await this.#call(run, followUp, previous.directories, { id: previous.sessionId, resume: true }, previous.boundary, previous.usage, previous.startedAt);
       } catch (error) {
         // The session has been taken, so the next attempt sends the conversation whole.
         // Only a proven unbilled rejection can reuse this reservation. Otherwise the
@@ -141,7 +152,8 @@ export class CliTransport implements ProviderTransport {
   async close(): Promise<void> {
     const conversations = [...this.#conversations.values()].flat();
     this.#conversations.clear();
-    await Promise.all(conversations.map((conversation) => this.#remove(conversation.directories, conversation.sessionId)));
+    await Promise.all(conversations.map((conversation) => this.#remove(conversation.directories, conversation.sessionId, conversation.startedAt)));
+    await this.#retryCleanup(true);
   }
 
   /**
@@ -150,7 +162,7 @@ export class CliTransport implements ProviderTransport {
    * before) is charged the difference, the turn alone.
    */
   async #call(run: { readonly request: TransportRequest; readonly signal: AbortSignal; readonly oauthToken: string | null; readonly executable: CliExecutable; readonly version: string; readonly nativeSchema: boolean },
-    prompt: CliPrompt, directories: CliDirectories, session: CliInvocationContext["session"], sessionBoundary?: string, reported?: CliUsage): Promise<TransportResponse> {
+    prompt: CliPrompt, directories: CliDirectories, session: CliInvocationContext["session"], sessionBoundary?: string, reported?: CliUsage, startedAt = this.#now()): Promise<TransportResponse> {
     const { request, signal, oauthToken, executable, version, nativeSchema } = run;
     let kept = false; let sessionId: () => string | null = () => session?.resume === true ? session.id : null;
     let turn: CliUsage | null = null;
@@ -196,7 +208,7 @@ export class CliTransport implements ProviderTransport {
       await this.#limits?.clear(this.id, this.#support.limitsPerModel === true ? request.modelId : undefined).catch(() => undefined);
       if (session !== undefined && sessionBoundary !== undefined && reply.toolCalls.length > 0) {
         const key = conversationKey(request, request.messages.length, reply.toolCalls);
-        this.#conversations.set(key, [...this.#conversations.get(key) ?? [], { sessionId: outcome.sessionId ?? session.id, boundary: sessionBoundary, directories, at: this.#now(), usage }]);
+        this.#conversations.set(key, [...this.#conversations.get(key) ?? [], { sessionId: outcome.sessionId ?? session.id, boundary: sessionBoundary, directories, startedAt, at: this.#now(), usage }]);
         kept = true;
       }
       return Object.freeze({
@@ -222,7 +234,7 @@ export class CliTransport implements ProviderTransport {
       // A call that ran fails with what its streams showed (its last event, how stderr ended), for its attempt's record.
       throw stream !== null && error instanceof TransportError && error.stream === null ? withStreamTrace(error, stream.trace(stderr)) : error;
     } finally {
-      if (!kept) await this.#remove(directories, session !== undefined || this.dialect.session?.storesEveryCall === true ? sessionId() : undefined);
+      if (!kept) await this.#remove(directories, session !== undefined || this.dialect.session?.storesEveryCall === true ? sessionId() : undefined, startedAt);
     }
   }
 
@@ -235,9 +247,39 @@ export class CliTransport implements ProviderTransport {
   }
 
   /** Removes a call's directories and, when `session` is given (null: its ID was never seen), what the CLI stored for it. */
-  async #remove(directories: CliDirectories, session: string | null | undefined): Promise<void> {
-    if (session !== undefined) await this.dialect.session?.forget(directories.work, session, { auth: this.#auth, isolatedHome: directories.isolatedHome, lookup: this.#lookup, hostHome: this.#hostHome() }).catch(() => undefined);
-    await rm(directories.root, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
+  async #remove(directories: CliDirectories, session: string | null | undefined, startedAt: number, removeRoot = true, report?: Set<string>): Promise<void> {
+    const paths: string[] = [];
+    let remaining: string | null | undefined;
+    if (session !== undefined) {
+      try {
+        await this.dialect.session?.forget(directories.work, session, { auth: this.#auth, isolatedHome: directories.isolatedHome,
+          lookup: this.#lookup, hostHome: this.#hostHome(), startedAt, now: this.#now() });
+      } catch (error) {
+        remaining = session;
+        for (const failure of error instanceof AggregateError ? error.errors : [error]) {
+          const path = (failure as NodeJS.ErrnoException | null)?.path;
+          paths.push(typeof path === "string" ? path : directories.root);
+        }
+      }
+    }
+    let rootFailed = false;
+    if (removeRoot) {
+      try { await rm(directories.root, { recursive: true, force: true, maxRetries: 3 }); }
+      catch { rootFailed = true; paths.push(directories.root); }
+    }
+    if (paths.length === 0) return;
+    if (report) for (const path of paths) report.add(path);
+    else this.#pendingCleanup.push({ directories, session: remaining, startedAt, removeRoot: rootFailed });
+  }
+
+  async #retryCleanup(closing: boolean): Promise<void> {
+    const report = closing ? new Set<string>() : undefined;
+    for (const { directories, session, startedAt, removeRoot } of this.#pendingCleanup.splice(0)) {
+      await this.#remove(directories, session, startedAt, removeRoot, report);
+    }
+    for (const path of report ?? []) {
+      try { this.#onCleanupFailure(path); } catch { /* A diagnostic must never change the run result. */ }
+    }
   }
 
   #take(key: string): CliConversation | undefined {
@@ -248,6 +290,7 @@ export class CliTransport implements ProviderTransport {
 
   /** A conversation that was never continued (its run stopped) is removed after two hours. */
   async #sweep(): Promise<void> {
+    await this.#retryCleanup(false);
     const now = this.#now(); const expired: CliConversation[] = [];
     for (const [key, conversations] of [...this.#conversations]) {
       const kept = conversations.filter((conversation) => now - conversation.at < CONVERSATION_TTL_MS);
@@ -255,7 +298,7 @@ export class CliTransport implements ProviderTransport {
       expired.push(...conversations.filter((conversation) => !kept.includes(conversation)));
       if (kept.length === 0) this.#conversations.delete(key); else this.#conversations.set(key, kept);
     }
-    for (const conversation of expired) await this.#remove(conversation.directories, conversation.sessionId);
+    for (const conversation of expired) await this.#remove(conversation.directories, conversation.sessionId, conversation.startedAt);
   }
 
   #assertStopped(result: NativeProcessResult, signal: AbortSignal): void {

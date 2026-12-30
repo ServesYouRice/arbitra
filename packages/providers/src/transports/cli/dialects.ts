@@ -68,7 +68,7 @@ export interface CliDialect {
 
 export interface CliSessions {
   /** Removes what the CLI stored for the session `id` that ran in `work`, once its conversation has ended. */
-  forget(work: string, id: string | null, context: Pick<CliInvocationContext, "auth" | "isolatedHome" | "lookup" | "hostHome">): Promise<void>;
+  forget(work: string, id: string | null, context: Pick<CliInvocationContext, "auth" | "isolatedHome" | "lookup" | "hostHome"> & { startedAt: number; now: number }): Promise<void>;
   /** The usage a continued session reports adds up every turn of the conversation so far, not the turn alone. */
   readonly cumulativeUsage?: boolean;
   /** The CLI stores every call's conversation and has no flag against it, so every call is forgotten when it ends. */
@@ -167,7 +167,7 @@ export const claudeCodeDialect: CliDialect = {
   // directory with every other character a dash>.
   session: { async forget(work, _id, context) {
     const configuration = context.auth === "oauth_token" ? join(context.isolatedHome, ".claude") : context.lookup("CLAUDE_CONFIG_DIR") ?? (context.hostHome === undefined ? undefined : join(context.hostHome, ".claude"));
-    if (configuration !== undefined) await rm(join(configuration, "projects", work.replace(/[^a-zA-Z0-9]/gu, "-")), { recursive: true, force: true }).catch(() => undefined);
+    if (configuration !== undefined) await rm(join(configuration, "projects", work.replace(/[^a-zA-Z0-9]/gu, "-")), { recursive: true, force: true });
   } },
   nativeSchema: (request) => request.responseSchema !== undefined && (request.tools?.length ?? 0) === 0,
   async prepare(context) {
@@ -259,9 +259,15 @@ export const CODEX_DISABLED_FEATURES: readonly string[] = Object.freeze(["shell_
   "multi_agent", "view_image", "hooks", "skill_search", "tool_suggest", "goals", "sleep_tool", "in_app_browser", "shell_snapshot", "workspace_dependencies", "remote_plugin", "skill_mcp_dependency_install"]);
 const CODEX_ALLOWED_ITEMS = new Set(["agent_message", "reasoning", "error"]);
 
+/** Try every session artifact even if another is locked. */
+async function removeArtifacts(paths: readonly string[], recursive: boolean, failures: unknown[] = []): Promise<void> {
+  const results = await Promise.allSettled(paths.map((path) => rm(path, { recursive, force: true })));
+  for (const result of results) if (result.status === "rejected") failures.push(result.reason);
+  if (failures.length) throw new AggregateError(failures, "CLI session cleanup failed");
+}
+
 /** The local date Codex names a session folder by: year, month, day. */
-function codexDay(at: number): readonly string[] {
-  const day = new Date(at);
+function codexDay(day: Date): readonly string[] {
   return [String(day.getFullYear()), String(day.getMonth() + 1).padStart(2, "0"), String(day.getDate()).padStart(2, "0")];
 }
 
@@ -278,19 +284,30 @@ function codexDay(at: number): readonly string[] {
 export const codexDialect: CliDialect = {
   support: CODEX,
   // Codex keeps a session as one rollout file under its home, sessions/<year>/<month>/<day>/rollout-<time>-<thread>.jsonl,
-  // by the local date it started; a conversation lives at most two hours, so that is today or yesterday. Measured on
+  // by the local date it started. A continued conversation may span several days. Measured on
   // 0.162.1 (October 14, 2026): a continued turn read 98% of its prompt from the cache, and the usage it reports adds
   // up every turn of the thread so far.
   session: { cumulativeUsage: true, async forget(_work, id, context) {
     if (id === null || !/^[A-Za-z0-9-]{1,80}$/u.test(id)) return;
     const home = context.lookup("CODEX_HOME") ?? (context.hostHome === undefined ? undefined : join(context.hostHome, ".codex"));
     if (home === undefined) return;
-    const now = Date.now();
-    for (const day of [codexDay(now), codexDay(now - 24 * 60 * 60 * 1_000)]) {
-      const directory = join(home, "sessions", ...day);
-      const names = await readdir(directory).catch(() => [] as string[]);
-      await Promise.all(names.filter((name) => name.startsWith("rollout-") && name.endsWith(`-${id}.jsonl`)).map((name) => rm(join(directory, name), { force: true }).catch(() => undefined)));
+    // The child may use a different local zone. Walk calendar days, including a day on either side.
+    const day = new Date(Math.min(context.startedAt, context.now));
+    const end = new Date(Math.max(context.startedAt, context.now));
+    day.setHours(12, 0, 0, 0); end.setHours(12, 0, 0, 0);
+    day.setDate(day.getDate() - 1); end.setDate(end.getDate() + 1);
+    const paths: string[] = []; const failures: unknown[] = [];
+    for (; day <= end; day.setDate(day.getDate() + 1)) {
+      const directory = join(home, "sessions", ...codexDay(day));
+      try {
+        for (const name of await readdir(directory)) {
+          if (name.startsWith("rollout-") && name.endsWith(`-${id}.jsonl`)) paths.push(join(directory, name));
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") failures.push(error);
+      }
     }
+    await removeArtifacts(paths, false, failures);
   } },
   nativeSchema: (request) => request.responseSchema !== undefined && (request.tools?.length ?? 0) === 0,
   async prepare(context) {
@@ -572,7 +589,7 @@ export const antigravityDialect: CliDialect = {
   // none, and its usage, duration and turn count add up every turn of the conversation so far.
   session: { cumulativeUsage: true, storesEveryCall: true, async forget(_work, id, context) {
     if (id === null || !/^[A-Za-z0-9-]{1,80}$/u.test(id) || context.hostHome === undefined) return;
-    await Promise.all(antigravityConversationFiles(context.hostHome, id).map((path) => rm(path, { recursive: true, force: true }).catch(() => undefined)));
+    await removeArtifacts(antigravityConversationFiles(context.hostHome, id), true);
   } },
   nativeSchema: (request) => request.responseSchema !== undefined && (request.tools?.length ?? 0) === 0,
   async prepare(context) {

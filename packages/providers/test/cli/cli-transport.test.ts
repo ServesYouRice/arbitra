@@ -3,7 +3,7 @@ import { ContinuationStateStore } from "../../src/continuation/store.js";
 import { ProviderInvocationFailure, ProviderInvocationRuntime } from "../../src/runtime.js";
 import { RateLimitScheduler } from "../../src/scheduler.js";
 import { DurableTokenBudget } from "../../src/token-budget.js";
-import { existsSync } from "node:fs";
+import { existsSync, renameSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -27,7 +27,7 @@ afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root,
 const VENDORS: readonly CliVendor[] = ["claude-code", "codex", "gemini", "antigravity"];
 const transportOf = (vendor: CliVendor) => requireCliTransportSupport(vendor);
 
-async function fixture(scenario: Omit<CliStandInScenario, "reportFile" | "pidFile">, options: { auth?: ProviderEndpoint["auth"]; env?: Record<string, string>; timeoutMs?: number; port?: NativeProcessPort } = {}) {
+async function fixture(scenario: Omit<CliStandInScenario, "reportFile" | "pidFile">, options: { auth?: ProviderEndpoint["auth"]; env?: Record<string, string>; timeoutMs?: number; port?: NativeProcessPort; now?: () => number } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "arbitra-cli-test-"))); roots.push(root);
   const bin = join(root, "bin"); const home = join(root, "home"); const temporary = join(root, "tmp");
   await Promise.all([bin, home, temporary].map((directory) => mkdir(directory)));
@@ -40,10 +40,10 @@ async function fixture(scenario: Omit<CliStandInScenario, "reportFile" | "pidFil
   const endpoint: ProviderEndpoint = { id: "sub", providerId: scenario.vendor, transport: support.transport, endpoint: support.endpoint, auth,
     ...(auth === "oauth_token" ? { oauthTokenEnvVar: "ARBITRA_CLAUDE_CODE_OAUTH_TOKEN" } : {}) };
   const ledger = fileLimitLedger(join(root, "limits.json"));
-  const registry = new ProviderRegistry([endpoint], { cli: { ...(options.port ? { process: options.port } : {}), lookup: (name) => env[name], temporaryDirectory: temporary, limits: ledger, timeoutMs: options.timeoutMs ?? 20_000 } });
+  const registry = new ProviderRegistry([endpoint], { cli: { ...(options.now ? { now: options.now } : {}), ...(options.port ? { process: options.port } : {}), lookup: (name) => env[name], temporaryDirectory: temporary, limits: ledger, timeoutMs: options.timeoutMs ?? 20_000 } });
   const transport = registry.transports["sub"] as ProviderTransport;
   const report = async (index = 0) => JSON.parse(await readFile(`${reportFile}.${index}`, "utf8")) as { cwd: string; argv: string[]; env: Record<string, string>; stdin: string; files: string[]; system: string | null; schema: unknown; geminiSettings: unknown };
-  return { root, home, temporary, env, transport, report, pidFile, ledger, support, executable };
+  return { root, home, temporary, env, transport, registry, report, pidFile, ledger, support, executable };
 }
 
 const request = (overrides: Partial<TransportRequest> = {}): TransportRequest => ({ modelId: "model-x", maximumOutputTokens: 1000,
@@ -298,7 +298,7 @@ describe("Claude Code specifics", { timeout: 30_000 }, () => {
  * call's stream from its index and arguments, and optionally how its process ended (`process`); `state` names the
  * version the CLI reports and keeps every call's arguments.
  */
-async function injected(answer: (call: number, argv: readonly string[]) => { readonly lines: readonly unknown[]; readonly exitCode: number; readonly process?: Partial<NativeProcessResult> }, limits: ReturnType<typeof fileLimitLedger> | null = null) {
+async function injected(answer: (call: number, argv: readonly string[]) => { readonly lines: readonly unknown[]; readonly exitCode: number; readonly process?: Partial<NativeProcessResult> }, limits: ReturnType<typeof fileLimitLedger> | null = null, onCleanupFailure?: (path: string) => void) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "arbitra-cli-port-"))); roots.push(root);
   const home = join(root, "home"); const temporary = join(root, "tmp"); const executable = join(root, "claude");
   await Promise.all([home, temporary].map((directory) => mkdir(directory)));
@@ -315,7 +315,7 @@ async function injected(answer: (call: number, argv: readonly string[]) => { rea
   const support = requireCliTransportSupport("claude-code-cli");
   const env: Record<string, string> = { HOME: home, USERPROFILE: home, [support.executableEnvVar]: executable };
   const registry = new ProviderRegistry([{ id: "sub", providerId: "anthropic", transport: support.transport, endpoint: support.endpoint, auth: "subscription_login" }],
-    { cli: { lookup: (name) => env[name], process: port, temporaryDirectory: temporary, limits } });
+    { cli: { lookup: (name) => env[name], process: port, temporaryDirectory: temporary, limits, ...(onCleanupFailure ? { onCleanupFailure } : {}) } });
   return { home, temporary, executable, registry, env, support, transport: registry.transports["sub"] as ProviderTransport, state };
 }
 
@@ -385,6 +385,56 @@ describe("Claude Code over an injected process", { timeout: 30_000 }, () => {
     expect(f.state.calls.map(kind)).toEqual(["whole", "resume"]);
     expect(await send(f.transport, request({ tools, messages: followUpOf(first) }))).toMatchObject({ text: "{\"summary\":\"done\"}" });
     expect(f.state.calls.map(kind)).toEqual(["whole", "resume", "whole"]);
+  });
+
+  it("retries a blocked temporary root at close without changing the answer", async () => {
+    const f = await injected(() => {
+      renameSync(f.temporary, f.temporary + "-held");
+      writeFileSync(f.temporary, "blocked");
+      return stream("session", "done");
+    });
+    expect(await send(f.transport)).toMatchObject({ text: "done" });
+    await rm(f.temporary);
+    renameSync(f.temporary + "-held", f.temporary);
+    expect(await readdir(f.temporary)).toHaveLength(1);
+    await f.registry.close();
+    expect(await readdir(f.temporary)).toEqual([]);
+  });
+
+  it("cleans a taken session when the follow-up has no tool results", async () => {
+    const f = await injected(() => stream("session", envelope));
+    const first = await send(f.transport, request({ tools }));
+    await expect(send(f.transport, request({ tools, messages: followUpOf(first).slice(0, -1) }))).rejects.toThrow("CLI_SESSION_FOLLOW_UP_EMPTY");
+    expect(await readdir(f.temporary)).toEqual([]);
+  });
+
+  it.each(["sweep", "close", "persistent"])("retries a failed session deletion on %s", async (mode) => {
+    const report = vi.fn(() => { throw new Error("observer failure"); });
+    const f = await injected((call) => stream("session", call === 0 ? envelope : "done"), null, report);
+    const first = await send(f.transport, request({ tools }));
+    const work = join(f.temporary, (await readdir(f.temporary))[0] ?? "", "work");
+    const projects = join(f.home, ".claude", "projects");
+    const stored = join(projects, work.replace(/[^a-zA-Z0-9]/gu, "-"));
+    await mkdir(join(f.home, ".claude"));
+    await writeFile(projects, "blocked");
+    expect(await send(f.transport, request({ tools, messages: followUpOf(first) }))).toMatchObject({ text: "done" });
+    expect(report).not.toHaveBeenCalled();
+    if (mode === "persistent") {
+      await f.registry.close();
+      expect(report).toHaveBeenCalledExactlyOnceWith(stored);
+      return;
+    }
+    // A failed session deletion does not grant ownership of a reused temporary path.
+    const reused = join(work, "unrelated");
+    await mkdir(work, { recursive: true });
+    await writeFile(reused, "unrelated");
+    await rm(projects);
+    await mkdir(stored, { recursive: true });
+    if (mode === "close") await f.registry.close();
+    else await send(f.transport);
+    expect(existsSync(stored)).toBe(false);
+    expect(existsSync(reused)).toBe(true);
+    expect(report).not.toHaveBeenCalled();
   });
 
   it("removes a conversation kept for a tool turn when the run closes its transports, and stays usable", async () => {
@@ -536,6 +586,20 @@ describe("sessions of Codex and the Antigravity CLI", { timeout: 30_000 }, () =>
     const recovered = await send(f.transport);
     expect(normal.usage).toMatchObject({ inputTokens: 40, outputTokens: total === 38 ? 8 : 10 });
     expect(recovered.usage).toEqual(normal.usage);
+  });
+
+  it.each([9, 13])("finds a Codex session started before midnight when closing on March %i", async (day) => {
+    let now = new Date(2026, 2, 8, 23, 55).getTime();
+    const f = await fixture({ vendor: "codex", replies: [{ kind: "text", text: envelope }] }, { now: () => now });
+    const first = await send(f.transport, request({ tools }));
+    const directory = join(f.home, ".codex", "sessions", "2026", "03", "08");
+    await mkdir(directory, { recursive: true });
+    const file = join(directory, `rollout-time-${first.providerRequestId}.jsonl`);
+    await writeFile(file, "fixture");
+    await writeFile(join(directory, "rollout-time-unrelated.jsonl"), "untouched");
+    now = new Date(2026, 2, day, 0, 15).getTime();
+    await f.registry.close();
+    expect(await readdir(directory)).toEqual(["rollout-time-unrelated.jsonl"]);
   });
 
   it("Codex continues its thread with exec resume, charges the turn alone and removes the thread's rollout at the end", async () => {
