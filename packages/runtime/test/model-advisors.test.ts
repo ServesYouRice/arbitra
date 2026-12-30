@@ -286,3 +286,20 @@ it.each(["token=test_only\n", "token=[REDACTED:assigned_secret] ", "password=amb
     if (content === "ordinary source") expect(JSON.stringify(f.requests[0]?.body)).toContain(content);
   } finally { calls.mockRestore(); }
 });
+
+it("fits optional advisor source to the remaining task allowance and replays the saved selection", async () => {
+  const f = await setup({ policy: { maximumContextTokens: 7_000, maximumTokensPerTask: 7_000 } });
+  f.setResponder(async () => anthropic(advice(), { input_tokens: 3_000, output_tokens: 500 }));
+  await f.create().consult(executor, "first", context, signal());
+  const next = { ...context, repository: [...context.repository, { path: "z.ts", content: "x".repeat(3_000) }] };
+  const second = await f.create().consult(executor, "second", next, signal());
+  expect(second.status).toBe("advice");
+  if (second.status !== "advice") throw new Error("EXPECTED_ADVICE");
+  expect(second.use.estimatedTokens).toBeLessThanOrEqual(3_500);
+  const saved = await f.store.readArtifact(second.use.requestArtifactId);
+  const request = JSON.parse(saved.content) as { messages: { content: string }[] };
+  expect(JSON.parse(request.messages[1]?.content ?? "")).toMatchObject({ contextCoverage: { fullPaths: ["session.ts"], omittedPaths: ["z.ts"] } });
+  expect(await f.create().consult(executor, "second", context, signal())).toMatchObject({ status: "advice", replayed: true, use: second.use });
+  expect(f.requests).toHaveLength(2);
+  expect(await f.create().uses()).toHaveLength(2);
+});

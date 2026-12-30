@@ -5,7 +5,7 @@ import { advisorAdviceSchema, advisorPolicySchema, type AdvisorAdvice, type Advi
 import type { RunConfig } from "@arbitra/schemas/config.js";
 import { planTaskIRSchema } from "@arbitra/schemas/plan.js";
 import { taskIRSchema, type TaskIR } from "@arbitra/schemas/task-ir.js";
-import { allocateSizedContext } from "./model-context.js";
+import { allocateSizedContext, minimumSourceContext } from "./model-context.js";
 import type { ModelActivities } from "./model-activities.js";
 import type { RunStore } from "./run-store.js";
 
@@ -123,16 +123,23 @@ export class TaskAdvisor {
       if (profile === undefined) throw new Error(`ADVISOR_PROFILE_ABSENT:${limits.advisorProfileId}`);
       const policy = this.#policy; if (policy === null) throw new Error("ADVISOR_POLICY_ABSENT");
       const estimate = (messages: readonly TransportMessage[]) => Buffer.byteLength(JSON.stringify({ messages, tools: [] }), "utf8") + policy.maximumOutputTokens;
+      const remaining = ledger.maximumTokens - chargedTokens;
+      const payload = this.payload(context);
+      const measure = (input: unknown) => estimate(advisorMessages(input));
       let messages: readonly TransportMessage[];
       try {
-        const allocated = allocateSizedContext(this.payload(context), {
-          maximum: policy.maximumContextTokens, measure: input => estimate(advisorMessages(input)),
+        const allocated = allocateSizedContext(payload, {
+          maximum: Math.min(policy.maximumContextTokens, remaining), measure,
           of: source => Buffer.byteLength(JSON.stringify(canonicalJson(source)), "utf8") - 1,
         });
         messages = advisorMessages(allocated.input);
       } catch (error) {
-        if (error instanceof Error && error.message === "MODEL_REQUIRED_CONTEXT_LIMIT_EXCEEDED") return { status: "skipped", reason: "context_limit" };
-        throw error;
+        if (!(error instanceof Error) || error.message !== "MODEL_REQUIRED_CONTEXT_LIMIT_EXCEEDED") throw error;
+        // Preserve the context-limit outcome if even a fresh task could not carry the request.
+        if (remaining < policy.maximumContextTokens && measure(minimumSourceContext(payload, "repository", payload.repository.map(file => file.path))) <= policy.maximumContextTokens) {
+          return { status: "exhausted", reason: "tokens", usesConsumed: ledger.uses.length, chargedTokens };
+        }
+        return { status: "skipped", reason: "context_limit" };
       }
       const ordinal = ledger.uses.length + 1;
       const activityId = `${executor.nodeId}/advisor/${hash(this.#task.id)}/use-${ordinal}`;
