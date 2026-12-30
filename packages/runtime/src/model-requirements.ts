@@ -53,9 +53,25 @@ export async function draftRequirementsWithContext(input: object, port: PlannerC
     instruction: "The complete requirements draft for this feature request cannot fit one response, so index it first. List every assumption, ambiguity and acceptance criterion the request needs with a unique stable ID, its kind and a short title, and list every scope exclusion verbatim. Include at least one assumption and at least one acceptance criterion. Complete records are written separately for batches of these IDs; a requirement missing from the index is lost, so index everything." };
   if (!await port.fits(indexRequest)) throw new Error("FEATURE_REQUEST_CONTEXT_LIMIT_EXCEEDED");
   const index = requirementsIndexSchema.parse(await port.call(indexRequest));
+  const kinds = new Map(index.requirements.map(({ id, kind }) => [id, kind]));
+  const batchSchema = (ids: readonly string[]) => requirementsFragmentSchema.superRefine((fragment, context) => {
+    const expected = new Set(ids);
+    const received = new Map<string, string>();
+    for (const { id } of fragment.assumptions) received.set(id, "assumption");
+    for (const { id } of fragment.ambiguities) received.set(id, "ambiguity");
+    for (const { id } of fragment.acceptance) received.set(id, "acceptance");
+    const problems = [
+      ["missing", ids.filter((id) => !received.has(id))],
+      ["extra", [...received.keys()].filter((id) => !expected.has(id))],
+      ["wrong kind", ids.filter((id) => received.has(id) && received.get(id) !== kinds.get(id))],
+    ] as const;
+    for (const [reason, invalid] of problems) {
+      if (invalid.length > 0) context.addIssue({ code: "custom", message: `FEATURE_REQUIREMENTS_BATCH_SET_MISMATCH ${reason}: ${invalid.join(", ")}` });
+    }
+  });
   const batchRequest = (ids: readonly string[]): PlannerStage => ({ activityId: `requirements/records/${createHash("sha256").update(JSON.stringify(ids)).digest("hex").slice(0, 24)}`,
     instruction: "Write the complete requirement records for exactly the IDs in draftScope.requirementIds, keeping each indexed ID and kind unchanged: assumptions with confidence, ambiguities with a proposed default and blast radius, and testable acceptance assertions. Other indexed requirements are written in separate durable batches; do not restate them.",
-    input: { ...input, requirementIndex: index, draftScope: { completeRequirementSet: false, requirementIds: ids } }, schema: requirementsFragmentSchema, jsonSchema: requirementsFragmentSchema.toJSONSchema() });
+    input: { ...input, requirementIndex: index, draftScope: { completeRequirementSet: false, requirementIds: ids } }, schema: batchSchema(ids), jsonSchema: requirementsFragmentSchema.toJSONSchema() });
   const batches: string[][] = []; let current: string[] = [];
   for (const { id } of index.requirements) {
     if (current.length < maximumRecords && await port.fits(batchRequest([...current, id]))) { current.push(id); continue; }
@@ -65,13 +81,11 @@ export async function draftRequirementsWithContext(input: object, port: PlannerC
   }
   if (current.length > 0) batches.push(current);
   await port.publish("requirements-batches", batches.map((requirementIds) => ({ activityId: batchRequest(requirementIds).activityId, requirementIds })));
-  const kinds = new Map(index.requirements.map(({ id, kind }) => [id, kind]));
   const records = new Map<string, unknown>();
   for (const batch of batches) {
-    const fragment = requirementsFragmentSchema.parse(await port.call(batchRequest(batch)));
-    const received = [...fragment.assumptions.map((record) => ["assumption", record] as const), ...fragment.ambiguities.map((record) => ["ambiguity", record] as const), ...fragment.acceptance.map((record) => ["acceptance", record] as const)];
-    if (received.length !== batch.length || received.some(([kind, { id }]) => !batch.includes(id) || kinds.get(id) !== kind)) throw new Error("FEATURE_REQUIREMENTS_BATCH_SET_MISMATCH");
-    for (const [, record] of received) records.set(record.id, record);
+    // Keep the same guard for composition ports that return an unchecked response.
+    const fragment = batchSchema(batch).parse(await port.call(batchRequest(batch)));
+    for (const record of [...fragment.assumptions, ...fragment.ambiguities, ...fragment.acceptance]) records.set(record.id, record);
   }
   const ordered = (kind: string) => index.requirements.filter((entry) => entry.kind === kind).map(({ id }) => records.get(id));
   const draft = requirementsDraftSchema.parse({ assumptions: ordered("assumption"), ambiguities: ordered("ambiguity"), acceptance: ordered("acceptance"), outOfScope: index.outOfScope });

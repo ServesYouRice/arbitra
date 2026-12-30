@@ -32,7 +32,7 @@ const RECORDS = new Map<string, Record<string, unknown>>([
 ]);
 const INDEX = { requirements: [{ id: "assumption", kind: "assumption", title: "Existing sessions" }, { id: "migration", kind: "ambiguity", title: "Session migration" }, ...ACCEPTANCE.map(({ id }) => ({ id, kind: "acceptance", title: `Preference ${id}` }))], outOfScope: ["Billing changes"] };
 
-it.each(["complete", "interrupted", "repair"] as const)("drafts and explores oversized Feature requirements through durable staged paths: %s", async (scenario) => {
+it.each(["complete", "interrupted", "repair", "missing", "extra", "wrong-kind", "exhausted"] as const)("drafts and explores oversized Feature requirements through durable staged paths: %s", async (scenario) => {
   const root = await mkdtemp(join(tmpdir(), "feature-drafting-")); roots.push(root);
   await writeFile(join(root, "session.ts"), "export const version = 1;\n");
   const snapshot = await snapshotRepository(root);
@@ -41,7 +41,7 @@ it.each(["complete", "interrupted", "repair"] as const)("drafts and explores ove
   if (profile === undefined) throw new Error("FIXTURE_PROFILE_ABSENT");
   const config = runConfigSchema.parse({ ...example, mode: "feature", scope: { kind: "repository" }, models: { analyst: { ...profile, limits: { ...profile.limits, contextTokens: 60_000 } } }, workflow: {
     modelExecution: { endpoints: [{ id: "primary", providerId: profile.provider, transport: profile.transport, endpoint: "https://fixture.example/v1", apiKeyEnvVar: "FIXTURE_KEY" }],
-      modelEndpoints: { analyst: "primary" }, maximumOutputTokens: 2000, maximumTokens: 100_000_000, maximumRetries: 0, maximumOutputRepairs: scenario === "repair" ? 1 : 0, timeoutMs: 30_000,
+      modelEndpoints: { analyst: "primary" }, maximumOutputTokens: 2000, maximumTokens: 100_000_000, maximumRetries: 0, maximumOutputRepairs: scenario === "complete" || scenario === "interrupted" ? 0 : 1, timeoutMs: 30_000,
       rateLimits: { [profile.provider]: { rpm: 100_000, tpm: 100_000_000, maxConcurrent: 4 } } },
   } });
   const calls: { stage: string; input: Record<string, unknown> }[] = [];
@@ -61,6 +61,18 @@ it.each(["complete", "interrupted", "repair"] as const)("drafts and explores ove
       const ids = (input["draftScope"] as { requirementIds: string[] }).requirementIds;
       if (ids.length > 2) return truncated("requirements-records");
       if (interrupt && ids.includes("acc-1")) { interrupt = false; calls.push({ stage: "interrupted", input }); throw new Error("FIXTURE_INTERRUPTED"); }
+      if (ids.includes("assumption") && ["missing", "extra", "wrong-kind", "exhausted"].includes(scenario)) {
+        const previous = calls.filter(({ stage }) => stage === "invalid-batch").length;
+        if (previous > 0) {
+          const reason = scenario === "extra" ? "extra: unexpected" : scenario === "wrong-kind" ? "wrong kind: assumption" : "missing: assumption";
+          expect(JSON.stringify(request.body)).toContain(reason);
+        }
+        if (previous === 0 || scenario === "exhausted") return respond("invalid-batch", {
+          assumptions: scenario === "extra" ? [RECORDS.get("assumption"), { ...RECORDS.get("assumption"), id: "unexpected" }] : [],
+          ambiguities: ids.includes("migration") ? [RECORDS.get("migration")] : [],
+          acceptance: scenario === "wrong-kind" ? [{ id: "assumption", assertion: "Wrong kind" }] : [],
+        });
+      }
       const kind = (id: string) => INDEX.requirements.find((entry) => entry.id === id)?.kind;
       return respond("requirements-records", { assumptions: ids.filter((id) => kind(id) === "assumption").map((id) => RECORDS.get(id)), ambiguities: ids.filter((id) => kind(id) === "ambiguity").map((id) => RECORDS.get(id)), acceptance: ids.filter((id) => kind(id) === "acceptance").map((id) => RECORDS.get(id)) });
     }
@@ -81,7 +93,16 @@ it.each(["complete", "interrupted", "repair"] as const)("drafts and explores ove
     return modelFeatureExploration(store(), config, snapshot, requirements.checkpoint, options);
   };
   if (scenario === "interrupted") await expect(run()).rejects.toThrow("Provider openai failed");
+  if (scenario === "exhausted") {
+    for (let i = 0; i < 2; i++) {
+      await expect(run()).rejects.toThrow("missing: assumption");
+      expect(calls.filter(({ stage }) => stage === "invalid-batch")).toHaveLength(2);
+      expect((await store().listArtifacts()).some(({ kind }) => kind === "feature-requirements-composition")).toBe(false);
+    }
+    return;
+  }
   const { exploration, routing } = await run();
+  if (["missing", "extra", "wrong-kind"].includes(scenario)) expect(calls.filter(({ stage }) => stage === "invalid-batch")).toHaveLength(1);
   if (scenario === "repair") {
     expect(calls.slice(0, 3).map(({ stage }) => stage)).toEqual(["requirements-full", "incomplete-index", "requirements-index"]);
   }
