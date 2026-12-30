@@ -258,3 +258,49 @@ class MemoryFileSystem implements ArtifactFileSystem {
     return Uint8Array.from(value);
   }
 }
+
+describe("artifact publication without hard links", () => {
+  const unsupported = (code: string) => {
+    const fs = new MemoryFileSystem();
+    fs.link = async () => { fs.events.push("link"); throw Object.assign(new Error("link failed"), { code }); };
+    return fs;
+  };
+
+  it.each(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EISDIR"])("publishes flushed bytes on %s", async (code) => {
+    const fs = unsupported(code);
+    const store = new ArtifactStore("run", { fileSystem: fs });
+    const ref = await store.put({ value: 1 }, "json");
+    expect(await store.get(ref)).toEqual({ value: 1 });
+    expect([...fs.files.keys()]).toEqual([join("run", ref.relativePath)]);
+    expect(fs.events.indexOf("sync")).toBeLessThan(fs.events.indexOf("rename"));
+    expect(fs.events).toContain(`directory:${join("run", "artifacts")}`);
+  });
+
+  it.each(["EIO", "ENOSPC"])("propagates %s and cleans staging", async (code) => {
+    const fs = unsupported(code);
+    await expect(new ArtifactStore("run", { fileSystem: fs }).put({}, "json")).rejects.toMatchObject({ code });
+    expect(fs.files.size).toBe(0);
+    expect(fs.events).not.toContain("rename");
+  });
+
+  it("accepts a competing rename only when the committed bytes match", async () => {
+    const fs = unsupported("EPERM");
+    const rename = fs.rename.bind(fs);
+    const denied = Object.assign(new Error("rename denied"), { code: "EACCES" });
+    fs.rename = async (from, to) => {
+      if (fs.files.has(to)) throw denied;
+      await rename(from, to);
+    };
+    const put = () => new ArtifactStore("run", { fileSystem: fs }).put({ racing: true }, "json");
+    const [a, b] = await Promise.all([put(), put()]);
+    expect(a).toEqual(b);
+    expect(fs.files.size).toBe(1);
+    fs.files.set(join("run", a.relativePath), Uint8Array.of(0));
+    await expect(put()).rejects.toBe(denied);
+    expect(fs.files.size).toBe(1);
+    fs.files.clear();
+    fs.rename = async () => { throw denied; };
+    await expect(put()).rejects.toBe(denied);
+    expect(fs.files.size).toBe(0);
+  });
+});

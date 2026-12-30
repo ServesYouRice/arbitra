@@ -16,6 +16,9 @@ import {
   type Fsyncable,
 } from "./fsync.js";
 
+// Windows can map unsupported hard links on exFAT to EISDIR even for a
+// regular staging file. Include that compatibility case only for link().
+const unavailableLinkCodes = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EISDIR"]);
 const hashPattern = /^[a-f0-9]{64}$/u;
 const extensionPattern = /^[a-z0-9][a-z0-9_-]*$/u;
 
@@ -116,15 +119,22 @@ export class ArtifactStore {
           await this.#fileSystem.link(staging, path);
           return;
         } catch (error) {
-          if (!hasErrorCode(error, "EEXIST")) throw error;
+          if (hasErrorCode(error, "EEXIST")) {
+            const published = await this.#readExisting(path);
+            if (published !== undefined && matches(published, bytes)) return;
+          } else if (!unavailableLinkCodes.has((error as NodeJS.ErrnoException | null)?.code ?? "")) throw error;
         }
-        // Another writer published first. Its file is complete by construction.
-        const published = await this.#readExisting(path);
-        if (published !== undefined && matches(published, bytes)) return;
       }
       // A file that fails its own content address (torn by a crash before staging existed)
       // can only be replaced by the bytes it names, so the atomic swap is safe.
-      await this.#fileSystem.rename(staging, path);
+      try {
+        await this.#fileSystem.rename(staging, path);
+      } catch (error) {
+        // Some file systems refuse replacement when a concurrent writer wins.
+        // Only verified matching bytes can supersede the original rename error.
+        const published = await this.#readExisting(path).catch(() => undefined);
+        if (published === undefined || !matches(published, bytes)) throw error;
+      }
     } finally {
       await this.#fileSystem.unlink(staging).catch((error: unknown) => {
         if (!hasErrorCode(error, "ENOENT")) throw error;
