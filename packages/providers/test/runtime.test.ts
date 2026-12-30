@@ -414,3 +414,28 @@ it("charges and retries a failed Gemini generation within the attempt limit", as
   expect(calls).toBe(2);
   expect((await budget.snapshot()).reservations.map((entry) => entry.usage)).toMatchObject([{ inputTokens: 30, outputTokens: 8 }, { inputTokens: 30, outputTokens: 8 }]);
 });
+
+it.each([503, 529])("retains a structured %i reservation while retrying", async (status) => {
+  let calls = 0;
+  const transport = new GeminiNativeTransport({ endpoint: "https://fixture.invalid/", apiKeyEnv: "TEST" }, {
+    async send() {
+      if (++calls === 1) return { status, headers: {}, body: { error: { message: "overloaded" } } };
+      return { status: 200, headers: {}, body: { candidates: [{ content: { parts: [{ text: "ok" }] } }],
+        usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 2 } } };
+    },
+  }, () => "fixture");
+  const release = vi.fn(); const recordActual = vi.fn(); const record = vi.fn();
+  let reservations = 0;
+  const runtime = new ProviderInvocationRuntime({
+    transports: { fixture: transport }, scheduler: scheduler(),
+    budget: { reserve: () => ({ allowed: true, reservationId: String(++reservations) }), release, recordActual },
+    continuation: new ContinuationStateStore({ async save() {}, async load() { return null; } }, { enabled: false, now: () => 0 }),
+    traces: { record }, timer: stageTimer(),
+  });
+  await expect(runtime.invoke(request(), context({ maximumRetries: 1 }))).resolves.toMatchObject({ text: "ok" });
+  expect(calls).toBe(2);
+  expect(record).toHaveBeenCalledWith(expect.objectContaining({ outcome: "retry", errorCode: "HTTP", usage: null }));
+  expect(release).not.toHaveBeenCalled();
+  expect(recordActual).toHaveBeenCalledOnce();
+  expect(recordActual).toHaveBeenCalledWith("activity", expect.objectContaining({ outputTokens: 2 }), "2");
+});

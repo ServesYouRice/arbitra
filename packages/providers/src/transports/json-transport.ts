@@ -128,7 +128,8 @@ export function number(value: unknown): number | null { return typeof value === 
 function assertHttpSuccess(value: HttpResponse, credential: string): void {
   if (value.status >= 200 && value.status < 300) return;
   const detail = providerErrorDetail(value.body, credential);
-  const quotaIds = googleDetails(value.body).flatMap((item) => Array.isArray(item["violations"]) ? (item["violations"] as Record<string, unknown>[]).map((violation) => `${String(violation["quotaId"])}=${String(violation["quotaValue"])}`) : []);
+  const quotaIds = googleDetails(value.body).flatMap(googleViolations).map(({ quotaId, quotaValue }) =>
+    typeof quotaValue === "string" || typeof quotaValue === "number" ? `${quotaId}=${quotaValue}` : quotaId);
   // Quota identities first: they decide the class and must survive downstream truncation.
   const suffix = (quotaIds.length === 0 ? "" : ` [quota ${redactProviderText([...new Set(quotaIds)].join(", "), credential, 300)}]`) + (detail === null ? "" : `: ${detail}`);
   // Observed live: OpenAI answers exhausted credit with 429 insufficient_quota and Anthropic
@@ -145,18 +146,19 @@ function assertHttpSuccess(value: HttpResponse, credential: string): void {
   }
   if (value.status === 408 || value.status === 504) throw new TransportError("TIMEOUT", "Provider request timed out", true);
   if (value.status === 401 || value.status === 403) throw new TransportError("AUTH", `Provider rejected credentials${suffix}`, false, null, noUsage("http_auth_refused"));
-  // A 503/529 carrying the provider's own error body is an overload refusal; a bare one may come from a proxy.
-  const refusedUnprocessed = [400, 404, 413, 422].includes(value.status) || ((value.status === 503 || value.status === 529) && detail !== null);
+  // Even a structured overload can come from a gateway after it forwarded the request.
+  const refusedUnprocessed = [400, 404, 413, 422].includes(value.status);
   throw new TransportError("HTTP", `Provider HTTP ${value.status}${suffix}`, value.status >= 500, null, refusedUnprocessed ? noUsage(`http_${value.status}_refused`) : undefined);
 }
 
 /**
  * Exhausted credit or allowance, shared by the interactive transports and batch drivers:
  * OpenAI 429 insufficient_quota / 400 billing_hard_limit_reached, Anthropic 400 credit
- * balance, and Google QuotaFailure details naming a daily, monthly or zero allowance.
+ * balance, and Google QuotaFailure details naming an hourly or longer window.
  * Not the bare word "billing": Google puts it in ordinary per-minute 429s.
  */
 export function isQuotaRefusal(status: number, body: unknown): boolean {
+  if (status === 503 || status === 529) return false;
   const quota = googleQuotaWindow(body);
   if (quota !== null) return quota === "exhausted";
   const detail = providerErrorDetail(body);
@@ -170,16 +172,26 @@ function googleDetails(body: unknown): readonly Record<string, unknown>[] {
   return Array.isArray(details) ? details.filter((item): item is Record<string, unknown> => item !== null && typeof item === "object") : [];
 }
 
-/** `window`: only per-second/minute quotas were hit; `exhausted`: a daily, monthly or zero allowance. */
+function googleViolations(detail: Record<string, unknown>): { quotaId: string; quotaValue: unknown }[] {
+  if (!Array.isArray(detail["violations"])) return [];
+  return (detail["violations"] as unknown[]).flatMap((item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+    const { quotaId, quotaValue } = item as Record<string, unknown>;
+    return typeof quotaId === "string" ? [{ quotaId, quotaValue }] : [];
+  });
+}
+
+/** Only typed quota failures establish a window. A long window takes precedence over a short throttle. */
 function googleQuotaWindow(body: unknown): "window" | "exhausted" | null {
-  const violations = googleDetails(body).filter((detail) => String(detail["@type"]).endsWith("google.rpc.QuotaFailure"))
-    .flatMap((detail) => Array.isArray(detail["violations"]) ? detail["violations"] as Record<string, unknown>[] : []);
-  if (violations.length === 0) return null;
-  return violations.every((violation) => /Per(?:Second|Minute)/u.test(String(violation["quotaId"])) && String(violation["quotaValue"]) !== "0") ? "window" : "exhausted";
+  const violations = googleDetails(body)
+    .filter((detail) => typeof detail["@type"] === "string" && detail["@type"].endsWith("google.rpc.QuotaFailure"))
+    .flatMap(googleViolations);
+  if (violations.some(({ quotaId }) => /Per(?:Hour|Day|Week|Month)(?![a-z])/u.test(quotaId))) return "exhausted";
+  return violations.some(({ quotaId }) => /Per(?:Second|Minute)(?![a-z])/u.test(quotaId)) ? "window" : null;
 }
 
 function googleRetryDelay(body: unknown): number | null {
-  const delay = googleDetails(body).find((detail) => String(detail["@type"]).endsWith("google.rpc.RetryInfo"))?.["retryDelay"];
+  const delay = googleDetails(body).find((detail) => typeof detail["@type"] === "string" && detail["@type"].endsWith("google.rpc.RetryInfo"))?.["retryDelay"];
   const seconds = typeof delay === "string" ? /^(\d+(?:\.\d+)?)s$/u.exec(delay)?.[1] : undefined;
   return seconds === undefined ? null : Math.ceil(Number(seconds) * 1_000);
 }

@@ -121,11 +121,17 @@ describe("durable model activities", () => {
   });
 
   it("releases a refused attempt so its retry completes within a budget the estimate alone would exhaust", async () => {
-    // Observed live: six 503 retries were charged 350k of a 600k run cap although none produced tokens.
     const { create, send } = await fixture(100, 1);
-    send.mockResolvedValueOnce({ status: 503, headers: {}, body: { error: { message: "The model is overloaded", type: "overloaded_error" } } });
+    send.mockResolvedValueOnce({ status: 429, headers: { "retry-after": "0" }, body: {} });
     await expect(create().invoke(request())).resolves.toEqual({ answer: "ok" });
     expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the estimate for a structured overload when the budget cannot cover a retry", async () => {
+    const { create, send } = await fixture(100, 1);
+    send.mockResolvedValueOnce({ status: 503, headers: {}, body: { error: { message: "The model is overloaded", type: "overloaded_error" } } });
+    await expect(create().invoke(request())).rejects.toMatchObject({ state: "SUSPENDED_BUDGET" });
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it("takes a validated answer from its trace when the answer's mapping was never written, and never asks again", async () => {

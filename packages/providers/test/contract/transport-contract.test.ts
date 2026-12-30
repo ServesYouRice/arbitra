@@ -47,7 +47,7 @@ describe.each(adapters)("$name transport contract", ({ name, create, body }) => 
   });
 
   it("states which failures provably consumed nothing, so their budget reservation can be released", async () => {
-    // Observed live: six 503 retries were charged 350k of a 600k run cap although none produced tokens.
+    // A structured 503 alone cannot establish that no tokens were consumed.
     const transport = create(new ScriptedHttpClient([
       http(429, {}), http(401, {}), http(400, { error: { message: "bad request" } }), http(503, { error: { message: "The model is overloaded", type: "overloaded_error", status: "UNAVAILABLE" } }),
       http(503, {}), http(500, { error: { message: "internal" } }), http(504, {}),
@@ -56,7 +56,7 @@ describe.each(adapters)("$name transport contract", ({ name, create, body }) => 
     expect(await evidence()).toEqual({ consumption: "none", rule: "http_429_rate_limited" });
     expect(await evidence()).toEqual({ consumption: "none", rule: "http_auth_refused" });
     expect(await evidence()).toEqual({ consumption: "none", rule: "http_400_refused" });
-    expect(await evidence()).toEqual({ consumption: "none", rule: "http_503_refused" });
+    expect(await evidence()).toEqual({ consumption: "unknown" });
     for (let index = 0; index < 3; index += 1) expect(await evidence()).toEqual({ consumption: "unknown" });
     const failing = (code: string): HttpClient => ({ async send() { throw Object.assign(new TypeError("fetch failed"), { cause: { code } }); } });
     expect(await evidence(create(failing("ECONNREFUSED")))).toEqual({ consumption: "none", rule: "connection_not_established:ECONNREFUSED" });
@@ -328,7 +328,7 @@ function geminiBody(kind: Case): unknown {
 describe("Google quota classification", () => {
   const exhausted = (quotaId: string, quotaValue: string) => ({ error: { code: 429, status: "RESOURCE_EXHAUSTED", message: "You exceeded your current quota, please check your plan and billing details.",
     details: [{ "@type": "type.googleapis.com/google.rpc.QuotaFailure", violations: [{ quotaId, quotaValue }] }, { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "21s" }] } });
-  it("treats a per-minute throttle as a retryable rate limit and a daily or zero allowance as QUOTA", async () => {
+  it("treats per-minute throttles as retryable even at zero and a daily limit as QUOTA", async () => {
     const transport = factory(GeminiNativeTransport)(new ScriptedHttpClient([
       http(429, exhausted("GenerateRequestsPerMinutePerProjectPerModel-FreeTier", "5")),
       http(429, exhausted("GenerateRequestsPerDayPerProjectPerModel-FreeTier", "20")),
@@ -336,7 +336,7 @@ describe("Google quota classification", () => {
     ]));
     await expect(transport.send(request(), signal())).rejects.toMatchObject({ code: "RATE_LIMIT", retryable: true, retryAfterMs: 21_000 });
     await expect(transport.send(request(), signal())).rejects.toMatchObject({ code: "QUOTA", retryable: false });
-    await expect(transport.send(request(), signal())).rejects.toMatchObject({ code: "QUOTA", retryable: false });
+    await expect(transport.send(request(), signal())).rejects.toMatchObject({ code: "RATE_LIMIT", retryable: true, retryAfterMs: 21_000 });
   });
 });
 
@@ -382,4 +382,24 @@ describe("Gemini finish reasons", () => {
     await expect(transport.send(request(), signal())).rejects.toMatchObject({ code: "OUTPUT_LIMIT" });
     for (const reason of safety) expect((await transport.send(request(), signal())).refusal).toBe(reason);
   });
+});
+
+it.each([
+  { violations: [{ quotaId: "RequestsPerSecond" }] },
+  { violations: [{ quotaId: "RequestsPerMinute", quotaValue: "0" }] },
+  { violations: [{ quotaId: "RequestsPerHour" }], long: true },
+  { violations: [{ quotaId: "RequestsPerWeek" }], long: true },
+  { violations: [{ quotaId: "RequestsPerMonth" }], long: true },
+  { violations: [{ quotaId: "RequestsPerMinute" }, null, { quotaId: "RequestsPerDayPerProject" }], long: true },
+  { violations: [{ quotaId: "RequestsPerDaylight" }] },
+  { violations: [{ quotaId: ["PerDay"] }] },
+  { violations: [{}, { quotaId: "unrecognized" }] },
+  { violations: [null, 7, "bad", []] },
+  { violations: undefined },
+])("requires a recognized long quota window in $violations", async ({ violations, long }) => {
+  const details = [{ "@type": "google.rpc.QuotaFailure", violations }, { "@type": "google.rpc.RetryInfo", retryDelay: "2.5s" }];
+  const transport = factory(GeminiNativeTransport)(new ScriptedHttpClient([http(429, { error: { details } })]));
+  await expect(transport.send(request(), signal())).rejects.toMatchObject(long
+    ? { code: "QUOTA", retryable: false }
+    : { code: "RATE_LIMIT", retryable: true, retryAfterMs: 2500 });
 });
