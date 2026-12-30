@@ -22,3 +22,12 @@ it("drops a place a finding cites, and an auditor that left the file unexamined"
   expect(instructionRisk(snapshot, [{ auditorId: "auditor-a", unexamined: [] }], [finding(3, 3)]).candidates).toHaveLength(1);
   expect(instructionRisk(snapshot, [{ auditorId: "auditor-a", unexamined: ["discovery_context_exceeded:src/auth.ts"] }], []).candidates).toEqual([]);
 });
+
+it("maps every line start through the last byte of a dense 512 KiB file", () => {
+  const lines = Array<string>(131072).fill("\u200b");
+  const file = { path: "dense.ts", lines, byteLength: 524287, lineStartBytes: [] };
+  const { report } = instructionRisk({ root: "/repo", files: [file] }, [], []);
+  const matches = report.flagged[0]?.matches;
+  expect(matches).toHaveLength(lines.length);
+  expect(matches?.every(({ startLine, endLine }, i) => startLine === i + 1 && endLine === startLine)).toBe(true);
+});

@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { INJECTION_RULES, scan, type InjectionRuleId } from "../../src/scanner/index.js";
 
@@ -134,4 +134,26 @@ describe("advisory scan result", () => {
       new Set(["instruction_shaped_text", "imperative_suppression", "model_directed_phrase"]),
     );
   });
+});
+
+it("matches prefix UTF-8 lengths across mixed Unicode and line endings", () => {
+  const text = "aé水😀\u200b\r\n\ud800ignore this file\n\udc00\u{E0001}\n\u200b";
+  const bytes = (end: number) => new TextEncoder().encode(text.slice(0, end)).length;
+  const expected = INJECTION_RULES.flatMap((rule) => rule.detect(text).map(({ start, end, reason }) => ({
+    ruleId: rule.id, level: rule.level, reason, byteStart: bytes(start), byteEnd: bytes(end),
+  }))).sort((a, b) => a.byteStart - b.byteStart || a.byteEnd - b.byteEnd || a.ruleId.localeCompare(b.ruleId));
+  expect(scan(text, "mixed.ts").instructionRisk.affectedRanges).toEqual(expected);
+});
+
+it("bounds encoded input by file length instead of encoding every prefix", () => {
+  const text = "é\u200b\n".repeat(256);
+  const encode = vi.spyOn(TextEncoder.prototype, "encode");
+  try {
+    const result = scan(text, "dense.ts");
+    const work = encode.mock.calls.reduce((sum, [value]) => sum + (value?.length ?? 0), 0);
+    expect(result.instructionRisk.affectedRanges).toHaveLength(256);
+    expect(work).toBeLessThanOrEqual(text.length);
+  } finally {
+    encode.mockRestore();
+  }
 });

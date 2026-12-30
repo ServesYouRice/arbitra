@@ -56,6 +56,16 @@ export function instructionRisk(snapshot: RepositorySnapshot, auditors: readonly
 
 /** The 1-based lines a byte range covers. */
 function lineRange(starts: readonly number[], byteStart: number, byteEnd: number): { readonly startLine: number; readonly endLine: number } {
-  const lineOf = (byte: number) => { let line = 0; while (line + 1 < starts.length - 1 && (starts[line + 1] ?? Infinity) <= byte) line += 1; return line + 1; };
+  // Find the last start at or before the byte, excluding the end sentinel.
+  const lineOf = (byte: number) => {
+    let low = 0;
+    let high = starts.length - 1;
+    while (low + 1 < high) {
+      const middle = Math.floor((low + high) / 2);
+      if ((starts[middle] ?? Infinity) <= byte) low = middle;
+      else high = middle;
+    }
+    return low + 1;
+  };
   return { startLine: lineOf(byteStart), endLine: lineOf(Math.max(byteStart, byteEnd - 1)) };
 }

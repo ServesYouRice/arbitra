@@ -65,8 +65,22 @@ function sourceRange(match: RuleMatch, normalized: NormalizedContent): { start: 
   return start === undefined || end === undefined ? null : { start, end };
 }
 
-function byteLength(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
+function byteOffsets(content: string): Uint32Array {
+  const offsets = new Uint32Array(content.length + 1);
+  let index = 0;
+  let bytes = 0;
+  for (const character of content) {
+    const code = character.charCodeAt(0);
+    if (character.length === 2) {
+      // A prefix ending inside a pair encodes the lone high surrogate as U+FFFD.
+      offsets[++index] = bytes + 3;
+      bytes += 4;
+    } else {
+      bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : 3;
+    }
+    offsets[++index] = bytes;
+  }
+  return offsets;
 }
 
 /**
@@ -75,18 +89,20 @@ function byteLength(value: string): number {
  */
 export function scan(content: string, path: string): InjectionScanResult {
   const normalized = normalizeWithSourceMap(content);
+  let offsets: Uint32Array | undefined;
   const affectedRanges: InstructionRiskRange[] = [];
 
   for (const rule of INJECTION_RULES) {
     for (const match of rule.detect(normalized.text)) {
       const range = sourceRange(match, normalized);
       if (range === null) continue;
+      offsets ??= byteOffsets(content);
       affectedRanges.push({
         ruleId: rule.id,
         level: rule.level,
         reason: match.reason,
-        byteStart: byteLength(content.slice(0, range.start)),
-        byteEnd: byteLength(content.slice(0, range.end)),
+        byteStart: offsets[range.start] ?? 0,
+        byteEnd: offsets[range.end] ?? 0,
       });
     }
   }
