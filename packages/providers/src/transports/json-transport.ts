@@ -11,7 +11,7 @@ export interface ProtocolCodec {
   readonly id: TransportId;
   readonly path: string | ((request: TransportRequest) => string);
   encode(request: TransportRequest): unknown;
-  parse(body: unknown, request: TransportRequest, headers: Readonly<Record<string, string>>): TransportResponse;
+  parse(body: unknown, request: TransportRequest, headers: Readonly<Record<string, string>>, redact?: (text: string) => string): TransportResponse;
   /** What the provider says an answer used, whether or not `parse` takes that answer. */
   usage(body: unknown): Partial<TransportUsage>;
   authHeaders(apiKey: string): Readonly<Record<string, string>>;
@@ -46,13 +46,16 @@ export class JsonProtocolTransport implements ProviderTransport {
     if (signal.aborted) throw new TransportError("CANCELLED", "Provider request cancelled", false);
     const apiKey = this.credential(this.apiKeyEnvironmentName);
     if (apiKey === undefined || apiKey.length === 0) throw new TransportError("AUTH", `Credential environment variable ${this.apiKeyEnvironmentName} is not set`, false, null, noUsage("credential_missing"));
+    const redact = (text: string) => redactProviderText(text, apiKey);
+    const sanitized = (error: TransportError) => new TransportError(error.code, redact(error.message), error.retryable,
+      error.retryAfterMs, error.evidence, error.stream, error.usage);
     let url: string; let body: unknown;
     try {
       url = new URL(typeof this.codec.path === "string" ? this.codec.path : this.codec.path(request), this.endpoint).toString();
       const encoded = this.codec.encode(request);
       body = this.codec.stream === true ? { ...encoded as Record<string, unknown>, stream: true } : encoded;
     } catch (error) {
-      throw new TransportError("INVALID_REQUEST", error instanceof Error ? error.message : "Invalid provider request", false, null, noUsage("request_not_encoded"));
+      throw new TransportError("INVALID_REQUEST", error instanceof Error ? redact(error.message) : "Invalid provider request", false, null, noUsage("request_not_encoded"));
     }
     let response: HttpResponse;
     try {
@@ -61,17 +64,17 @@ export class JsonProtocolTransport implements ProviderTransport {
       });
     } catch (error) {
       if (signal.aborted || (error instanceof Error && error.name === "AbortError")) throw new TransportError("CANCELLED", "Provider request cancelled", false);
-      if (error instanceof TransportError) throw error;
+      if (error instanceof TransportError) throw sanitized(error);
       // A connection that was never established cannot have reached the model.
       const cause = (error as { cause?: { code?: unknown }; code?: unknown }).cause?.code ?? (error as { code?: unknown }).code;
       const refused = typeof cause === "string" && NOT_CONNECTED.has(cause);
-      throw new TransportError("HTTP", error instanceof Error ? error.message : String(error), true, null, refused ? noUsage(`connection_not_established:${cause}`) : undefined);
+      throw new TransportError("HTTP", redact(error instanceof Error ? error.message : String(error)), true, null, refused ? noUsage(`connection_not_established:${cause}`) : undefined);
     }
-    assertHttpSuccess(response);
-    try { return this.codec.parse(response.body, request, response.headers); }
+    assertHttpSuccess(response, apiKey);
+    try { return this.codec.parse(response.body, request, response.headers, redact); }
     catch (error) {
       // The provider bills an answer arbitra cannot use as it does one it can, so what it used goes with the failure.
-      throw withUsage(error instanceof TransportError ? error : new TransportError("MALFORMED_RESPONSE", error instanceof Error ? error.message : "Malformed provider response", false), statedUsage(this.codec, response.body));
+      throw withUsage(error instanceof TransportError ? sanitized(error) : new TransportError("MALFORMED_RESPONSE", error instanceof Error ? redact(error.message) : "Malformed provider response", false), statedUsage(this.codec, response.body));
     }
   }
 }
@@ -122,12 +125,12 @@ export function array(value: unknown): readonly unknown[] { return Array.isArray
 export function string(value: unknown): string | null { return typeof value === "string" ? value : null; }
 export function number(value: unknown): number | null { return typeof value === "number" && Number.isFinite(value) ? value : null; }
 
-function assertHttpSuccess(value: HttpResponse): void {
+function assertHttpSuccess(value: HttpResponse, credential: string): void {
   if (value.status >= 200 && value.status < 300) return;
-  const detail = providerErrorDetail(value.body);
+  const detail = providerErrorDetail(value.body, credential);
   const quotaIds = googleDetails(value.body).flatMap((item) => Array.isArray(item["violations"]) ? (item["violations"] as Record<string, unknown>[]).map((violation) => `${String(violation["quotaId"])}=${String(violation["quotaValue"])}`) : []);
   // Quota identities first: they decide the class and must survive downstream truncation.
-  const suffix = (quotaIds.length === 0 ? "" : ` [quota ${[...new Set(quotaIds)].join(", ").slice(0, 300)}]`) + (detail === null ? "" : `: ${detail}`);
+  const suffix = (quotaIds.length === 0 ? "" : ` [quota ${redactProviderText([...new Set(quotaIds)].join(", "), credential, 300)}]`) + (detail === null ? "" : `: ${detail}`);
   // Observed live: OpenAI answers exhausted credit with 429 insufficient_quota and Anthropic
   // with 400 "credit balance is too low". Neither is a rate limit or a malformed request,
   // and retrying only repeats the refusal.
@@ -181,6 +184,12 @@ function googleRetryDelay(body: unknown): number | null {
   return seconds === undefined ? null : Math.ceil(Number(seconds) * 1_000);
 }
 
+/** Mask before normalizing or clipping so a boundary cannot leave a credential fragment. */
+export function redactProviderText(text: string, credential?: string, limit = 400): string {
+  const masked = credential ? text.replaceAll(credential, "<redacted>") : text;
+  return masked.replace(/(sk-(?:ant-|proj-)?|AIza|AQ\.)[A-Za-z0-9_.-]{6,}/gu, "$1<redacted>").replace(/\b(key|token|secret)=[^\s&]+/giu, "$1=<redacted>").replace(/\s+/gu, " ").slice(0, limit);
+}
+
 /**
  * The provider's own error classification, bounded and stripped of anything credential-like,
  * so an operator can tell a schema rejection from an outage. Only the error object's
@@ -192,12 +201,11 @@ export function providerErrorDetail(body: unknown, credential?: string): string 
   const error = (root as Record<string, unknown>)["error"];
   if (error === null || typeof error !== "object") return null;
   const fields = error as Record<string, unknown>;
-  const redact = (value: string) => credential ? value.replaceAll(credential, "<redacted>") : value;
+  const redact = (value: string) => redactProviderText(value, credential);
   const parts = [fields["type"], fields["code"], fields["status"]].filter((part): part is string | number => typeof part === "string" || typeof part === "number").map((part) => redact(String(part)));
-  const message = typeof fields["message"] === "string" ? redact(fields["message"]).replace(/\s+/gu, " ").slice(0, 240) : null;
+  const message = typeof fields["message"] === "string" ? redactProviderText(fields["message"], credential, 240) : null;
   const text = [...new Set(parts)].join("/") + (message === null ? "" : ` ${message}`);
-  const redacted = text.replace(/(sk-(?:ant-|proj-)?|AIza|AQ\.)[A-Za-z0-9_.-]{6,}/gu, "$1<redacted>").replace(/\b(key|token|secret)=[^\s&]+/giu, "$1=<redacted>").trim();
-  return redacted === "" ? null : redacted;
+  return text.trim().slice(0, 400) || null;
 }
 function ensureTrailingSlash(value: string): string { return value.endsWith("/") ? value : `${value}/`; }
 

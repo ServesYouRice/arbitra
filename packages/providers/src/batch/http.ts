@@ -1,5 +1,5 @@
 import { FetchHttpClient, type HttpClient, type HttpResponse, type TransportConfiguration } from "../transport-contract.js";
-import { isQuotaRefusal, providerErrorDetail } from "../transports/json-transport.js";
+import { isQuotaRefusal, providerErrorDetail, redactProviderText } from "../transports/json-transport.js";
 import { BatchRequestError, type BatchCallOptions } from "./contract.js";
 
 export interface BatchHttpOptions {
@@ -88,14 +88,14 @@ export class BatchHttp {
     } catch (error) {
       if (error instanceof BatchRequestError && error === controller.signal.reason) throw error;
       const message = error instanceof Error ? error.message : String(error);
-      throw new BatchRequestError(signal.aborted ? "CANCELLED" : "NETWORK", message, acceptance, true);
+      throw new BatchRequestError(signal.aborted ? "CANCELLED" : "NETWORK", redactProviderText(message, apiKey), acceptance, true);
     } finally {
       signal.removeEventListener("abort", abort);
       cancelTimer?.();
     }
     if (response.status >= 200 && response.status < 300) return response.body;
     // The provider's own error class (bounded, redacted), so a schema rejection is distinguishable from an outage.
-    const detail = providerErrorDetail(response.body);
+    const detail = providerErrorDetail(response.body, apiKey);
     const suffix = detail === null ? "" : `: ${detail}`;
     // Same classification as the interactive transports: an unfunded account is refused, not rate limited.
     if (isQuotaRefusal(response.status, response.body)) {
@@ -103,7 +103,7 @@ export class BatchHttp {
     }
     if (response.status === 429) throw new BatchRequestError("RATE_LIMIT", `Provider rate limit${suffix}`, "no", true);
     if (response.status === 401 || response.status === 403) throw new BatchRequestError("AUTH", `Provider rejected credentials${suffix}`, "no", false);
-    if (response.status === 404) throw new BatchRequestError("NOT_FOUND", `Provider HTTP 404 for ${call.method ?? "POST"} ${call.path}${suffix}`, "no", false);
+    if (response.status === 404) throw new BatchRequestError("NOT_FOUND", `Provider HTTP 404 for ${call.method ?? "POST"} ${redactProviderText(call.path, apiKey)}${suffix}`, "no", false);
     if (response.status === 408 || response.status === 504 || response.status >= 500) {
       throw new BatchRequestError("HTTP", `Provider HTTP ${response.status}${suffix}`, billable ? "unknown" : "no", true);
     }

@@ -1,5 +1,5 @@
 import { TransportError, type HttpClient, type TransportConfiguration, type TransportMessage } from "../transport-contract.js";
-import { JsonProtocolTransport, assertOutputComplete, array, number, object, response, string, type ProtocolCodec } from "./json-transport.js";
+import { JsonProtocolTransport, redactProviderText, assertOutputComplete, array, number, object, response, string, type ProtocolCodec } from "./json-transport.js";
 
 /**
  * Thinking blocks a reply carried with its tool calls. Claude's API wants them back unchanged when that turn is replayed
@@ -70,7 +70,7 @@ function sharedStartBlocks(message: TransportMessage): string | readonly unknown
  * A stream that ends before `message_stop`, or carries an `error` event (an overload mid-answer), throws a retryable
  * error, as a lost connection does.
  */
-export function messageFromEvents(events: readonly unknown[]): Record<string, unknown> {
+export function messageFromEvents(events: readonly unknown[], redact: (text: string) => string = redactProviderText): Record<string, unknown> {
   // Typed by assertion, so the checker does not narrow it to null from its first value inside the loop.
   let message = null as Record<string, unknown> | null;
   const blocks: Record<string, unknown>[] = [];
@@ -111,7 +111,7 @@ export function messageFromEvents(events: readonly unknown[]): Record<string, un
       case "message_stop": stopped = true; break;
       case "error": {
         const error = object(entry["error"] ?? {}, "stream error");
-        throw new TransportError("HTTP", `anthropic stream error: ${string(error["type"]) ?? "unknown"}: ${string(error["message"]) ?? ""}`.slice(0, 400), true);
+        throw new TransportError("HTTP", redact(`anthropic stream error: ${string(error["type"]) ?? "unknown"}: ${string(error["message"]) ?? ""}`), true);
       }
       default: break;
     }
@@ -178,8 +178,8 @@ export const anthropicMessagesCodec: ProtocolCodec = {
       // reads everything before it. Without it every turn pays the whole conversation at the full input price.
       cache_control: { type: "ephemeral" } };
   },
-  parse(body, request, headers) {
-    const root = Array.isArray(body) ? messageFromEvents(body) : object(body, "anthropic response");
+  parse(body, request, headers, redact = redactProviderText) {
+    const root = Array.isArray(body) ? messageFromEvents(body, redact) : object(body, "anthropic response");
     const contextFull = root["stop_reason"] === "model_context_window_exceeded";
     assertOutputComplete(root["stop_reason"] === "max_tokens" || contextFull, contextFull ? "the context window limit" : undefined);
     // Opus 5.6 and Sonnet 5.6 stop so, with HTTP 200, when an answer never matched the schema it was asked for. What it
