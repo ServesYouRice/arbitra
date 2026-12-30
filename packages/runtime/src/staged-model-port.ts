@@ -18,6 +18,8 @@ export interface HarnessStagePortOptions {
   readonly signal: AbortSignal;
   readonly effort?: "low" | "medium" | "high";
   readonly maximumInputTokens: number;
+  /** Opt in when composition distinguishes a recorded output stop from an input that cannot fit. */
+  readonly reportOutputLimits?: boolean;
   /** See ModelActivityRequest.sourceReadBytes. */
   readonly sourceReadBytes?: number;
   /** See ModelActivityRequest.keepsReads. */
@@ -60,6 +62,7 @@ export function harnessStagePort(options: HarnessStagePortOptions): PlannerCompo
     return allocateModelContext({ ...record, repository }, (payload) => options.harness.withinInputBudget(payload, options.maximumInputTokens) && options.harness.estimateInitialTokens(withAppended(payload)) <= options.maximumInputTokens);
   };
   return {
+    ...(options.reportOutputLimits ? { outputLimited: (stage: PlannerStage) => options.harness.outputLimited(activityId(stage)) } : {}),
     async fits(stage) {
       try { await allocate(stage); return true; }
       catch (error) { if (isCapacityError(error)) return false; throw error; }

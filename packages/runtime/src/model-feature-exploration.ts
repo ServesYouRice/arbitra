@@ -34,7 +34,7 @@ export async function modelFeatureExploration(store: RunStore, config: RunConfig
   const outputSchema = outsideFactsOutputSchema(featureExplorationSchema.toJSONSchema(), protocol.protocolVersion);
   // The one-call exploration keeps its identity when it fits; otherwise complete requirement
   // records are explored in durable batches and surfaces merge by identity without omission.
-  const port = harnessStagePort({ store, harness, snapshot, protocol, modelProfileId: options.modelProfileId, signal: options.signal, effort: "medium", maximumInputTokens: maximum,
+  const port = harnessStagePort({ store, harness, reportOutputLimits: true, snapshot, protocol, modelProfileId: options.modelProfileId, signal: options.signal, effort: "medium", maximumInputTokens: maximum,
     ...(asksFacts ? { sourceReadBytes: wholeProjectReadBytes(config, options.modelProfileId, snapshot.files.reduce((sum, { byteLength }) => sum + byteLength, 0)) } : {}),
     ...(countsWhatWasRead(protocol.protocolVersion) ? { keepsReads: true } : {}),
     stagePrefix: `feature/exploration/${identity}`, artifactPrefix: "feature-", nodeId: "targeted_exploration",

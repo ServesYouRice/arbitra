@@ -1,5 +1,8 @@
+import { createHash } from "node:crypto";
+import { ModelOutputLimitError, replanOnOutputLimit } from "../src/context-budget.js";
+import type { PlannerCompositionPort, PlannerStage } from "../src/planner-context.js";
 import { describe, expect, it } from "vitest";
-import { validateFeatureExploration } from "../src/feature-exploration.js";
+import { exploreWithContext, validateFeatureExploration } from "../src/feature-exploration.js";
 import { featureComplexityGate, type RequirementsContract } from "@arbitra/workflow/nodes/requirements/index.js";
 
 const requirements: RequirementsContract = { schemaVersion: 1, featureRequest: "Preferences", assumptions: [{ id: "ASM", statement: "Keep sessions", confidence: "high" }], ambiguities: [], acceptance: [{ id: "ACC", assertion: "Preferences persist" }], outOfScope: [], decision: { mode: "automatic", acceptedDefaults: [] } };
@@ -52,4 +55,58 @@ describe("grounded Feature exploration", () => {
     const result = exploration();
     expect(() => validateFeatureExploration({ ...result, preflight: { ...result.preflight, ...patch } }, requirements, snapshot)).toThrow();
   });
+});
+
+it.each(["output", "input", "full", "singleton"] as const)("reconstructs exploration batches from durable stops: %s", async (mode) => {
+  const ids = ["ASM", ...Array.from({ length: mode === "singleton" ? 1 : 7 }, (_, i) => "ACC-" + i)];
+  const contract = { ...requirements, acceptance: ids.slice(1).map((id) => ({ id, assertion: id })) };
+  const full = "exploration/full";
+  const batchId = (batch: string[]) => "exploration/batch/" + createHash("sha256").update(JSON.stringify(batch)).digest("hex").slice(0, 24);
+  const stopped = new Set<string>();
+  const completed = new Map<string, unknown>();
+  const sent: [string, string[]][] = [];
+  const plans: unknown[] = [];
+  const records = (stage: PlannerStage) => {
+    const scoped = (stage.input as { requirements: RequirementsContract }).requirements;
+    return [...scoped.assumptions, ...scoped.acceptance].map(({ id }) => id);
+  };
+  const run = () => {
+    const port: PlannerCompositionPort = {
+      async outputLimited(stage) { return stopped.has(stage.activityId); },
+      async fits(stage) { return !stopped.has(stage.activityId) && (mode === "singleton" ? records(stage).length === 1 : mode !== "input" || records(stage).length <= 3); },
+      async publish(kind, value) { if (kind === "exploration-batches") plans.push(value); },
+      async call(stage) {
+        const id = stage.activityId;
+        if (completed.has(id)) return completed.get(id);
+        const batch = records(stage);
+        sent.push([id, batch]);
+        if (mode === "singleton" || mode === "output" && batch.length > 2) {
+          stopped.add(id);
+          throw new ModelOutputLimitError(id);
+        }
+        const result = exploration();
+        for (const surface of result.preflight.affectedSurfaces) surface.relevantTo = batch;
+        completed.set(id, result);
+        return result;
+      },
+    };
+    return replanOnOutputLimit(() => exploreWithContext(contract, snapshot, port, 8));
+  };
+  if (mode === "singleton") {
+    await expect(run()).rejects.toThrow("FEATURE_EXPLORATION_REQUIREMENT_CONTEXT_EXCEEDED:ASM");
+    expect(sent).toEqual([[batchId(["ASM"]), ["ASM"]]]);
+    return;
+  }
+  const result = await run();
+  const expected = mode === "input" ? [[0, 3], [3, 6], [6, 8]] : mode === "full" ? [] : [[0, 4], [0, 2], [2, 4], [4, 8], [4, 6], [6, 8]];
+  const calls = [...(mode === "input" ? [] : [[full, ids]]), ...expected.map(([start, end]) => {
+    const batch = ids.slice(start, end);
+    return [batchId(batch), batch];
+  })];
+  expect(sent).toEqual(calls);
+  expect(result.preflight.affectedSurfaces[0]?.relevantTo).toEqual(ids);
+  const last = plans.at(-1);
+  expect(await run()).toEqual(result);
+  expect(plans.at(-1)).toEqual(last);
+  expect(sent).toEqual(calls);
 });
