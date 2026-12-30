@@ -123,3 +123,27 @@ describe("real HTTP runtime integration", () => {
     } finally { await app.close(); await rm(root, { recursive: true, force: true }); }
   });
 });
+
+it("lists a damaged configuration and repairs it over HTTP", async () => {
+  const root = await mkdtemp(join(tmpdir(), "configuration-http-"));
+  const runtime = new Orchestrator({ repository: root, stateDirectory: join(root, "state") });
+  const app = buildServer(controlPlaneCore(runtime));
+  try {
+    const config = {
+      schemaVersion: 1, mode: "audit", scope: { kind: "repository" }, auditDepth: "balanced",
+      consensusPolicy: "risk_weighted", maxConsensusRounds: 2, verification: {}, models: {},
+      harness: { mode: "canonical" }, workflow: {}, budgets: {}, security: {}, protocols: {}, promptOverrides: {}, contextPolicies: {},
+    };
+    await runtime.configurations.save("Healthy", config, "good");
+    await writeFile(join(root, "state", "configurations", "broken.json"), '{"private":"unfinished');
+    const list = async () => (await app.inject({ method: "GET", url: "/configurations" })).json<unknown>();
+    const healthy = { id: "good", name: "Healthy" };
+    expect(await list()).toEqual([{ id: "broken", name: "broken", problem: "INVALID_STORED_CONFIGURATION" }, healthy]);
+    const fixed = await app.inject({ method: "PUT", url: "/configurations/broken", payload: { name: "Repaired", config } });
+    expect(fixed.statusCode).toBe(200);
+    expect(await list()).toEqual([{ id: "broken", name: "Repaired" }, healthy]);
+  } finally {
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

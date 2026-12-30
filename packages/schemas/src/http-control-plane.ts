@@ -69,7 +69,7 @@ export const HTTP_ROUTE_SCHEMAS = Object.freeze({
   "GET /runs/:id/traces": { params: idParams, querystring: z.toJSONSchema(traceHttpQuerySchema, { target: "draft-7" }), response: jsonResponse },
   "GET /runs/:id/traces/:traceId": { params: { ...idParams, required: ["id", "traceId"], properties: { ...idParams.properties, traceId: { type: "string", pattern: "^(0|[1-9][0-9]*)$", maxLength: 16 } } }, response: jsonResponse },
   "GET /runs/:id/traces/:traceId/artifacts/:slot": { params: { ...idParams, required: ["id", "traceId", "slot"], properties: { ...idParams.properties, traceId: { type: "string", pattern: "^(0|[1-9][0-9]*)$", maxLength: 16 }, slot: { type: "string", pattern: "^(output|input-(0|[1-9][0-9]*))$", maxLength: 32 } } }, response: jsonResponse },
-  "GET /configurations": { response: { 200: { type: "array", items: { type: "object", required: ["id", "name"], properties: { id: { type: "string" }, name: { type: "string" } } } } } },
+  "GET /configurations": { response: { 200: { type: "array", items: { type: "object", required: ["id", "name"], properties: { id: { type: "string" }, name: { type: "string" }, problem: { type: "string" } } } } } },
   "POST /configurations": { body: configurationBody, response: jsonResponse },
   "GET /configurations/:id": { params: idParams, response: jsonResponse },
   "PUT /configurations/:id": { params: idParams, body: configurationBody, response: jsonResponse },
