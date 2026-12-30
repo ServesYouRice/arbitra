@@ -7,7 +7,7 @@ import { compareVersions, versionInRange } from "../../semver.js";
 import { leftProcessesRunning, noUsage, PROCESS_TREE_NOT_TERMINATED, TransportError, withStreamTrace, withUsage, type ProviderTransport, type TransportConfiguration, type TransportId, type TransportRequest, type TransportResponse, type TransportToolCall } from "../../transport-contract.js";
 import { resetTime } from "./classify.js";
 import { CLI_DIALECTS, type CliDialect, type CliInvocationContext } from "./dialects.js";
-import { childPath, cliExecutableCandidates, hostNodeExecutable, type CliExecutable, type CliExecutableResolution, type DiscoveryHost, type HostLookup } from "./discovery.js";
+import { childPath, cliHome, cliExecutableCandidates, hostNodeExecutable, type CliExecutable, type CliExecutableResolution, type DiscoveryHost, type HostLookup } from "./discovery.js";
 import { defaultLimitLedgerPath, fileLimitLedger, type CliLimitLedger } from "./limits.js";
 import { interpretCliReply, serializeCliFollowUp, serializeCliPrompt, type CliPrompt } from "./prompt.js";
 import { StreamRecorder } from "./stream-trace.js";
@@ -364,7 +364,7 @@ export class CliTransport implements ProviderTransport {
     return Object.freeze({ executable: resolution.executable, version, stamp });
   }
 
-  #hostHome(): string | undefined { return this.#lookup(this.#platform === "win32" ? "USERPROFILE" : "HOME") ?? this.#lookup("HOME"); }
+  #hostHome(): string | undefined { return cliHome(this.#platform, this.#lookup); }
   #baseEnvironment(executable: CliExecutable, scratch: string): Record<string, string> {
     return cliBaseEnvironment(executable, scratch, { lookup: this.#lookup, platform: this.#platform, nodeExecutable: this.#node, home: this.#hostHome() });
   }
@@ -399,7 +399,7 @@ export async function runCliCommand(executable: CliExecutable, commandArguments:
   try {
     const platform = options.platform ?? process.platform;
     const environment = { ...cliBaseEnvironment(executable, root, { lookup: options.lookup, platform, nodeExecutable: options.nodeExecutable ?? hostNodeExecutable(),
-      home: options.lookup(platform === "win32" ? "USERPROFILE" : "HOME") ?? options.lookup("HOME") }),
+      home: cliHome(platform, options.lookup) }),
       ...Object.fromEntries(LOGIN_HOMES.flatMap((name) => { const value = options.lookup(name); return value === undefined || value === "" ? [] : [[name, value]]; })), ...options.extraEnvironment };
     const { session } = options;
     let input: NativeProcessInput = { write: () => undefined, end: () => undefined };

@@ -1322,3 +1322,29 @@ describe("first complete CLI tool envelope", () => {
     await f.registry.close();
   });
 });
+
+it.each([
+  ["win32", "both"], ["linux", "both"], ["darwin", "both"],
+  ["win32", "HOME"], ["win32", "USERPROFILE"], ["linux", "HOME"], ["linux", "USERPROFILE"],
+] as const)("probes the Gemini launch home on %s with %s", async (platform, variables) => {
+  const f = await fixture({ vendor: "gemini", replies: [{ kind: "text", text: "pong" }] });
+  const profile = join(f.root, "profile");
+  const env = { ...f.env, USERPROFILE: profile } as Record<string, string>;
+  if (variables === "HOME") delete env["USERPROFILE"];
+  if (variables === "USERPROFILE") delete env["HOME"];
+  const expected = platform === "win32" && variables !== "HOME" ? profile : env["HOME"];
+  for (const dir of [profile, f.home]) {
+    await mkdir(join(dir, ".gemini"), { recursive: true });
+    if (dir === expected) await writeFile(join(dir, ".gemini", "oauth_creds.json"), "private-fixture");
+    else await writeFile(join(dir, ".gemini", "settings.json"), JSON.stringify({ security: { auth: { selectedType: "api-key" } } }));
+  }
+  const cli = { lookup: (name: string) => env[name], platform, limits: null, temporaryDirectory: f.temporary };
+  const readiness = await probeCliReadiness(f.support.transport, { ...cli, auth: "subscription_login", oauthTokenEnv: null });
+  const registry = new ProviderRegistry([{ id: "sub", providerId: "gemini", transport: f.support.transport,
+    endpoint: f.support.endpoint, auth: "subscription_login" }], { cli });
+  await send(registry.transports["sub"] as ProviderTransport);
+  expect((await f.report()).env["HOME"]).toBe(expected);
+  expect(readiness.auth).toBe("unverified");
+  expect(readiness.authDetail).toBe(expected === undefined ? null : "Google login cached; eligibility is confirmed by the first call");
+  expect(JSON.stringify(readiness)).not.toContain("private-fixture");
+});

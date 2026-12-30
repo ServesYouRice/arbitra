@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { NativeProcessPort } from "../../process.js";
 import { versionInRange } from "../../semver.js";
 import { cliFailureDetail } from "./classify.js";
-import { hostNodeExecutable, type CliExecutableResolution, type HostLookup } from "./discovery.js";
+import { cliHome, hostNodeExecutable, type CliExecutableResolution, type HostLookup } from "./discovery.js";
 import { defaultLimitLedgerPath, fileLimitLedger, type CliLimitLedger, type CliUsageLimit } from "./limits.js";
 import { cliTransportSupport, type CliAuthMode, type CliTransportSupport } from "./support.js";
 import { probeCliVersion, runCliCommand, supportedCliExecutable, type CliCommandOptions, type CliInstallation } from "./transport.js";
@@ -90,7 +90,7 @@ async function authState(support: CliTransportSupport, resolution: CliExecutable
     case "gemini": {
       // Gemini CLI has no status command. The cached Google login and the selected auth type
       // are the only model-free evidence; eligibility is established by the first call.
-      const home = options.lookup("HOME") ?? options.lookup("USERPROFILE");
+      const home = cliHome(options.platform ?? process.platform, options.lookup);
       if (home === undefined) return { auth: "unverified", detail: null };
       const credentials = await stat(join(home, ".gemini", "oauth_creds.json")).then((value) => value.isFile(), () => false);
       let selected: string | null = null;

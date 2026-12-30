@@ -6,6 +6,11 @@ import type { CliTransportSupport } from "./support.js";
 /** Reads one host environment variable by name. Values are never logged or persisted. */
 export type HostLookup = (name: string) => string | undefined;
 
+/** Use the same login home for discovery, readiness checks and the child environment. */
+export function cliHome(platform: NodeJS.Platform, lookup: HostLookup): string | undefined {
+  return platform === "win32" ? lookup("USERPROFILE") ?? lookup("HOME") : lookup("HOME");
+}
+
 /**
  * How a CLI is started. On Windows an npm `.cmd` shim is resolved to the Node script it
  * wraps and run with Node directly, so no command shell ever parses prompt-bearing arguments.
@@ -100,7 +105,7 @@ async function npmShimScript(path: string): Promise<string | null> {
  * application folders. Extension-bundled Claude Code binaries pick the newest version.
  */
 async function wellKnownLocations(support: CliTransportSupport, host: DiscoveryHost): Promise<readonly string[]> {
-  const home = host.platform === "win32" ? host.lookup("USERPROFILE") ?? host.lookup("HOME") : host.lookup("HOME");
+  const home = cliHome(host.platform, host.lookup);
   const exe = host.platform === "win32" ? ".exe" : "";
   const npmBins = [
     ...(host.platform === "win32" ? [host.lookup("APPDATA") === undefined ? null : join(host.lookup("APPDATA") ?? "", "npm")] : []),
