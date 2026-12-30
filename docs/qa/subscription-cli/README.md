@@ -102,11 +102,16 @@ Codex ran a few hours after the others, once the ChatGPT five-hour allowance had
 8,300 to 8,700 input tokens and about 4.5 seconds per call. The emulated tool call had the same
 ID as on macOS (`call_0ca79e88e488264659ff17b8`) on all three CLIs.
 
-**The Antigravity CLI takes its prompt on stdin on Windows and Linux.** A Windows command line
+**Arbitra sends Antigravity prompts on stdin on macOS, Windows and Linux.** This keeps
+instructions and tool results out of the process list. A Windows command line
 holds 32,767 characters and a Linux argument 128 KiB, so the `-p` argument cannot carry the
 prompts an audit sends. Since 1.1.15 agy reads one message per line on stdin with
 `--input-format stream-json`; a message is `{"event":"user","message":{"content":"<prompt>"}}`.
-macOS keeps `-p`, the path recorded above. Linux uses the stdin path but has not been run live.
+Arbitra passes the schema file path to `--json-schema` when a schema is needed.
+The macOS run above used the earlier `-p` argument. Live stdin checks on macOS and Linux
+remain outstanding. On macOS, verify a complete reply and check that the process list
+contains no prompt text before release.
+
 Probes on agy 1.3.3 on Windows:
 
 - The same short prompt as `-p` and on stdin gave the same reply and step types, with 13,102
