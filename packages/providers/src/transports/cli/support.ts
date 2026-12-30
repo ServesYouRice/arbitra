@@ -37,8 +37,7 @@ export interface CliTransportSupport {
    */
   readonly modelMinimumVersions?: Readonly<Record<string, string>>;
   /**
-   * Whether the plan's usage limits are per model rather than per account, so a limit one model meets leaves the
-   * others answering: recorded per model (limits.ts) and, at preflight, a warning unless every model is out.
+   * Whether the plan can limit individual models. A known shared window still applies to the whole login.
    */
   readonly limitsPerModel?: boolean;
 }

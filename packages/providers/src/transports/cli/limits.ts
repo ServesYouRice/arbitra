@@ -14,7 +14,7 @@ import type { HostLookup } from "./discovery.js";
  * its own while the other Gemini models had all of theirs, and a limit kept for the whole CLI
  * would have refused a run on those too.
  */
-export interface CliUsageLimit { readonly transport: string; readonly modelId?: string; readonly observedAt: number; readonly resetsAt: number | null; readonly message: string }
+export interface CliUsageLimit { readonly shared?: boolean; readonly transport: string; readonly modelId?: string; readonly observedAt: number; readonly resetsAt: number | null; readonly message: string }
 export interface CliLimitLedger {
   record(limit: CliUsageLimit): Promise<void>;
   /** Clears the transport's limit and, given a model, that model's own: a call that was answered shows neither is in force. */

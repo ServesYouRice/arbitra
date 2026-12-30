@@ -165,6 +165,7 @@ export class CliTransport implements ProviderTransport {
     prompt: CliPrompt, directories: CliDirectories, session: CliInvocationContext["session"], sessionBoundary?: string, reported?: CliUsage, startedAt = this.#now()): Promise<TransportResponse> {
     const { request, signal, oauthToken, executable, version, nativeSchema } = run;
     let kept = false; let sessionId: () => string | null = () => session?.resume === true ? session.id : null;
+    let sharedLimit: (() => boolean) | undefined;
     let turn: CliUsage | null = null;
     let stream: StreamRecorder | null = null; let stderr = "";
     try {
@@ -174,6 +175,7 @@ export class CliTransport implements ProviderTransport {
       const stop = new AbortController();
       const processSignal = AbortSignal.any([signal, stop.signal]);
       const reader = this.dialect.reader(context, { signal: processSignal, stop: (failure) => stop.abort(failure) });
+      sharedLimit = reader.sharedLimit;
       const fallback = sessionId; sessionId = () => reader.sessionId?.() ?? fallback();
       const recorder = stream = new StreamRecorder(this.#now);
       checkCancellation(signal);
@@ -228,7 +230,7 @@ export class CliTransport implements ProviderTransport {
         ? new TransportError(caught.code, `CLI_MODEL_UNAVAILABLE: ${this.#support.displayName} ${version} (${executable.path}) refused ${request.modelId}${caught.message.slice(refused.length)}`, caught.retryable, caught.retryAfterMs, caught.evidence, caught.stream, caught.usage) : caught;
       if (error instanceof TransportError && error.code === "QUOTA") {
         const now = this.#now();
-        await this.#limits?.record({ transport: this.id, ...(this.#support.limitsPerModel === true ? { modelId: request.modelId } : {}), observedAt: now,
+        await this.#limits?.record({ transport: this.id, ...(sharedLimit?.() ? { shared: true } : this.#support.limitsPerModel === true ? { modelId: request.modelId } : {}), observedAt: now,
           resetsAt: error.retryAfterMs === null ? resetTime(error.message, now) : now + error.retryAfterMs, message: error.message }).catch(() => undefined);
       }
       // A call that ran fails with what its streams showed (its last event, how stderr ended), for its attempt's record.

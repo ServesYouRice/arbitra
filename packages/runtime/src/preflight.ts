@@ -141,8 +141,10 @@ function fallbackDiagnostics(config: RunConfig, execution: ProviderExecution, di
     if (asked !== undefined && fallback !== undefined && asked !== fallback) {
       const transport = config.models[from]?.transport;
       const sameCli = transport !== undefined && transport === config.models[to]?.transport && cliTransportSupport(transport)?.limitsPerModel === true;
-      diagnostics.push(warning("FALLBACK_IS_ANOTHER_MODEL", `workflow.modelExecution.fallbacks.${from}`, `${from} (${asked}) falls back to ${to}, which is another model (${fallback}). When ${from} runs out its work goes on with ${fallback}, and the run's record says so; ${sameCli
-        ? `both go through ${transport}, whose usage limits are per model, so ${fallback} answers on its own limit.` : `for the same answers, fall back to ${asked} by another route.`}`));
+      const fallbackLimit = transport === "claude-code-cli"
+        ? `both go through ${transport}, where a shared usage limit may prevent the fallback from answering.`
+        : `both go through ${transport}, whose usage limits are per model, so ${fallback} answers on its own limit.`;
+      diagnostics.push(warning("FALLBACK_IS_ANOTHER_MODEL", `workflow.modelExecution.fallbacks.${from}`, `${from} (${asked}) falls back to ${to}, which is another model (${fallback}). When ${from} runs out its work goes on with ${fallback}, and the run's record says so; ${sameCli ? fallbackLimit : `for the same answers, fall back to ${asked} by another route.`}`));
     }
   }
   for (const id of Object.keys(execution.maximumCostUsd ?? {})) {
@@ -552,21 +554,27 @@ async function cliDiagnostics(endpoint: { readonly id: string; readonly transpor
  * others answering, and a profile on it goes on with its fallback, or is left out when it is a finder the run can do
  * without, so the run is refused only when every model it calls through the CLI is out until a known time. Observed
  * live (November 21, 2026): Gemini 4 Argon met a weekly limit of its own; a limit kept for the whole CLI would have
- * refused for a week a run on the other Gemini models, Argon's own fallback among them. A limit recorded for the whole
- * CLI (by an earlier build, which did not say the model) is a warning: it does not say which model is out.
+ * refused for a week a run on the other Gemini models, Argon's own fallback among them. A transport entry may identify a shared Claude
+ * window or come from an earlier build that did not say which model was out. Keep both as warnings.
  */
 function modelLimitDiagnostics(endpointId: string, who: string, readiness: CliReadiness, modelIds: readonly string[], diagnostics: PreflightDiagnostic[]): void {
   const until = (limit: CliUsageLimit): string => limit.resetsAt === null ? "recently (reset time unknown)" : `until ${new Date(limit.resetsAt).toISOString()}`;
+  if (readiness.usageLimit?.shared === true) {
+    diagnostics.push(warning(`SUBSCRIPTION_CLI_USAGE_LIMIT_REACHED:${endpointId}`, "$environment",
+      `${who} reported a usage limit shared by all models ${until(readiness.usageLimit)}. Wait for a reset or use another endpoint.`));
+  }
   const limits = readiness.modelLimits ?? [];
   if (limits.length > 0) {
     const every = new Set(modelIds).size === limits.length && limits.every(({ resetsAt }) => resetsAt !== null);
     const named = limits.map((limit) => `${limit.modelId ?? "a model"} ${until(limit)}`).join("; ");
     diagnostics.push((every ? error : warning)(`SUBSCRIPTION_CLI_USAGE_LIMIT_REACHED:${endpointId}`, "$environment", every
       ? `${who}: every model it would call reported its usage limit (${named}). Wait for a reset, or bind these roles to another endpoint for this run.`
-      : `${who}: ${limits.length > 1 ? "these models reported their own usage limits" : "this model reported its own usage limit"} (${named}); the CLI's other models have their own. A profile on it goes on with its fallback when it has one; else the run pauses for it or, for a finder it can do without, leaves it out.`));
+      : readiness.support.transport === "claude-code-cli"
+        ? `${who} reported usage limits (${named}). Other models may also be affected.`
+        : `${who} reported usage limits (${named}). Other models on this CLI have separate limits.`));
     return;
   }
-  if (readiness.usageLimit !== null) diagnostics.push(warning(`SUBSCRIPTION_CLI_USAGE_LIMIT_REACHED:${endpointId}`, "$environment", `${who} reported a usage limit ${until(readiness.usageLimit)} without saying for which model; its limits are per model, so the run's models may still answer. A model found out goes on with its fallback when it has one.`));
+  if (readiness.usageLimit !== null && readiness.usageLimit.shared !== true) diagnostics.push(warning(`SUBSCRIPTION_CLI_USAGE_LIMIT_REACHED:${endpointId}`, "$environment", `${who} reported a usage limit ${until(readiness.usageLimit)} without saying which models are affected.`));
 }
 
 function sandboxRequirement(config: RunConfig): { readonly execution: VerificationExecution; readonly path: string; readonly required: boolean } | undefined {

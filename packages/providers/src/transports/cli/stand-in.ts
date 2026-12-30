@@ -15,7 +15,7 @@ export type CliStandInReply =
   | { readonly kind: "text"; readonly text: string; readonly betweenMessages?: string; readonly codexUsage?: Readonly<Record<string, number>>; readonly usage?: false | "thinking_in_output"; /** Antigravity only: a line the CLI writes to stderr first. */ readonly stderr?: string }
   | { readonly kind: "tool_use" }
   | { readonly kind: "not_logged_in" }
-  | { readonly kind: "usage_limit" }
+  | { readonly kind: "usage_limit"; readonly rateLimitType?: string | null }
   | { readonly kind: "rate_limit" }
   | { readonly kind: "malformed" }
   | { readonly kind: "output_limit" }
@@ -123,7 +123,7 @@ function run() {
       case "tool_use": out({ type: "assistant", message: { content: [{ type: "tool_use", id: "toolu_1", name: "Bash", input: { command: "ls" } }] }, session_id: session }); return hang();
       case "model_error": return result(true, reply.text, { usage: { input_tokens: 2, output_tokens: 3 } });
       case "not_logged_in": return result(true, "Not logged in · Please run /login");
-      case "usage_limit": out({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: reset, rateLimitType: "five_hour" } }); return result(true, "Claude AI usage limit reached|" + reset);
+      case "usage_limit": out({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: reset, rateLimitType: reply.rateLimitType === undefined ? "five_hour" : reply.rateLimitType ?? undefined } }); return result(true, "Claude AI usage limit reached|" + reset);
       case "rate_limit": return result(true, "API Error: 429 rate_limit_error: Too many requests, retry in 30 seconds");
       case "malformed": out("this is not json"); process.exit(0);
       case "output_limit": out({ type: "user", isSynthetic: true, message: { role: "user", content: [{ type: "text", text: "Output token limit hit. Resume directly" }] } }); return hang();

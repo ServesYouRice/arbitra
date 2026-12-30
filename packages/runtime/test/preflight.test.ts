@@ -8,7 +8,10 @@ import { orchestratorCore } from "../src/cli-core.js";
 import { configurationDiagnostics, environmentDiagnostics, graphForConfiguration, PreflightError, type PreflightDiagnostic } from "../src/preflight.js";
 import { DockerTestSandbox, type BoundedProcessResult, type ProcessRequest, type SandboxAvailability } from "../src/test-sandbox.js";
 import { smokeProvider, smokeRepository } from "./smoke-provider.js";
-import type { CliProbe, CliReadiness } from "@arbitra/providers/transports/cli/probe.js";
+import { CLAUDE_ROOM_MODEL, hasUsageRoom } from "../src/usage-windows.js";
+import { writeCliStandIn } from "@arbitra/providers/transports/cli/stand-in.js";
+import { fileLimitLedger } from "@arbitra/providers/transports/cli/limits.js";
+import { probeCliReadiness, type CliProbe, type CliReadiness } from "@arbitra/providers/transports/cli/probe.js";
 import { requireCliTransportSupport } from "@arbitra/providers/transports/cli/support.js";
 
 const roots: string[] = [];
@@ -265,6 +268,28 @@ describe("environment preflight", () => {
     expect(seen.sort()).toEqual(["ARBITRA_ANTHROPIC_API_KEY", "ARBITRA_GEMINI_API_KEY", "ARBITRA_OPENAI_API_KEY"]);
   });
 
+  it.each(["five_hour", "seven_day_opus"])("checks another Claude model after a %s refusal during resume", async (rateLimitType) => {
+    const config = await template("subscription-audit-gemini");
+    const root = await mkdtemp(join(tmpdir(), "arbitra-window-")); roots.push(root);
+    const script = await writeCliStandIn(root, { vendor: "claude-code", replies: [{ kind: "usage_limit", rateLimitType }], reportFile: join(root, "report") });
+    const lookup = (name: string) => name === "ARBITRA_CLAUDE_CODE_EXECUTABLE" ? script : name === "HOME" || name === "USERPROFILE" ? root : undefined;
+    const limits = fileLimitLedger(join(root, "limits.json"));
+    expect(await hasUsageRoom("claude", { lookup, limits })).toBe(false);
+    const diagnostics = await environmentDiagnostics(config, { credential: absent, cliProbe: async (transport, options) => {
+      if (transport === "claude-code-cli") return probeCliReadiness(transport, { ...options, lookup, limits });
+      return { support: requireCliTransportSupport(transport), version: "1.0.0", versionSupported: true, auth: "logged_in", authDetail: null,
+        usageLimit: null, installations: [], executable: { found: true, executable: { command: script, prefixArguments: [], path: script, source: "path" } } };
+    } });
+    const notice = diagnostics.find(({ code }) => code === "SUBSCRIPTION_CLI_USAGE_LIMIT_REACHED:claude-code");
+    if (rateLimitType === "five_hour") {
+      const entry = await limits.current("claude-code-cli", Date.now());
+      expect(notice?.message).toContain("shared by all models until " + new Date(entry?.resetsAt ?? 0).toISOString());
+    } else {
+      expect(await limits.current("claude-code-cli", Date.now(), CLAUDE_ROOM_MODEL)).not.toBeNull();
+      expect(notice).toBeUndefined();
+    }
+  });
+
   it("reports each subscription CLI state with the command that fixes it, without a model call", async () => {
     const config = await template("subscription-audit-gemini");
     const state = (transport: string, changes: Partial<CliReadiness>): CliReadiness => ({ support: requireCliTransportSupport(transport), version: "1.0.0", versionSupported: true, auth: "logged_in", authDetail: null, usageLimit: null, installations: [],
@@ -272,6 +297,13 @@ describe("environment preflight", () => {
     const probe = (states: Record<string, Partial<CliReadiness>>): CliProbe => async (transport) => state(transport, states[transport] ?? {});
     const run = async (states: Record<string, Partial<CliReadiness>>) => environmentDiagnostics(config, { credential: absent, cliProbe: probe(states) });
     expect(codes(await run({}))).toEqual([]);
+    const shared = { transport: "claude-code-cli", observedAt: 0, resetsAt: Date.parse("2099-01-01T00:00:00Z"), shared: true, message: "limit" };
+    const claudeLimit = await run({ "claude-code-cli": { usageLimit: shared } });
+    expect(claudeLimit.find(({ code }) => code === "SUBSCRIPTION_CLI_USAGE_LIMIT_REACHED:claude-code")?.message)
+      .toContain("shared by all models until 2099-01-01T00:00:00.000Z");
+    const mixed = await run({ "claude-code-cli": { usageLimit: shared, modelLimits: [{ ...shared, shared: false, modelId: "other" }] } });
+    expect(JSON.stringify(mixed)).toContain("shared by all models");
+    expect(JSON.stringify(mixed)).not.toContain("other models have their own");
     const diagnostics = await run({
       "claude-code-cli": { executable: { found: false, reason: "not_found", detail: "claude was not found" }, version: null, versionSupported: null, auth: null },
       "codex-cli": { auth: "not_logged_in", version: "0.100.0", versionSupported: false, usageLimit: { transport: "codex-cli", observedAt: 0, resetsAt: Date.parse("2099-01-01T00:00:00Z"), message: "limit" } },

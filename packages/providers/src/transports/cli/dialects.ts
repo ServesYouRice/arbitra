@@ -37,6 +37,8 @@ export interface CliInvocationContext {
 export interface CliInvocation { readonly arguments: readonly string[]; readonly environment: Readonly<Record<string, string>>; readonly stdin: string }
 export interface CliOutcome { readonly text: string; readonly usage: Partial<TransportUsage>; readonly sessionId: string | null; readonly structured?: unknown }
 export interface CliStreamReader {
+  /** A rejected window known to apply across models on this login. */
+  sharedLimit?(): boolean;
   /** A process may exit while its final diagnostic is still being written. */
   settle?(): Promise<void>;
   line(line: string): void;
@@ -192,9 +194,10 @@ export const claudeCodeDialect: CliDialect = {
   },
   reader(context) {
     const allowedTools = context.nativeSchema ? ["StructuredOutput"] : [];
-    let result: Record<string, unknown> | null = null; let rejected: string | null = null; let sessionId: string | null = null;
+    let result: Record<string, unknown> | null = null; let rejected: string | null = null; let shared = false; let sessionId: string | null = null;
     let lastText: string | null = null; let outputSeen = false;
     return {
+      sharedLimit: () => shared,
       line(line) {
         const event = parseLine(line);
         if (event === null) return;
@@ -226,7 +229,11 @@ export const claudeCodeDialect: CliDialect = {
         }
         if (event["type"] === "rate_limit_event") {
           const info = record(event["rate_limit_info"]);
-          if (info?.["status"] === "rejected") rejected = `usage limit reached (${String(info["rateLimitType"] ?? "plan")})|${String(count(info["resetsAt"]) ?? "")}`;
+          if (info?.["status"] === "rejected") {
+            const type = info["rateLimitType"];
+            shared = type === "five_hour" || type === "seven_day";
+            rejected = `usage limit reached (${String(type ?? "plan")})|${String(count(info["resetsAt"]) ?? "")}`;
+          }
         }
         if (event["type"] === "result") result = event;
       },

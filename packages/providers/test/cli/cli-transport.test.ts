@@ -171,7 +171,7 @@ describe.each(VENDORS)("%s subscription CLI transport", { timeout: 30_000 }, (ve
     // Claude Code refuses before any assistant output, so the attempt provably consumed nothing.
     expect((error as { evidence?: unknown }).evidence).toEqual(vendor === "claude-code" ? { consumption: "none", rule: "cli_usage_limit_refused" } : { consumption: "unknown" });
     // The Antigravity CLI's limits are per model, so its limit is the model's (see the Antigravity CLI specifics below).
-    const perModel = vendor === "antigravity" || vendor === "claude-code";
+    const perModel = vendor === "antigravity";
     const recorded = await f.ledger.current(f.support.transport, Date.now(), perModel ? "model-x" : undefined);
     expect(recorded).toMatchObject({ transport: f.support.transport, ...(perModel ? { modelId: "model-x" } : {}) });
     if (vendor !== "gemini") expect(recorded?.resetsAt).toBeGreaterThan(Date.now());
@@ -1399,4 +1399,20 @@ it("skips a broken shim on PATH but preserves its diagnostic when alone or expli
     endpoint: f.support.endpoint, auth: "subscription_login" }], { cli });
   expect(await send(registry.transports["sub"] as ProviderTransport)).toMatchObject({ text: "pong" });
   await registry.close();
+});
+
+it.each(["five_hour", "seven_day", "seven_day_opus", "future_window", null])("reports Claude window %s to the affected models", async (rateLimitType) => {
+  const f = await fixture({ vendor: "claude-code", replies: [{ kind: "usage_limit", rateLimitType }] });
+  expect(await failure(send(f.transport))).toMatchObject({ code: "QUOTA" });
+  const shared = rateLimitType === "five_hour" || rateLimitType === "seven_day";
+  const probe = (modelId: string) => probeCliReadiness(f.support.transport, {
+    lookup: (name) => f.env[name], auth: "subscription_login", oauthTokenEnv: null, limits: f.ledger, modelIds: [modelId],
+  });
+  const other = await probe("model-y");
+  expect(other.modelLimits).toEqual([]);
+  if (shared) {
+    expect(other.usageLimit).toMatchObject({ shared: true });
+    expect(other.usageLimit?.resetsAt).toBeGreaterThan(Date.now());
+  } else expect(other.usageLimit).toBeNull();
+  expect((await probe("model-x")).modelLimits?.map((entry) => entry.modelId)).toEqual(shared ? [] : ["model-x"]);
 });
