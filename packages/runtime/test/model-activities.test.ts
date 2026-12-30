@@ -232,8 +232,7 @@ it("refuses filtered Chat before accepting partial JSON or dispatching tool call
   const activities = new ModelActivities(store, chat, client);
   await expect(activities.invoke(request())).rejects.toThrow("MODEL_ACTIVITY_REFUSED");
   expect(send).toHaveBeenCalledTimes(1);
-  const budget = (await store.listArtifacts()).filter(({ kind }) => kind === "model-token-budget").at(-1);
-  expect(JSON.parse((await store.readArtifact(budget?.artifactId ?? "")).content)).toMatchObject({ reservations: [{ usage: { inputTokens: 2, outputTokens: 3 } }] });
+  expect(await store.tokenBudgetSnapshot()).toMatchObject({ reservations: [{ usage: { inputTokens: 2, outputTokens: 3 } }] });
 });
 
 it.each([408, 504])("retries upstream HTTP %i without splitting the discovery unit", async (status) => {
@@ -262,4 +261,15 @@ it("masks all words in quoted source before dispatching a JSON discovery request
   expect(body).not.toMatch(/blue|meadow|orange|moon/u);
   expect(body).toContain("[REDACTED:assigned_secret]");
   expect(body).toContain("keep();");
+});
+
+it("publishes compact charges while preserving all settled activity IDs on restart", async () => {
+  const { create, store, root } = await fixture();
+  await create().invoke(request("one"));
+  await create().invoke(request("two"));
+  const latest = (await store.listArtifacts()).find(({ kind }) => kind === "model-token-budget");
+  const raw = JSON.parse((await store.readArtifact(latest?.artifactId ?? "")).content) as unknown;
+  expect(raw).toMatchObject({ schemaVersion: 2, attempts: 2, charged: 10, reservations: [] });
+  const restarted = new RunStore(root, "run-1");
+  expect((await restarted.tokenBudgetSnapshot()).reservations.map(({ activityId }) => activityId)).toEqual(["one", "two"]);
 });

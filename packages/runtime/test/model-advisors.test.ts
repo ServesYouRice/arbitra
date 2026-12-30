@@ -76,7 +76,7 @@ describe("bounded task advisors", () => {
     // Raising the operator cap after uses were journaled cannot reset the allowance.
     await expect(f.create({ ...f.policy, maximumUsesPerTask: 8 }).consult(executor, "attempt-4", context, signal())).rejects.toThrow("ADVISOR_CONFIGURATION_CHANGED");
     // Advisor usage is charged to the shared run budget and traced under the advisor identity.
-    const budget = await artifact<{ reservations: { activityId: string; usage: unknown }[] }>(f.store, "model-token-budget");
+    const budget = await f.store.tokenBudgetSnapshot();
     expect(budget.reservations.map(({ activityId }) => activityId)).toEqual([expect.stringMatching(/^testing\/advisor\/.+\/use-1$/u), expect.stringMatching(/^testing\/advisor\/.+\/use-2$/u)]);
     const records = await traces(f.root);
     expect(records).toHaveLength(2);
@@ -164,7 +164,7 @@ describe("bounded task advisors", () => {
     expect(records[0]).toMatchObject({ harnessId: "advisor-direct", advisorTokens: null, tokenUsage: { inputTokens: null, outputTokens: null } });
     // Unknown usage is charged at its estimate, so the per-task cap refuses a second request.
     expect(await f.create().consult(executor, "attempt-2", context, signal())).toMatchObject({ status: "exhausted", reason: "tokens", usesConsumed: 1, chargedTokens: first.use.estimatedTokens });
-    const budget = await artifact<{ reservations: { usage: unknown; estimatedTokens: number }[] }>(f.store, "model-token-budget");
+    const budget = await f.store.tokenBudgetSnapshot();
     expect(budget.reservations).toHaveLength(1);
     expect(budget.reservations[0]?.usage).toEqual({ inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null });
     expect(f.requests).toHaveLength(1);

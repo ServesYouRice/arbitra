@@ -207,10 +207,7 @@ export class ModelActivities {
     this.#clock = options.waitClock ?? SYSTEM_WAIT_CLOCK;
     this.#waits = new LimitWaits(store, this.#clock);
     this.#wait = execution.fallbackWaitMs ?? DEFAULT_FALLBACK_WAIT_MS;
-    const budget = new DurableTokenBudget(execution.maximumTokens, {
-      load: () => this.read("model-token-budget"),
-      save: async (state) => { await store.publish("model-token-budget", state); },
-    });
+    const budget = new DurableTokenBudget(execution.maximumTokens, store.tokenBudgetBackend());
     this.#budget = budget;
     const traces: TraceSink = { record: (trace) => {
       const traces = this.#traces.get(trace.activityId) ?? [];

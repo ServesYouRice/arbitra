@@ -166,7 +166,8 @@ async function artifact<T>(store: RunStore, prefix: string): Promise<T | null> {
 interface RecordedEvents { readonly events: readonly { readonly type: string; readonly call?: { readonly name: string } }[]; readonly failure: string | null; readonly harness: { readonly version: string } }
 interface RecordedJournal { readonly state: string; readonly failure?: string | null; readonly harness: { readonly version: string }; readonly handle: { readonly directory: string } }
 async function reservations(store: RunStore) {
-  return (await artifact<{ reservations: { activityId: string; estimatedTokens: number; usage: unknown }[] }>(store, "model-token-budget"))?.reservations ?? [];
+  if (!(await store.listArtifacts()).some(({ kind }) => kind === "model-token-budget")) return [];
+  return (await store.tokenBudgetSnapshot()).reservations;
 }
 const failed = (code: string) => ({ summary: "Native harness run admitted no changes", limitations: [`native_harness_failure:${code}`] });
 const traceEvidence = (trace: Awaited<ReturnType<typeof loadActivityTraces>>[number] | undefined) => trace === undefined ? null

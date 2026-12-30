@@ -1,3 +1,4 @@
+import { DurableTokenBudget, type TokenBudgetBackend } from "@arbitra/providers/token-budget.js";
 import { link, mkdir, open, readFile, readdir, rename, stat, truncate, unlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -236,11 +237,30 @@ export class RunStore {
     return Object.freeze({ createdAt: typeof createdAt === "string" ? createdAt : await modifiedAt(this.#context), updatedAt: await modifiedAt(this.#events), artifactsAt });
   }
 
-  /**
-   * Publish a named artifact. The content-addressed store has no notion of a kind, and
-   * the UI addresses artifacts by kind, so the mapping is recorded alongside it.
-   */
-  async publish(kind: string, value: unknown, nodeId: string | null = null): Promise<ArtifactDescriptor> {
+  tokenBudgetBackend(): TokenBudgetBackend {
+    return {
+      load: async () => {
+        const latest = (await this.listArtifacts()).find(({ kind }) => kind === "model-token-budget");
+        return latest === undefined ? null : this.artifacts.get(latest.ref);
+      },
+      save: async (state) => { await this.publish("model-token-budget", state); },
+      receipts: {
+        put: async (receipt) => (await this.#putRedacted(receipt)).relativePath,
+        get: (path) => this.artifacts.getByRelativePath(path),
+      },
+    };
+  }
+
+  /** Reconstruct the full historical ledger only for readers that need individual attempts. */
+  async tokenBudgetSnapshot() {
+    const backend = this.tokenBudgetBackend();
+    const stored = await backend.load();
+    if (stored === null) throw new Error("BUDGET_ABSENT");
+    const limit = (stored as { maximumTokens: number }).maximumTokens;
+    return new DurableTokenBudget(limit, { ...backend, load: async () => stored }).snapshot();
+  }
+
+  async #putRedacted(value: unknown) {
     // Each string is redacted on its own and as the value of the name it is filed under. The encoded text is then
     // swept once more, which also covers names. A redaction of encoded text can cut through JSON syntax, so the
     // sweep is kept only while the text still parses; the value-by-value redaction stands otherwise.
@@ -249,7 +269,15 @@ export class RunStore {
     let redacted: unknown;
     try { redacted = JSON.parse(redactSecrets(encoded).text); }
     catch { redacted = JSON.parse(encoded); }
-    const ref = await this.artifacts.put(redacted, "json", { durability: "expensive" });
+    return this.artifacts.put(redacted, "json", { durability: "expensive" });
+  }
+
+  /**
+   * Publish a named artifact. The content-addressed store has no notion of a kind, and
+   * the UI addresses artifacts by kind, so the mapping is recorded alongside it.
+   */
+  async publish(kind: string, value: unknown, nodeId: string | null = null): Promise<ArtifactDescriptor> {
+    const ref = await this.#putRedacted(value);
     const descriptor: ArtifactDescriptor = Object.freeze({
       artifactId: `${kind}-${ref.hash.slice(0, 16)}`,
       kind,

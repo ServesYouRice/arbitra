@@ -61,9 +61,7 @@ async function fixture(scenario: StandInScenario) {
 
 const traces = (f: { root: string }) => loadActivityTraces(join(f.root, ".runs"), "run");
 async function budget(f: { store: RunStore }) {
-  const descriptor = (await f.store.listArtifacts()).find(({ kind }) => kind === "model-token-budget");
-  if (descriptor === undefined) throw new Error("BUDGET_ABSENT");
-  return f.store.artifacts.get<{ reservations: { activityId: string; estimatedTokens: number; usage: unknown }[] }>(descriptor.ref);
+  return f.store.tokenBudgetSnapshot();
 }
 async function scratchDirectories(): Promise<string[]> { return (await readdir(tmpdir())).filter((name) => name.startsWith("arbitra-native-") && !name.startsWith("arbitra-native-probe-")); }
 async function exists(path: string): Promise<boolean> { try { await access(path); return true; } catch { return false; } }

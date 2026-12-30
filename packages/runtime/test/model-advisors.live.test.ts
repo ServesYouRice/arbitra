@@ -82,7 +82,7 @@ describe.skipIf(!enabled)("P13 live bounded advisor path", { timeout: 240_000 },
       const use = first.status === "advice" || first.status === "failed" ? first.use : null;
       const usage = use?.usage ?? null;
       const records = (await readFile(join(f.root, ".runs", "run", "metrics", "model-activity.jsonl"), "utf8").catch(() => "")).split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);
-      const budget = JSON.parse((await f.store.readArtifact((await f.store.listArtifacts()).find(({ kind }) => kind === "model-token-budget")?.artifactId ?? "")).content) as { reservations: { activityId: string; usage: unknown }[] };
+      const budget = await f.store.tokenBudgetSnapshot();
       const advisory = await f.create().advisoryInput(first, ["session.test.ts"]);
       const activityTraces = await Promise.all((await f.store.listArtifacts()).filter(({ kind }) => kind.endsWith("-trace")).map(async ({ artifactId }) =>
         JSON.parse((await f.store.readArtifact(artifactId)).content) as { attempts?: { attempt: number; outcome: string; errorCode: string | null }[]; provenance?: { providerRequestId?: string | null; usage?: { inputTokens: number | null; outputTokens: number | null } } | null }));

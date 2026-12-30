@@ -80,7 +80,7 @@ export async function budget(root: string, runId: string): Promise<readonly stri
   const store = new RunStore(join(root, ".runs", "runs"), runId);
   const descriptor = (await store.listArtifacts()).find(({ kind }) => kind === "model-token-budget");
   if (descriptor === undefined) return [];
-  return (await store.artifacts.get<{ reservations: { activityId: string }[] }>(descriptor.ref)).reservations.map(({ activityId }) => activityId);
+  return (await store.tokenBudgetSnapshot()).reservations.map(({ activityId }) => activityId);
 }
 
 export async function workspace(core: Orchestrator, runId: string): Promise<string> {

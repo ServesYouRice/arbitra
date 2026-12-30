@@ -111,7 +111,7 @@ describe("model activities on an explicit batch lane", () => {
     } });
     expect(traces.find(({ activityId }) => activityId === "critic/review")?.provenance).toMatchObject({ lane: "interactive" });
     expect(traces.find(({ activityId }) => activityId === "critic/review")?.provenance).not.toHaveProperty("batch");
-    const [budget] = await artifact(store, (kind) => kind === "model-token-budget") as { reservations: { activityId: string; usage: unknown }[] }[];
+    const budget = await store.tokenBudgetSnapshot();
     expect(budget?.reservations.filter(({ activityId }) => activityId.startsWith("semantic-clustering/")).map(({ usage }) => usage)).toEqual([
       { inputTokens: 4, outputTokens: 6, cacheReadTokens: null, cacheWriteTokens: null }, { inputTokens: 4, outputTokens: 6, cacheReadTokens: null, cacheWriteTokens: null },
     ]);
@@ -177,7 +177,7 @@ describe("model activities on an explicit batch lane", () => {
       { state: "abandoned", items: [{ attempt: 1, itemState: "not_submitted", itemTrace: traceId, reservationTransferred: true }] },
       { state: "ended", items: [{ attempt: 2, itemState: "succeeded", itemTrace: traceId, reservationTransferred: false }] },
     ]);
-    const [after] = await artifact(store, (kind) => kind === "model-token-budget") as { reservations: { activityId: string }[] }[];
+    const after = await store.tokenBudgetSnapshot();
     expect(after?.reservations.filter(({ activityId }) => activityId === "semantic-clustering/pair-1")).toHaveLength(1);
   });
 
