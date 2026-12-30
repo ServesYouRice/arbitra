@@ -1,4 +1,4 @@
-import { IncomparableIdentityError, type IdentityDimension, type MetricRow, type MetricStore } from "./query.js";
+import { cacheRate, cacheTotals, IncomparableIdentityError, type IdentityDimension, type MetricRow, type MetricStore } from "./query.js";
 import type { TraceOutcome } from "../trace.js";
 
 /**
@@ -81,7 +81,10 @@ export class CrossProtocolComparisonError extends Error {
 }
 
 export function contributionQuery(filter: EvaluationFilter): ContributionResult {
-  const rows = queryRows(filter, ["model"]);
+  return contributionForRows(filter, queryRows(filter, ["model"]));
+}
+
+function contributionForRows(filter: EvaluationFilter, rows: readonly MetricRow[]): ContributionResult {
   const premise = filter.premise ?? null;
   const byModel = new Map<string, PremiseAuditorInput>();
   if (premise !== null && rows.length > 0) {
@@ -107,9 +110,9 @@ export function contributionQuery(filter: EvaluationFilter): ContributionResult 
 }
 
 export function costQuery(filter: EvaluationFilter): CostResult {
-  const contribution = contributionQuery(filter);
+  const rows = queryRows(filter, ["model"], true);
+  const contribution = contributionForRows(filter, rows);
   const costs = contribution.rows.map(({ costUsd }) => costUsd);
-  const cacheValues = contribution.rows.flatMap(({ cacheHitRate }) => cacheHitRate === null ? [] : [cacheHitRate]);
   const verification = filter.runSummary?.verification;
   const overlap = filter.runSummary?.securityOverlapBudget;
   return Object.freeze({
@@ -120,7 +123,7 @@ export function costQuery(filter: EvaluationFilter): CostResult {
     consensusPrecision: filter.premise?.consensus.precision ?? null,
     consensusRecall: filter.premise?.consensus.recall ?? null,
     verificationResolutionRate: verification === undefined || verification.itemCount === 0 ? null : round(verification.resolvedDisputes / verification.itemCount),
-    cacheHitRate: cacheValues.length === 0 ? null : round(cacheValues.reduce((total, value) => total + value, 0) / cacheValues.length),
+    cacheHitRate: cacheRate(cacheTotals(rows.map((row) => row.cacheTotals))),
     escalatedPairs: filter.runSummary?.escalatedPairs ?? null,
     securityOverlapBudget: overlap === undefined ? null : Object.freeze({ budget: overlap.budget, used: overlap.used, usage: overlap.budget === 0 ? null : round(overlap.used / overlap.budget) }),
     suppressionCandidateCount: filter.runSummary?.suppressionCandidateCount ?? null,
@@ -144,12 +147,12 @@ export function protocolComparison(a: ProtocolComparisonSide, b: ProtocolCompari
 
 export { IncomparableIdentityError };
 
-function queryRows(filter: EvaluationFilter, groupBy: readonly IdentityDimension[]): readonly MetricRow[] {
+function queryRows(filter: EvaluationFilter, groupBy: readonly IdentityDimension[], includeCacheTotals = false): readonly MetricRow[] {
   return filter.store.query({
     ...(filter.runIds === undefined ? {} : { runIds: filter.runIds }),
     ...(filter.outcomes === undefined ? {} : { outcomes: filter.outcomes }),
     ...(filter.premise === undefined ? {} : { premiseProtocol: filter.premise.protocolIdentity }),
-    groupBy: [...groupBy],
+    groupBy: [...groupBy], includeCacheTotals,
   });
 }
 function contributionRow(row: MetricRow, auditor: PremiseAuditorInput | undefined): ContributionRow {

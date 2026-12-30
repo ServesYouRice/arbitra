@@ -12,6 +12,8 @@ export interface MetricQuery {
   readonly outcomes?: readonly TraceOutcome[];
   /** scorePremiseRun supplies protocolId@protocolVersion, without the trace hash. */
   readonly premiseProtocol?: string;
+  /** Include the weights only for callers combining groups. */
+  readonly includeCacheTotals?: boolean;
   readonly groupBy: readonly IdentityDimension[];
 }
 export interface MetricRow {
@@ -21,6 +23,7 @@ export interface MetricRow {
   readonly refusalCount: number;
   readonly errorCount: number;
   readonly cancelledCount: number;
+  readonly cacheTotals?: CacheTotals | null;
   readonly cacheHitRate: number | null;
   readonly repairCount: number;
   readonly toolCallCount: number;
@@ -67,7 +70,7 @@ export function queryActivityTraces(traces: readonly ModelActivityTraceRecord[],
     const key = query.groupBy.map((dimension) => identity(dimension, trace)).join("\u001f");
     const values = groups.get(key) ?? []; values.push(trace); groups.set(key, values);
   }
-  return Object.freeze([...groups.entries()].map(([key, values]) => aggregate(query.groupBy, key, values))
+  return Object.freeze([...groups.entries()].map(([key, values]) => aggregate(query.groupBy, key, values, query.includeCacheTotals))
     .sort((left, right) => {
       const first = JSON.stringify(left.group);
       const second = JSON.stringify(right.group);
@@ -82,16 +85,34 @@ function guardAggregation(traces: readonly ModelActivityTraceRecord[], groupBy: 
     if (identities.length > 1) throw new IncomparableIdentityError(dimension, Object.freeze(identities.sort()));
   }
 }
-function aggregate(dimensions: readonly IdentityDimension[], key: string, traces: readonly ModelActivityTraceRecord[]): MetricRow {
+export interface CacheTotals { readonly inputTokens: number; readonly cacheReadTokens: number }
+
+/** Missing measurements make the whole rate unknown. A measured zero contributes no weight. */
+export function cacheTotals(values: readonly ({ readonly inputTokens: number | null; readonly cacheReadTokens: number | null } | null | undefined)[]): CacheTotals | null {
+  let inputTokens = 0;
+  let cacheReadTokens = 0;
+  for (const value of values) {
+    if (value?.inputTokens == null || value.cacheReadTokens == null) return null;
+    inputTokens += value.inputTokens;
+    cacheReadTokens += value.cacheReadTokens;
+  }
+  return { inputTokens, cacheReadTokens };
+}
+
+export function cacheRate(totals: CacheTotals | null): number | null {
+  return totals === null || totals.inputTokens === 0 ? null : totals.cacheReadTokens / totals.inputTokens;
+}
+
+function aggregate(dimensions: readonly IdentityDimension[], key: string, traces: readonly ModelActivityTraceRecord[], includeCacheTotals = false): MetricRow {
   const keyParts = key.split("\u001f");
   const group = Object.fromEntries(dimensions.map((dimension, index) => [dimension, keyParts[index]]));
-  const cacheValues = traces.flatMap(({ cacheHitRate }) => cacheHitRate === null ? [] : [cacheHitRate]);
+  const totals = cacheTotals(traces.map(({ tokenUsage }) => tokenUsage));
   const allCostsKnown = traces.every(({ costUsd }) => costUsd !== null);
   return Object.freeze({
     group: Object.freeze(group), activityCount: traces.length,
     successCount: countOutcome(traces, "success"), refusalCount: countOutcome(traces, "refusal"),
     errorCount: countOutcome(traces, "error"), cancelledCount: countOutcome(traces, "cancelled"),
-    cacheHitRate: cacheValues.length === 0 ? null : round(cacheValues.reduce((sum, value) => sum + value, 0) / cacheValues.length),
+    cacheHitRate: cacheRate(totals), ...(includeCacheTotals ? { cacheTotals: totals } : {}),
     repairCount: sum(traces.map(({ repairCount }) => repairCount)),
     toolCallCount: sum(traces.map(({ toolCallCount }) => toolCallCount)),
     toolCallErrors: sum(traces.map(({ toolCallErrors }) => toolCallErrors)),

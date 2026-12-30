@@ -518,6 +518,28 @@ describe("composed model audits", () => {
     }
   });
 
+  it("reports the same token-weighted cache rate in the run and comparison views", async () => {
+    const { create, config } = await fixture();
+    const orchestrator = create();
+    const run = await orchestrator.run(config);
+    const core = controlPlaneCore(orchestrator);
+    const [trace] = await orchestrator.modelTraces(run.runId);
+    if (!trace) throw new Error("MISSING_TRACE");
+    const source = vi.spyOn(orchestrator, "modelTraces");
+    for (const [small, large, reads, expected] of [[100, 9900, 0, 0.01], [100, 9900, null, null], [0, 0, 0, null]] as const) {
+      source.mockResolvedValue([
+        { ...trace, tokenUsage: { inputTokens: small, cacheReadTokens: small, outputTokens: 0, cacheWriteTokens: 0 }, cacheHitRate: small ? 1 : null },
+        { ...trace, activityId: "second", tokenUsage: { inputTokens: large, cacheReadTokens: reads, outputTokens: 0, cacheWriteTokens: 0 }, cacheHitRate: large && reads !== null ? 0 : null },
+      ]);
+      const metrics = await core.evaluation.metrics(run.runId);
+      expect(metrics.cacheHitRate).toBe(expected);
+      const side = { protocolIdentity: metrics.rows[0]?.protocolIdentity, runIds: [run.runId] };
+      expect(await core.evaluation.compare({ a: side, b: side })).toMatchObject({
+        comparable: true, sides: [side, side].map(() => ({ rows: [{ cacheHitRate: expected }] })),
+      });
+    }
+  });
+
   it("reports recorded model activity without inventing ground-truth scores or cost", async () => {
     const { create, config, requests } = await fixture();
     const orchestrator = create(); const run = await orchestrator.run(config);

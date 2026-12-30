@@ -164,3 +164,16 @@ describe("contribution score identity", () => {
     expect(contributionQuery({ store, runIds: [], premise: { ...premise, auditors: shared, protocolIdentity: "other" } }).rows).toEqual([]);
   });
 });
+
+it.each([
+  [100, 9900, 0, 0.01],
+  [100, 9900, null, null],
+  [0, 0, 0, null],
+] as const)("weights cache reads across calls and models (%s, %s, %s)", async (small, large, reads, expected) => {
+  const first = { ...trace("one", "success"), tokenUsage: { inputTokens: small, cacheReadTokens: small, outputTokens: 0, cacheWriteTokens: 0 }, cacheHitRate: small ? 1 : null };
+  const second = { ...trace("two", "success"), tokenUsage: { inputTokens: large, cacheReadTokens: reads, outputTokens: 0, cacheWriteTokens: 0 }, cacheHitRate: large && reads !== null ? 0 : null };
+  const single = await storeWith([first, second]);
+  expect.soft(single.query({ groupBy: ["model"] })[0]?.cacheHitRate).toBe(expected);
+  const store = await storeWith([first, { ...second, modelId: "model-b" }]);
+  expect(costQuery({ store }).cacheHitRate).toBe(expected);
+});
