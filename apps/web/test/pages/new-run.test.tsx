@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { useState } from "react";
+import { ChangeModels } from "../../src/pages/new-run/ChangeModels.js";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FeatureFields } from "../../src/pages/new-run/ModeFields.js";
@@ -1764,4 +1766,43 @@ it("preserves a folder exclusion when ticking tests in a diff and returning to t
   fireEvent.change(scope, { target: { value: "repository" } });
   await screen.findByText("Ready to start.", {}, AFTER_CHECK);
   expect(leftOutPaths()).toBe("src/private");
+});
+
+it.each([
+  ["claude-code-cli", "claude-sonnet-5-7", 180000, 64000, "balanced"],
+  ["codex-cli", "gpt-9-luna", 240000, 64000, "balanced"],
+  ["anthropic-messages", "claude-haiku-9", null, null, "fast"],
+  ["openai-responses", "future-model", null, null, "balanced"],
+  ["gemini-native", "gemini-next", null, null, "balanced"],
+  ["antigravity-cli", "gemini-hydrogen-next", 240000, 65536, "balanced"],
+  ["openai-compatible", "private-model", 999999, 88888, "frontier"],
+] as const)("settles an unlisted ID in the %s draft only on blur", (transport, modelId, contextTokens, maxOutputTokens, capabilityTier) => {
+  const original = { transport, modelId: "custom-start", family: "chosen", capabilityTier: "frontier",
+    limits: { contextTokens: 999999, maxOutputTokens: 88888 }, effort: { params: { high: { effort: "high" } } } };
+  function Editor() {
+    const [draft, setDraft] = useState<Record<string, unknown>>({ models: { agent: original } });
+    return <>
+      <ChangeModels draft={draft} edit={(path, value) => setDraft((current) => setIn(current, path, value))} offered={{}} />
+      <output data-testid="draft">{JSON.stringify(getIn(draft, ["models", "agent"]))}</output>
+    </>;
+  }
+  render(<Editor />);
+  const input = screen.getByLabelText("model ID for agent");
+  const type = (value: string) => { fireEvent.change(input, { target: { value } }); };
+  const profile = (): unknown => JSON.parse(screen.getByTestId("draft").textContent ?? "null");
+  fireEvent.focus(input);
+  fireEvent.blur(input);
+  expect(profile()).toEqual(original);
+  fireEvent.focus(input);
+  type("temporary");
+  type(original.modelId);
+  fireEvent.blur(input);
+  expect.soft(profile()).toEqual(original);
+  fireEvent.focus(input);
+  type("claude-sonnet-5");
+  type(modelId);
+  expect.soft(profile()).toEqual({ ...original, modelId });
+  fireEvent.blur(input);
+  expect(profile()).toEqual({ ...original, modelId, capabilityTier, limits: { contextTokens, maxOutputTokens },
+    effort: transport === "openai-compatible" ? original.effort : { params: {} } });
 });

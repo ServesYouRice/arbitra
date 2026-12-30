@@ -135,11 +135,21 @@ function superseded(modelId: string, modelIds: readonly string[]): boolean {
 /** A CLI's list without the models a later one of the same line replaces: what it offers, in a few names. */
 export const latestOf = (models: readonly OfferedModel[]): readonly OfferedModel[] => models.filter(({ id }) => !superseded(id, models.map((model) => model.id)));
 
+function modelTier(id: string): CatalogModel["tier"] {
+  const line = versionOf(id)?.line ?? "";
+  return /^(?:opus|fable|mythos|sol|astra)$/u.test(line) ? "frontier" : line === "haiku" ? "fast" : "balanced";
+}
+
+/** An unlisted model keeps the chosen family but inherits no settings from its predecessor. */
+export function typedModel(transport: string, modelId: string, family: string): CatalogModel {
+  if (transport === "antigravity-cli" && /gemini|argon/iu.test(modelId)) return { ...antigravityModel(modelId), family };
+  const limits = typedLimits(transport);
+  return { modelId, family, tier: modelTier(modelId), note: "", ...(limits === undefined ? {} : { limits }) };
+}
+
 /** A model Claude Code or Codex lists and arbitra does not know, in the CLI's own words, with limits any current model of the vendor holds. */
 function listedModel({ id, name, description, efforts }: OfferedModel, { family, limits }: { readonly family: string; readonly limits: NonNullable<CatalogModel["limits"]> }): CatalogModel {
-  const line = versionOf(id)?.line ?? "";
-  const tier = /^(?:opus|fable|mythos|sol|astra)$/u.test(line) ? "frontier" : line === "haiku" ? "fast" : "balanced";
-  return { modelId: id, name, family, tier, note: (description ?? "").replace(/\.$/u, ""), limits, ...(efforts === undefined ? {} : { efforts }) };
+  return { modelId: id, name, family, tier: modelTier(id), note: (description ?? "").replace(/\.$/u, ""), limits, ...(efforts === undefined ? {} : { efforts }) };
 }
 
 /** What a choice is called: as people say its ID, else what its CLI calls it. */

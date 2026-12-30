@@ -1,7 +1,7 @@
 import { useRef, useState, type ReactElement } from "react";
 import { modelName, modelProfiles, PLACEHOLDER_PREFIX, roleEffort, type ModelProfileSummary } from "../run/models.js";
 import { getIn, roleSlots, type Draft, type Edit, type RoleSlot } from "./draft.js";
-import { choiceName, MODEL_CATALOG, modelSettings, notListed, offeredCatalog, recommendedModel, typedLimits, type CatalogModel, type OfferedModels } from "./model-catalog.js";
+import { choiceName, MODEL_CATALOG, modelSettings, notListed, offeredCatalog, recommendedModel, typedModel, type CatalogModel, type OfferedModels } from "./model-catalog.js";
 import { fallbackAliases } from "./routes.js";
 
 /** Where a model runs, in words: "Claude Code", or the API it is called through. */
@@ -54,15 +54,16 @@ function ModelChoice({ profile, edit, offered }: { readonly profile: ModelProfil
   const unset = profile.modelId.startsWith(PLACEHOLDER_PREFIX);
   // The ID the typed field is open on; a model chosen elsewhere (a depth card) closes it.
   const [other, setOther] = useState<string | null>(null);
-  const changed = useRef(false);
+  const originalId = useRef<string | null>(null);
   const typed = catalog === undefined || other === profile.modelId || (known === undefined && !unset);
-  const typedId = (value: string): void => { changed.current = true; setOther(value); edit(["models", profile.alias, "modelId"], value); };
+  const typedId = (value: string): void => { originalId.current ??= profile.modelId; setOther(value); edit(["models", profile.alias, "modelId"], value); };
   // Read once the person leaves the field: a longer ID passes through a shorter model's on its way (`claude-sonnet-5-7`).
   const settle = (): void => {
-    if (!changed.current) return;
-    changed.current = false;
-    const limits = typedLimits(profile.transport);
-    if (known !== undefined) { setOther(null); choose(edit, profile.alias, known); } else if (limits !== undefined) edit(["models", profile.alias, "limits"], limits);
+    const original = originalId.current;
+    originalId.current = null;
+    if (original === null || original === profile.modelId || catalog === undefined) return;
+    if (known !== undefined) setOther(null);
+    choose(edit, profile.alias, known ?? typedModel(profile.transport, profile.modelId, profile.family));
   };
   return <>
     <td className="model-choice">
