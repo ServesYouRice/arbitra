@@ -1,3 +1,5 @@
+import { Agent } from "undici";
+import { OpenAiResponsesTransport } from "../../src/transports/openai-responses.js";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { afterEach, expect, it, vi } from "vitest";
@@ -73,4 +75,48 @@ it.each([true, false])("cancels malformed SSE and releases its lock even if canc
   });
   expect(cancel).toHaveBeenCalledOnce();
   expect(stream.locked).toBe(false);
+});
+
+it("uses one dedicated dispatcher only for whole-body model requests", async () => {
+  const dispatchers: unknown[] = [];
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit & { dispatcher?: unknown }) => {
+    dispatchers.push(init.dispatcher);
+    return new Response("{}", { status: 401 });
+  });
+  for (const Transport of [OpenAiChatTransport, OpenAiResponsesTransport, GeminiNativeTransport, AnthropicMessagesTransport]) {
+    await expect(new Transport(config, undefined, credential).send(request, AbortSignal.timeout(5000))).rejects.toMatchObject({ code: "AUTH" });
+  }
+  await new FetchHttpClient().send({ url: config.endpoint, body: {}, headers: {}, signal: AbortSignal.timeout(5000) });
+  expect(dispatchers[0]).toBeDefined();
+  expect(dispatchers[1]).toBe(dispatchers[0]);
+  expect(dispatchers[2]).toBe(dispatchers[0]);
+  expect(dispatchers.slice(3)).toEqual([undefined, undefined]);
+});
+
+it.each(["headers", "body"])("waits for slow %s until the stage signal aborts", async (phase) => {
+  const server = createServer((req, res) => {
+    req.resume();
+    if (phase === "body") res.flushHeaders();
+    const timer = setTimeout(() => res.end(JSON.stringify({ choices: [{ message: { content: "ok" } }] })), 1800);
+    res.once("close", () => clearTimeout(timer));
+  });
+  const short = new Agent({ headersTimeout: 50, bodyTimeout: 50 });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("missing address");
+    const local = { ...config, endpoint: "http://127.0.0.1:" + address.port };
+    const control = new OpenAiChatTransport(local, new FetchHttpClient("throw", short), credential);
+    const production = new OpenAiChatTransport(local, undefined, credential);
+    await Promise.all([
+      expect(control.send(request, AbortSignal.timeout(5000))).rejects.toMatchObject({ code: "HTTP", retryable: true }),
+      expect(production.send(request, AbortSignal.timeout(5000))).resolves.toMatchObject({ text: "ok" }),
+      expect(production.send(request, AbortSignal.timeout(150))).rejects.toMatchObject({ code: "CANCELLED" }),
+    ]);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    await short.destroy();
+  }
 });

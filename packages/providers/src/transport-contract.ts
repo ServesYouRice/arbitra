@@ -1,3 +1,5 @@
+import { Agent, type Dispatcher } from "undici";
+
 export type TransportId = "anthropic-messages" | "openai-responses" | "openai-chat" | "gemini-native" | (string & {});
 export type StructuredOutputTier = "native_structured" | "schema_tool_call" | "json_mode" | "prompt_json";
 
@@ -144,6 +146,8 @@ export interface HttpRequest {
   readonly headers: Readonly<Record<string, string>>;
   readonly body: unknown;
   readonly signal: AbortSignal;
+  /** Only whole-body model calls use their stage signal instead of fetch's idle limits. */
+  readonly stageDeadline?: boolean;
   /** Defaults to POST. GET requests carry no body. */
   readonly method?: "GET" | "POST";
   /** Defaults to JSON. Multipart bodies must be {@link MultipartBody}. */
@@ -164,9 +168,11 @@ export interface HttpResponse {
 }
 export interface HttpClient { send(request: HttpRequest): Promise<HttpResponse>; }
 
+const stageDispatcher = new Agent({ headersTimeout: 0, bodyTimeout: 0 });
+
 export class FetchHttpClient implements HttpClient {
   /** Batch acknowledgement and metadata checks interpret a missing body alongside its status. */
-  constructor(private readonly unreadableBody: "throw" | "null" = "throw") {}
+  constructor(private readonly unreadableBody: "throw" | "null" = "throw", private readonly dispatcher: Dispatcher = stageDispatcher) {}
 
   async send(request: HttpRequest): Promise<HttpResponse> {
     let response: Response;
@@ -184,7 +190,9 @@ export class FetchHttpClient implements HttpClient {
       body = JSON.stringify(request.body);
     }
     try {
-      response = await fetch(request.url, { method, headers, redirect: "manual", ...(body === undefined ? {} : { body }), signal: request.signal });
+      response = await fetch(request.url, { method, headers, redirect: "manual", ...(body === undefined ? {} : { body }), signal: request.signal,
+        ...(request.stageDeadline === true ? { dispatcher: this.dispatcher } : {}),
+      });
     } catch (error) {
       if (request.signal.aborted) throw new TransportError("CANCELLED", "Provider request cancelled", false);
       if (error instanceof DOMException && error.name === "TimeoutError") throw new TransportError("TIMEOUT", "Provider request timed out", true);

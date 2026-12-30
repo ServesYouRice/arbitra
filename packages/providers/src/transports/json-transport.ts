@@ -57,7 +57,7 @@ export class JsonProtocolTransport implements ProviderTransport {
     let response: HttpResponse;
     try {
       response = await this.client.send({
-        url, headers: this.codec.authHeaders(apiKey), body, signal, ...(this.codec.stream === true ? { responseEncoding: "sse" as const } : {}),
+        url, headers: this.codec.authHeaders(apiKey), body, signal, ...(this.codec.stream === true ? { responseEncoding: "sse" as const } : { stageDeadline: true }),
       });
     } catch (error) {
       if (signal.aborted || (error instanceof Error && error.name === "AbortError")) throw new TransportError("CANCELLED", "Provider request cancelled", false);
