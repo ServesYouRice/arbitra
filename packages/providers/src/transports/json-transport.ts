@@ -1,5 +1,5 @@
 import {
-  FetchHttpClient, noUsage, TransportError, withUsage, type HttpClient, type HttpResponse, type ProviderTransport,
+  FetchHttpClient, HTTPS_REQUIRED, remoteHttp, noUsage, TransportError, withUsage, type HttpClient, type HttpResponse, type ProviderTransport,
   type StructuredOutputTier, type TransportConfiguration, type TransportId, type TransportRequest,
   type TransportResponse, type TransportToolCall, type TransportUsage,
 } from "../transport-contract.js";
@@ -29,13 +29,15 @@ export class JsonProtocolTransport implements ProviderTransport {
     private readonly credential: (environmentName: string) => string | undefined = (name) => process.env[name],
   ) {
     this.id = codec.id;
+    let endpoint: URL;
     try {
-      const endpoint = new URL(configuration.endpoint);
-      if (!["http:", "https:"].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.hash) throw new Error("invalid endpoint");
+      endpoint = new URL(configuration.endpoint);
+      if (!["http:", "https:"].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) throw new Error("invalid endpoint");
       endpoint.pathname = ensureTrailingSlash(endpoint.pathname);
       this.endpoint = endpoint.toString();
     }
     catch { throw new Error("INVALID_TRANSPORT_ENDPOINT"); }
+    if (remoteHttp(endpoint)) throw new Error(`INVALID_TRANSPORT_ENDPOINT: ${HTTPS_REQUIRED}`);
     this.apiKeyEnvironmentName = configuration.apiKeyEnv;
     this.compatibleProviderName = configuration.compatibleProviderName ?? null;
   }

@@ -400,6 +400,31 @@ describe("public runtime preflight", () => {
     return root;
   }
 
+  it.each([
+    ["http://192.168.1.20:8000/v1", false],
+    ["http://localhost.example.com", false],
+    ["http://127.0.0.1.example.com", false],
+    ["http://0.0.0.0:8000", false],
+    ["http://localhost:8000", true],
+    ["http://127.0.0.1:8000/v1", true],
+    ["http://127.90.11.2", true],
+    ["http://[::1]:8000", true],
+    ["https://example.com/v1", true],
+  ] as const)("opens saved endpoint %s and checks it before a run", async (url, allowed) => {
+    const config = mutable(await template("audit-compatible-chat"));
+    for (const endpoint of execution(config)["endpoints"] as { endpoint: string }[]) endpoint.endpoint = url;
+    const saved = runConfigSchema.parse(JSON.parse(JSON.stringify(config)));
+    expect(codes(configurationDiagnostics(saved)).includes("PROVIDER_HTTPS_REQUIRED")).toBe(!allowed);
+    if (allowed) return;
+    const root = await repository();
+    const calls: string[] = [];
+    const client = { send: async ({ url: target }: { url: string }) => { calls.push(target); return { status: 403, headers: {}, body: {} }; } };
+    const core = new Orchestrator({ repository: root, stateDirectory: join(root, ".runs"), providerOptions: { client, credential: present }, keyCheckClient: client });
+    expect((await core.preflight(saved)).valid).toBe(false);
+    await expect(core.start(saved)).rejects.toThrow("PROVIDER_HTTPS_REQUIRED");
+    expect(calls).toEqual([]);
+  });
+
   it("fails before creating a run when a credential is missing, and dispatches nothing", async () => {
     const root = await repository();
     const provider = await smokeProvider();

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { checkApiKey, type KeyCheck } from "@arbitra/providers/key-check.js";
-import type { HttpClient } from "@arbitra/providers/transport-contract.js";
+import { remoteHttp, type HttpClient } from "@arbitra/providers/transport-contract.js";
 import type { RunConfig } from "@arbitra/schemas/config.js";
 import { providerExecutionSchema } from "@arbitra/schemas/provider-execution.js";
 import { MODEL_IDENTITY_PLACEHOLDER_PREFIX, type PreflightDiagnostic } from "./preflight.js";
@@ -46,7 +46,7 @@ export async function apiKeyChecks(config: RunConfig, options: ApiKeyCheckOption
   const execution = parsed.data;
   const cache = options.cache ?? shared; const now = options.now ?? Date.now;
   const results = await Promise.all(execution.endpoints.map(async (endpoint, index) => {
-    if (!("apiKeyEnvVar" in endpoint)) return null;
+    if (!("apiKeyEnvVar" in endpoint) || remoteHttp(new URL(endpoint.endpoint))) return null;
     const profiles = Object.entries(execution.modelEndpoints).filter(([id, endpointId]) => endpointId === endpoint.id && config.models[id] !== undefined).map(([id]) => id);
     if (profiles.length === 0) return null;
     // A template's placeholder is never sent (MODEL_IDENTITY_PLACEHOLDER); the key is still checked.

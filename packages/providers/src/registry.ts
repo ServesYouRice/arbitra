@@ -1,6 +1,6 @@
 import { BUILTIN_BATCH_DRIVER_FACTORIES, unsupportedBatchEndpointMessage, type BatchDriverFactory } from "./batch/drivers.js";
 import type { BatchDriver } from "./batch/contract.js";
-import type { HttpClient, ProviderTransport, TransportConfiguration } from "./transport-contract.js";
+import { HTTPS_REQUIRED, remoteHttp, type HttpClient, type ProviderTransport, type TransportConfiguration } from "./transport-contract.js";
 import { AnthropicMessagesTransport } from "./transports/anthropic-messages.js";
 import { GeminiNativeTransport } from "./transports/gemini-native.js";
 import { OpenAiChatTransport } from "./transports/openai-chat.js";
@@ -134,6 +134,7 @@ function validateEndpoint(value: ProviderEndpoint): void {
   if (value.apiKeyEnvVar === undefined || !ENVIRONMENT_NAME.test(value.apiKeyEnvVar)) throw new Error("INVALID_CREDENTIAL_ENVIRONMENT_REFERENCE");
   let url: URL;
   try { url = new URL(value.endpoint); } catch { throw new Error("INVALID_TRANSPORT_ENDPOINT"); }
+  if (remoteHttp(url)) throw new Error(`INVALID_TRANSPORT_ENDPOINT: ${HTTPS_REQUIRED}`);
   // Endpoint configuration is persisted. Credentials belong only in the environment.
   if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
     throw new Error("INVALID_TRANSPORT_ENDPOINT");

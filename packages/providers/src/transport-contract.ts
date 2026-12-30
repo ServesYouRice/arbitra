@@ -155,6 +155,12 @@ export function withUsage(error: TransportError, usage: TransportUsage | null): 
   return usage === null ? error : new TransportError(error.code, error.message, error.retryable, error.retryAfterMs, error.evidence, error.stream, usage, error.timeoutOrigin);
 }
 
+/** URL normalizes IPv4 addresses before this exact loopback check. */
+export function remoteHttp(url: URL): boolean {
+  return url.protocol === "http:" && url.hostname !== "localhost" && url.hostname !== "[::1]" && !/^127(?:\.\d{1,3}){3}$/u.test(url.hostname);
+}
+export const HTTPS_REQUIRED = "HTTP is allowed only for a server on this computer. Use HTTPS for other servers.";
+
 export interface TransportConfiguration {
   readonly endpoint: string;
   readonly apiKeyEnv: string;

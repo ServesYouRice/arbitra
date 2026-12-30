@@ -274,6 +274,7 @@ export function customProblem(custom: CustomModel): string | null {
   let url: URL | null = null;
   try { url = new URL(custom.baseUrl); } catch { url = null; }
   if (url === null || !["http:", "https:"].includes(url.protocol) || url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "") return "The base URL must be an http or https address, with no key, query or fragment in it.";
+  if (url.protocol === "http:" && url.hostname !== "localhost" && url.hostname !== "[::1]" && !/^127(?:\.\d{1,3}){3}$/u.test(url.hostname)) return "HTTP is allowed only for a server on this computer. Use HTTPS for other servers.";
   if (custom.modelId.trim() === "") return "Name the model as the endpoint lists it.";
   if (!/^[A-Z_][A-Z0-9_]*$/u.test(custom.keyVar)) return "The key variable is an environment variable name, in capitals, such as ARBITRA_MOONSHOT_API_KEY.";
   return null;

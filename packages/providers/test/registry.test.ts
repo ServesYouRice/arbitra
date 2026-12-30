@@ -1,3 +1,4 @@
+import { OpenAiChatTransport } from "../src/transports/openai-chat.js";
 import { describe, expect, it } from "vitest";
 import { ProviderRegistry, type ProviderEndpoint } from "../src/registry.js";
 import type { HttpClient, HttpRequest } from "../src/transport-contract.js";
@@ -96,4 +97,23 @@ describe("provider endpoint registry", () => {
   ])("rejects invalid or credential-bearing configuration %j", (invalid) => {
     expect(() => new ProviderRegistry([endpoint(invalid)])).toThrow();
   });
+});
+
+it.each([
+  ["http://192.168.1.20:8000/v1", false],
+  ["http://localhost.example.com", false],
+  ["http://127.0.0.1.example.com", false],
+  ["http://0.0.0.0:8000", false],
+  ["http://localhost:8000", true],
+  ["http://127.0.0.1:8000/v1", true],
+  ["http://127.90.11.2", true],
+  ["http://[::1]:8000", true],
+  ["https://example.com/v1", true],
+] as const)("checks provider endpoint %s before dispatch", (url, allowed) => {
+  const registry = () => new ProviderRegistry([endpoint({ endpoint: url })]);
+  const direct = () => new OpenAiChatTransport({ endpoint: url, apiKeyEnv: "API_KEY" });
+  for (const construct of [registry, direct]) {
+    if (allowed) expect(construct).not.toThrow();
+    else expect(construct).toThrow(/this computer.*https/iu);
+  }
 });

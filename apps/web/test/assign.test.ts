@@ -122,3 +122,19 @@ describe("efforts when a finder moves other roles", () => {
     expect(effortLevel(after, "verification", "medium-checker")).toBe("medium");
   });
 });
+
+it.each([
+  ["http://192.168.1.20:8000/v1", false],
+  ["http://localhost.example.com", false],
+  ["http://127.0.0.1.example.com", false],
+  ["http://0.0.0.0:8000", false],
+  ["http://localhost:8000", true],
+  ["http://127.0.0.1:8000/v1", true],
+  ["http://127.90.11.2", true],
+  ["http://[::1]:8000", true],
+  ["https://example.com/v1", true],
+] as const)("checks custom endpoint %s", (baseUrl, allowed) => {
+  const problem = customProblem({ preset: "compatible", baseUrl, modelId: "local", keyVar: "API_KEY" });
+  if (allowed) expect(problem).toBeNull();
+  else expect(problem).toMatch(/this computer.*https/iu);
+});

@@ -633,6 +633,11 @@ describe("the new-run page", () => {
       .toEqual(["https://api.moonshot.ai/v1", "ARBITRA_MOONSHOT_API_KEY"]);
     expect((within(form).getByRole("button", { name: "use it" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(within(form).getByRole("textbox", { name: "model ID: third finder" }), { target: { value: "kimi-3.1" } });
+    const base = within(form).getByRole("textbox", { name: "base URL: third finder" });
+    fireEvent.change(base, { target: { value: "http://localhost.example.com" } });
+    expect(within(form).getByText(/this computer.*https/iu)).toBeTruthy();
+    expect((within(form).getByRole("button", { name: "use it" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(base, { target: { value: "https://api.moonshot.ai/v1" } });
     fireEvent.click(within(form).getByRole("button", { name: "use it" }));
     const third = screen.getByRole("combobox", { name: "model: third finder" }) as HTMLSelectElement;
     const route = screen.getByRole("radiogroup", { name: "models run through" });

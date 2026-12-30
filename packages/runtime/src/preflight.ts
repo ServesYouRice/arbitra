@@ -3,6 +3,7 @@ import type { RunnerGraph } from "@arbitra/core/runner/workflow-runner.js";
 import { resolveEffort, type EffortLevel } from "@arbitra/providers/effort.js";
 import type { RunConfig } from "@arbitra/schemas/config.js";
 import type { ModelProfile } from "@arbitra/schemas/model-profile.js";
+import { HTTPS_REQUIRED, remoteHttp } from "@arbitra/providers/transport-contract.js";
 import { providerExecutionSchema, type ProviderExecution } from "@arbitra/schemas/provider-execution.js";
 import { featureExecutionSchema } from "@arbitra/schemas/feature-execution.js";
 import { testingExecutionSchema } from "@arbitra/schemas/testing.js";
@@ -115,6 +116,12 @@ export function configurationDiagnostics(config: RunConfig, options: Configurati
   }
   if (!modelBacked) return Object.freeze(diagnostics);
   const execution = executionOf(config, diagnostics);
+  // Check at execution time so saved configurations remain available for editing.
+  for (const [index, endpoint] of execution?.endpoints.entries() ?? []) {
+    if ("apiKeyEnvVar" in endpoint && remoteHttp(new URL(endpoint.endpoint))) {
+      diagnostics.push(error("PROVIDER_HTTPS_REQUIRED", `workflow.modelExecution.endpoints.${index}.endpoint`, HTTPS_REQUIRED));
+    }
+  }
   if (execution?.batch !== undefined) {
     try { validateBatchLanes(config); }
     catch (failure) {
