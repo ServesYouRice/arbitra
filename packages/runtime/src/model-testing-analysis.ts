@@ -10,7 +10,7 @@ import { ModelActivities, type ModelActivityRequest } from "./model-activities.j
 import { ModelHarness } from "./model-harness.js";
 import { canonicalTestingStagesPermitted } from "./native-testing-writer.js";
 import { ModelProtocols } from "./model-protocols.js";
-import { allocateModelContext } from "./model-context.js";
+import { allocateSizedContext } from "./model-context.js";
 import { repositoryTestCommands, validateTestingRisk, validateTestingSelection } from "./testing-context.js";
 import type { RepositorySnapshot } from "./repository.js";
 import type { RunStore } from "./run-store.js";
@@ -47,7 +47,9 @@ export async function modelTestingAnalysis(store: RunStore, config: RunConfig, s
   // Returns undefined when the mandatory input cannot be admitted; the caller partitions instead.
   const allocate = async (payload: Record<string, unknown>, paths?: readonly string[]) => {
     if (await harness.outputLimited(request(payload, paths).activityId)) return undefined;
-    try { return allocateModelContext(payload, (input) => harness.withinInputBudget(input, maximum) && harness.estimateInitialTokens(request(input, paths)) <= maximum); }
+    try { return allocateSizedContext(payload, {
+      maximum, measure: input => harness.estimateInitialTokens(request(input, paths)), of: source => harness.estimateSourceTokens(source),
+    }, input => harness.withinInputBudget(input, maximum)); }
     catch (error) { if (isCapacityError(error)) return undefined; throw error; }
   };
   await store.publish("testing-inventory", { inventory, commands, scope: config.scope }, "testing");

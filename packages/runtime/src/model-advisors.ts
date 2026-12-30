@@ -5,7 +5,7 @@ import { advisorAdviceSchema, advisorPolicySchema, type AdvisorAdvice, type Advi
 import type { RunConfig } from "@arbitra/schemas/config.js";
 import { planTaskIRSchema } from "@arbitra/schemas/plan.js";
 import { taskIRSchema, type TaskIR } from "@arbitra/schemas/task-ir.js";
-import { allocateModelContext } from "./model-context.js";
+import { allocateSizedContext } from "./model-context.js";
 import type { ModelActivities } from "./model-activities.js";
 import type { RunStore } from "./run-store.js";
 
@@ -125,7 +125,10 @@ export class TaskAdvisor {
       const estimate = (messages: readonly TransportMessage[]) => Buffer.byteLength(JSON.stringify({ messages, tools: [] }), "utf8") + policy.maximumOutputTokens;
       let messages: readonly TransportMessage[];
       try {
-        const allocated = allocateModelContext(this.payload(context), (input) => estimate(advisorMessages(input)) <= policy.maximumContextTokens);
+        const allocated = allocateSizedContext(this.payload(context), {
+          maximum: policy.maximumContextTokens, measure: input => estimate(advisorMessages(input)),
+          of: source => Buffer.byteLength(JSON.stringify(canonicalJson(source)), "utf8") - 1,
+        });
         messages = advisorMessages(allocated.input);
       } catch (error) {
         if (error instanceof Error && error.message === "MODEL_REQUIRED_CONTEXT_LIMIT_EXCEEDED") return { status: "skipped", reason: "context_limit" };

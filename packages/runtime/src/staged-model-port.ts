@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { PinnedProtocol } from "@arbitra/protocols/registry.js";
 import { plannerOutputSchema } from "./answer-check.js";
-import { allocateModelContext } from "./model-context.js";
+import { allocateSizedContext } from "./model-context.js";
 import { isCapacityError, ModelOutputLimitError } from "./context-budget.js";
 import type { ModelActivityRequest } from "./model-activities.js";
 import type { ModelHarness } from "./model-harness.js";
@@ -59,7 +59,10 @@ export function harnessStagePort(options: HarnessStagePortOptions): PlannerCompo
     const input = isFull(stage) ? options.full.input : stage.input;
     const record = typeof input === "object" && input !== null && !Array.isArray(input) ? input as Record<string, unknown> : { input };
     const withAppended = (payload: unknown) => { const sent = request(stage, payload); return { ...sent, messages: [...sent.messages, ...appended] }; };
-    return allocateModelContext({ ...record, repository }, (payload) => options.harness.withinInputBudget(payload, options.maximumInputTokens) && options.harness.estimateInitialTokens(withAppended(payload)) <= options.maximumInputTokens);
+    return allocateSizedContext({ ...record, repository }, {
+      maximum: options.maximumInputTokens, measure: payload => options.harness.estimateInitialTokens(withAppended(payload)),
+      of: source => options.harness.estimateSourceTokens(source),
+    }, payload => options.harness.withinInputBudget(payload, options.maximumInputTokens));
   };
   return {
     ...(options.reportOutputLimits ? { outputLimited: (stage: PlannerStage) => options.harness.outputLimited(activityId(stage)) } : {}),

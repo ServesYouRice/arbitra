@@ -123,3 +123,16 @@ describe("later-stage source allocation", () => {
     expect(allocateModelContext(input, () => true).citedPathsLeftOut).toEqual([]);
   });
 });
+
+it("backs off an underestimated source list with few exact checks and rejects oversized mandatory input", () => {
+  const repository = Array.from({ length: 256 }, (_, index) => ({ path: String(index).padStart(3, "0"), content: "text" }));
+  let calls = 0;
+  const fits = (input: unknown) => { calls++; return (input as { repository: unknown[] }).repository.length <= 3; };
+  const sizing = { measure: () => 0, maximum: 256, of: () => 1 };
+  const result = allocateModelContext({ repository }, fits, ["110"], fits, { sizing });
+  expect(result.coverage.fullPaths).toEqual(["110", "000", "001"]);
+  expect(result.coverage.omittedPaths).toEqual(repository.map(file => file.path).filter(path => !["110", "000", "001"].includes(path)));
+  expect(fits(result.input)).toBe(true);
+  expect(calls).toBeLessThanOrEqual(14);
+  expect(() => allocateModelContext({ repository: [], decision: "required" }, () => false, [], () => false, { sizing })).toThrow("MODEL_REQUIRED_CONTEXT_LIMIT_EXCEEDED");
+});

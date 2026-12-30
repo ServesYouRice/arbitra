@@ -6,14 +6,16 @@ import type { RunStore } from "../src/run-store.js";
 import { harnessStagePort } from "../src/staged-model-port.js";
 
 describe("the staged port for Feature and Testing stages", () => {
-  it("composes a repair again with less optional source, so what the repair adds fits", async () => {
+  it.each([4, 80])("composes a repair again with less optional source across %i files", async count => {
     // Observed live (P20 pilot) in the audit pipeline: a request packed to its limit failed the run when its repair
     // added the validator's reason and the rejected reply. The staged port now refits a repair as the pipeline does.
-    const files = ["a.ts", "b.ts", "c.ts", "d.ts"].map((path) => ({ path, lines: ["x".repeat(1_000)], lineStartBytes: [0], byteLength: 1_000 }));
+    const files = Array.from({ length: count }, (_, index) => String.fromCharCode(97 + index) + ".ts").map((path) => ({ path, lines: ["x".repeat(1_000)], lineStartBytes: [0], byteLength: 1_000 }));
     const size = (request: Pick<ModelActivityRequest<unknown>, "messages">) => JSON.stringify(request.messages).length;
     let sent: ModelActivityRequest<unknown> | undefined;
+    let measurements = 0;
     const harness = {
-      outputLimited: async () => false, withinInputBudget: () => true, estimateInitialTokens: (request: ModelActivityRequest<unknown>) => size(request),
+      estimateSourceTokens: (source: unknown) => JSON.stringify(JSON.stringify(source)).length - 1,
+      outputLimited: async () => false, withinInputBudget: () => true, estimateInitialTokens: (request: ModelActivityRequest<unknown>) => { measurements++; return size(request); },
       invoke: async (request: ModelActivityRequest<unknown>) => { sent = request; return { done: true }; },
     } as unknown as ModelHarness;
     const protocol = { protocolId: "planner", protocolVersion: "1", protocolHash: "0".repeat(64), content: "" } as unknown as PinnedProtocol;
@@ -29,6 +31,7 @@ describe("the staged port for Feature and Testing stages", () => {
     expect(repaired.messages.slice(-1)).toEqual(appended);
     expect(size(repaired)).toBeLessThanOrEqual(4_000);
     const carried = (messages: readonly { content: unknown }[]) => (JSON.parse(String(messages[1]?.content)) as { repository: unknown[] }).repository.length;
+    expect(measurements).toBeLessThanOrEqual(10);
     expect(carried(repaired.messages)).toBeLessThan(carried(sent.messages));
   });
 });

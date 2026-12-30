@@ -72,6 +72,12 @@ export function allocateStageContext(value: unknown, options: { readonly smaller
   throw new Error("MODEL_REQUIRED_CONTEXT_LIMIT_EXCEEDED");
 }
 
+/** Charge optional sources individually, keeping the caller's exact whole-request check. */
+export function allocateSizedContext(value: unknown, sizing: SourceSizing, withinBudget?: (input: unknown) => boolean) {
+  const fits = (input: unknown) => (withinBudget?.(input) ?? true) && sizing.measure(input) <= sizing.maximum;
+  return allocateModelContext(value, fits, [], fits, { sizing });
+}
+
 /** Bound optional source material while preserving the entire decision/evidence input. `required` judges the
  * part that cannot be left out, and is `fits` unless a caller admits that part by another measure. */
 export function allocateModelContext(value: unknown, fits: (input: unknown) => boolean, preferredPaths: readonly string[] = [], required: (input: unknown) => boolean = fits, options: SourceOptions = {}): { input: unknown; coverage: ModelContextCoverage; citedPathsLeftOut: readonly string[] } {
@@ -122,17 +128,22 @@ export function allocateModelContext(value: unknown, fits: (input: unknown) => b
   const related = scoped ? new Set<string>() : new Set(approximateModules(sources.map((entry) => ({ path: pathOf(entry), content: entry.content }))).filter(({ files }) => files.some((path) => cited.has(path))).flatMap(({ files }) => files));
   const priority = (path: string) => cited.has(path) ? 0 : related.has(path) ? 1 : 2;
   const selected: Source[] = [];
-  const coverage = (): ModelContextCoverage => ({ fullPaths: selected.filter((entry) => entry["excerpted"] !== true).map(pathOf), excerptPaths: selected.filter((entry) => entry["excerpted"] === true).map(pathOf), omittedPaths: allPaths.filter((path) => !selected.some((entry) => pathOf(entry) === path)) });
+  const carried = new Set<string>();
+  const add = (entry: Source) => { selected.push(entry); carried.add(pathOf(entry)); };
+  const trim = (length: number) => {
+    for (const entry of selected.splice(length)) carried.delete(pathOf(entry));
+  };
+  const coverage = (): ModelContextCoverage => ({ fullPaths: selected.filter((entry) => entry["excerpted"] !== true).map(pathOf), excerptPaths: selected.filter((entry) => entry["excerpted"] === true).map(pathOf), omittedPaths: allPaths.filter((path) => !carried.has(path)) });
   const assembled = () => ({ ...mandatory, [key]: [...selected], contextCoverage: { complete: false, ...coverage() } });
   const sizing = options.sizing;
   // With sizing, the input without source is measured once and each source is added by what it costs.
   let used = sizing?.measure(assembled());
   if ((sizing === undefined || used === undefined || used > sizing.maximum) && !required(assembled())) throw new Error("MODEL_REQUIRED_CONTEXT_LIMIT_EXCEEDED");
   const take = (entry: Source): boolean => {
-    if (sizing === undefined || used === undefined) { selected.push(entry); if (fits(assembled())) return true; selected.pop(); return false; }
+    if (sizing === undefined || used === undefined) { add(entry); if (fits(assembled())) return true; trim(selected.length - 1); return false; }
     const cost = sizing.of(entry);
     if (used + cost > sizing.maximum) return false;
-    selected.push(entry); used += cost; return true;
+    add(entry); used += cost; return true;
   };
   const excerpt = (source: Source, citedRanges: readonly { start: number; end: number }[], margin: number): Source => {
     const lines = source.content.split("\n");
@@ -148,8 +159,24 @@ export function allocateModelContext(value: unknown, fits: (input: unknown) => b
     if (citedRanges === undefined) continue;
     for (const margin of [20, 5, 0]) if (take(excerpt(source, citedRanges, margin))) break;
   }
-  // A sum is an estimate of the whole: the whole is measured once, and the last sources go if the sum was short.
-  if (sizing !== undefined) while (selected.length > 0 && !fits(assembled())) selected.pop();
-  const carried = new Set(selected.map(pathOf));
+  // If the estimate was low, find a fitting prefix without recompiling the prompt
+  // once per discarded file. Only a prefix that passed the exact check can win.
+  if (sizing !== undefined && !fits(assembled())) {
+    const candidates = [...selected];
+    trim(0);
+    if (!required(assembled())) throw new Error("MODEL_REQUIRED_CONTEXT_LIMIT_EXCEEDED");
+    let low = 0; let high = candidates.length;
+    const prefix = (count: number) => {
+      trim(count);
+      for (const entry of candidates.slice(selected.length, count)) add(entry);
+    };
+    while (high - low > 1) {
+      const mid = Math.floor((high + low) / 2);
+      prefix(mid);
+      if (fits(assembled())) low = mid;
+      else high = mid;
+    }
+    prefix(low);
+  }
   return { input: assembled(), coverage: coverage(), citedPathsLeftOut: [...cited].filter((path) => !carried.has(path)).sort() };
 }
