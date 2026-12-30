@@ -155,6 +155,22 @@ function dartImports(files: readonly { readonly path: string; readonly content: 
   return result;
 }
 
+/** Import names cannot contain nested parentheses. Stop at another opener or the
+ * scan limit on incomplete input, leaving the module itself available to discovery. */
+function parenthesisedNames(content: string, start: number): string {
+  const end = Math.min(content.length, start + 65_536);
+  let comment = false;
+  for (let index = start; index < end; index++) {
+    const char = content[index];
+    if (char === "\n" || char === "\r") comment = false;
+    if (char === "#") comment = true;
+    if (comment) continue;
+    if (char === "(") break;
+    if (char === ")") return content.slice(start, index).replace(/#[^\r\n]*/gu, "");
+  }
+  return "";
+}
+
 /**
  * The files a Python module imports: `from a.b import c` and `import a.b` resolved against each folder above the
  * importing file (so `from app.backup import x` in `backend/tests/` finds `backend/app/backup.py`), and
@@ -172,8 +188,9 @@ function pythonImports(from: string, content: string, paths: ReadonlySet<string>
     }
     return null;
   };
-  for (const match of content.matchAll(/^[ \t]*from[ \t]+(\.*)([\w.]*)[ \t]+import[ \t]+\(?([\w \t,.*]+)/gmu)) {
-    const [, dots = "", module = "", names = ""] = match;
+  for (const match of content.matchAll(/^[ \t]*from[ \t]+(\.*)([\w.]*)[ \t]+import[ \t]+(\(|[\w \t,.*]+)/gmu)) {
+    const [, dots = "", module = "", clause = ""] = match;
+    const names = clause === "(" ? parenthesisedNames(content, match.index + match[0].length) : clause;
     const base = dots.length === 0 ? ancestors : [posix.normalize([directory, ...Array<string>(dots.length - 1).fill("..")].join("/")).replace(/^\.$/u, "")];
     const target = module === "" ? null : resolve(base, module);
     if (target !== null) found.add(target);

@@ -69,3 +69,24 @@ describe("discovery scope allocation", () => {
     ]);
   });
 });
+
+it.each([
+  ["app/backup.py", "from app.backup import (\n    restore,\n)"],
+  ["app/restore.py", "from app import (\n  restore as recover, # alias\n)"],
+  ["app/save.py", "from app import (restore, # ) ignored\n save as persist,\n)"],
+  ["app/restore.py", "from ..app import ( # )\n  restore,\n)"],
+] as const)("packs a multiline Python import with %s via %s", (source, content) => {
+  const test = "tests/test_behavior.py";
+  const files = [file(source, ""), file(test, content), file("other.py", "")];
+  const result = allocateDiscoveryScopes({ root: "fixture", files }, (selected) => selected.length <= 2);
+  expect(result.scopes.map((scope) => scope.files.map(({ path }) => path).sort())).toContainEqual([source, test]);
+});
+
+it("retains module context for many unfinished Python imports with bounded work", () => {
+  const test = "tests/test_behavior.py";
+  const files = [file("app/backup.py", ""), file(test, "from app.backup import (\n".repeat(20_000)), file("other.py", "")];
+  const start = performance.now();
+  const groups = modulePartition({ root: "fixture", files });
+  expect(performance.now() - start).toBeLessThan(4_000);
+  expect(groups.some(({ files }) => files.includes(test) && files.includes("app/backup.py"))).toBe(true);
+});
