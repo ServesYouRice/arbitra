@@ -494,3 +494,30 @@ describe("advisor preflight", () => {
     expect(codes(configurationDiagnostics(runConfigSchema.parse(config)))).toEqual([]);
   });
 });
+
+it.each([
+  ["subscription-audit", "auditor-a", "max", "discovery"],
+  ["feature-automatic", "planner", "high", "requirements"],
+  ["testing-plan", "analyst", "high", "risk analysis"],
+] as const)("refuses unsupported fallback efforts before spending in %s", async (name, id, level, stage) => {
+  const config = mutable(await template(name));
+  const settings = execution(config);
+  const endpoints = settings["modelEndpoints"] as Record<string, string>;
+  const all = ["low", "medium", "high", "xhigh", "max"];
+  const primary = { ...config.models[id], effort: { supported: all, collapse: {}, params: {} } };
+  config.models[id] = primary;
+  config.models["middle"] = primary;
+  endpoints["middle"] = endpoints[id] ?? "";
+  endpoints["backup"] = endpoints[id] ?? "";
+  settings["fallbacks"] = { [id]: "middle", middle: "backup", backup: id };
+  if (level === "max") settings["stageEffort"] = { discovery: { [id]: level }, verification: level };
+  const check = (collapse: Record<string, string>) => {
+    config.models["backup"] = { ...primary, effort: { supported: all.filter((word) => word !== level), collapse, params: {} } };
+    return configurationDiagnostics(config as unknown as RunConfig).filter(({ code }) => code.startsWith("FALLBACK_EFFORT_UNSUPPORTED:backup"));
+  };
+  const problems = check({});
+  expect(problems).toHaveLength(1);
+  expect(problems[0]?.severity).toBe("error");
+  for (const term of [stage, level, id, "backup"]) expect(problems[0]?.message).toContain(term);
+  expect(check({ [level]: "medium" })).toEqual([]);
+});

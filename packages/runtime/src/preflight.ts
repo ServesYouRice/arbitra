@@ -124,8 +124,8 @@ export function configurationDiagnostics(config: RunConfig, options: Configurati
   }
   if (execution !== undefined) fallbackDiagnostics(config, execution, diagnostics);
   if (config.mode === "audit") auditDiagnostics(config, graph, execution, diagnostics);
-  if (config.mode === "feature") featureDiagnostics(config, diagnostics);
-  if (config.mode === "testing") testingDiagnostics(config, diagnostics);
+  if (config.mode === "feature") featureDiagnostics(config, execution, diagnostics);
+  if (config.mode === "testing") testingDiagnostics(config, execution, diagnostics);
   return Object.freeze(diagnostics);
 }
 
@@ -318,8 +318,9 @@ function auditDiagnostics(config: RunConfig, graph: RunnerGraph | undefined, exe
   // Every stage asks each profile it calls for that stage's effort (stageEffort, else the depth's level).
   const refused = new Set<string>(); const unsent = new Set<string>();
   for (const [stage, id] of auditStageProfiles(config, graph, execution)) {
-    if (refused.has(id)) continue;
     const level = stageEffort(config, stage, id);
+    fallbackEffortDiagnostics(config, execution, id, [level], `Stage ${stage}`, diagnostics);
+    if (refused.has(id)) continue;
     const before = diagnostics.length;
     effortDiagnostic(config, id, [level], `Stage ${stage}`, diagnostics);
     if (diagnostics.length > before) { refused.add(id); continue; }
@@ -331,7 +332,7 @@ function auditDiagnostics(config: RunConfig, graph: RunnerGraph | undefined, exe
   }
 }
 
-function featureDiagnostics(config: RunConfig, diagnostics: PreflightDiagnostic[]): void {
+function featureDiagnostics(config: RunConfig, execution: ProviderExecution | undefined, diagnostics: PreflightDiagnostic[]): void {
   if (config.workflow["feature"] === undefined) {
     diagnostics.push(error("FEATURE_EXECUTION_CONFIGURATION_REQUIRED", "workflow.feature", "Feature mode needs workflow.feature with request, mode (\"interactive\" or \"automatic\") and roles {requirements, exploration, planner, reviewers, critic}."));
     return;
@@ -351,16 +352,16 @@ function featureDiagnostics(config: RunConfig, diagnostics: PreflightDiagnostic[
   if (roles.reviewers.length === 0 || roles.critic === undefined) {
     diagnostics.push(warning("FEATURE_REVIEW_ROLES_ABSENT", "workflow.feature.roles", "Without two reviewers and a critic only low-risk Features can pass; a risk-directed review will fail explicitly."));
   }
-  effortDiagnostic(config, roles.requirements, ["medium", "high"], "requirements drafting and revision", diagnostics);
-  effortDiagnostic(config, roles.exploration, ["medium"], "exploration", diagnostics);
-  effortDiagnostic(config, roles.planner, ["high"], "planning", diagnostics);
-  if (roles.critic !== undefined) effortDiagnostic(config, roles.critic, ["high"], "plan criticism", diagnostics);
-  for (const id of roles.reviewers) effortDiagnostic(config, id, ["high"], "requirements review", diagnostics);
+  stageEffortDiagnostics(config, execution, roles.requirements, ["medium", "high"], "requirements drafting and revision", diagnostics);
+  stageEffortDiagnostics(config, execution, roles.exploration, ["medium"], "exploration", diagnostics);
+  stageEffortDiagnostics(config, execution, roles.planner, ["high"], "planning", diagnostics);
+  if (roles.critic !== undefined) stageEffortDiagnostics(config, execution, roles.critic, ["high"], "plan criticism", diagnostics);
+  for (const id of roles.reviewers) stageEffortDiagnostics(config, execution, id, ["high"], "requirements review", diagnostics);
 }
 
 const TIER_RANK = { fast: 0, balanced: 1, frontier: 2 } as const;
 
-function testingDiagnostics(config: RunConfig, diagnostics: PreflightDiagnostic[]): void {
+function testingDiagnostics(config: RunConfig, execution: ProviderExecution | undefined, diagnostics: PreflightDiagnostic[]): void {
   if (config.workflow["testing"] === undefined) {
     diagnostics.push(error("TESTING_EXECUTION_CONFIGURATION_REQUIRED", "workflow.testing", "Testing mode needs workflow.testing with mode (\"plan\" or \"execute\"), goal, roles {analyst, planner} and optional evidence-backed commands."));
     return;
@@ -375,8 +376,8 @@ function testingDiagnostics(config: RunConfig, diagnostics: PreflightDiagnostic[
   if (analyst !== undefined && analyst.capabilityTier !== "frontier") {
     diagnostics.push(error("TESTING_FRONTIER_ANALYST_REQUIRED", "workflow.testing.roles.analyst", `Testing risk analysis requires a profile declared capabilityTier "frontier"; ${settings.roles.analyst} declares "${analyst.capabilityTier}".`));
   }
-  effortDiagnostic(config, settings.roles.analyst, ["high"], "Testing risk analysis", diagnostics);
-  effortDiagnostic(config, settings.roles.planner, ["high"], "Testing planning", diagnostics);
+  stageEffortDiagnostics(config, execution, settings.roles.analyst, ["high"], "Testing risk analysis", diagnostics);
+  stageEffortDiagnostics(config, execution, settings.roles.planner, ["high"], "Testing planning", diagnostics);
   if (settings.mode !== "execute") return;
   for (const capability of ["fast", "balanced", "frontier"] as const) {
     const id = settings.execution.models[capability];
@@ -385,9 +386,9 @@ function testingDiagnostics(config: RunConfig, diagnostics: PreflightDiagnostic[
     if (profile === undefined) { diagnostics.push(error("TESTING_TASK_MODEL_CONFIGURATION_INVALID", path, `${id} is not a configured model profile.`)); continue; }
     if (!profile.supports.tools) diagnostics.push(error("TESTING_TASK_MODEL_CONFIGURATION_INVALID", path, `Testing writers edit files only through leased tools; ${id} must declare supports.tools true.`));
     if (TIER_RANK[profile.capabilityTier] < TIER_RANK[capability]) diagnostics.push(error("TESTING_TASK_MODEL_CONFIGURATION_INVALID", path, `${capability} tasks need a profile at or above that tier; ${id} declares "${profile.capabilityTier}".`));
-    if (capability === "frontier") effortDiagnostic(config, id, ["high"], "Testing frontier tasks", diagnostics);
+    if (capability === "frontier") stageEffortDiagnostics(config, execution, id, ["high"], "Testing frontier tasks", diagnostics);
     // Other writers receive the planned task's routing effort, which is unknown until planning.
-    else effortDiagnostic(config, id, ["low", "medium", "high", "xhigh"], `Testing ${capability} tasks (planned routing effort)`, diagnostics, "warning");
+    else stageEffortDiagnostics(config, execution, id, ["low", "medium", "high", "xhigh"], `Testing ${capability} tasks (planned routing effort)`, diagnostics, "warning");
   }
   const advisors = settings.execution.advisors;
   if (advisors !== undefined) {
@@ -414,6 +415,31 @@ function testingDiagnostics(config: RunConfig, diagnostics: PreflightDiagnostic[
       }
     }
   }
+}
+
+/** A fallback receives the stage's unchanged effort even when the requested profile collapses it. */
+function fallbackEffortDiagnostics(config: RunConfig, execution: ProviderExecution | undefined, id: string, levels: readonly EffortLevel[], purpose: string, diagnostics: PreflightDiagnostic[]): void {
+  const fallbacks = execution?.fallbacks;
+  if (fallbacks === undefined) return;
+  const seen = new Set([id]);
+  for (let next = fallbacks[id]; next !== undefined && !seen.has(next); next = fallbacks[next]) {
+    seen.add(next);
+    const profile = config.models[next];
+    if (profile === undefined) break;
+    for (const level of levels) {
+      try { resolveEffort(profile, level); }
+      catch {
+        const code = `FALLBACK_EFFORT_UNSUPPORTED:${next}:${level}`;
+        if (diagnostics.some((item) => item.code === code)) continue;
+        diagnostics.push(error(code, `models.${next}.effort`, `${purpose} asks ${id} for effort "${level}". Its fallback ${next} must support that effort or declare effort.collapse.${level} naming a supported level.`));
+      }
+    }
+  }
+}
+
+function stageEffortDiagnostics(config: RunConfig, execution: ProviderExecution | undefined, id: string, levels: readonly EffortLevel[], purpose: string, diagnostics: PreflightDiagnostic[], severity: PreflightSeverity = "error"): void {
+  effortDiagnostic(config, id, levels, purpose, diagnostics, severity);
+  fallbackEffortDiagnostics(config, execution, id, levels, purpose, diagnostics);
 }
 
 function effortDiagnostic(config: RunConfig, id: string, levels: readonly EffortLevel[], purpose: string, diagnostics: PreflightDiagnostic[], severity: PreflightSeverity = "error"): void {
