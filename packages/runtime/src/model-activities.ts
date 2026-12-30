@@ -691,7 +691,7 @@ export class ModelActivities {
   }
 
   private async read(kind: string): Promise<unknown> {
-    const artifact = (await this.store.listArtifacts()).find((item) => item.kind === kind);
+    const artifact = await this.store.artifactByKind(kind);
     return artifact === undefined ? null : JSON.parse((await this.store.readArtifact(artifact.artifactId)).content) as unknown;
   }
 }

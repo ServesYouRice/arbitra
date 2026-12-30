@@ -328,3 +328,27 @@ it.each([
     expect((await store.listArtifacts()).some(item => item.kind.startsWith("recovery-model-activity-"))).toBe(false);
   } finally { invoke.mockRestore(); warning.mockRestore(); }
 });
+
+it.each([8, 64])("does not copy the artifact map or enumerate descriptors for activity hits and misses with %i extra artifacts", async (size) => {
+  const { create, store, send } = await fixture();
+  await create().invoke(request());
+  const activities = create();
+  for (let i = 0; i < size; i++) await store.publish(`bulk-${i}`, { i });
+  const listed = await store.listArtifacts();
+  const descriptor = listed.at(-1);
+  if (!descriptor) throw new Error("missing fixture");
+  const iterator = vi.spyOn(Map.prototype, Symbol.iterator);
+  const list = vi.spyOn(store, "listArtifacts");
+  try {
+    await store.publish("bulk-0", { size });
+    await store.readArtifact(descriptor.artifactId);
+    await expect(store.readArtifact("missing")).rejects.toThrow("ARTIFACT_ABSENT");
+    expect(await activities.invoke(request())).toEqual({ answer: "ok" });
+    await expect(activities.invoke({ ...request("missing"), replayOnly: true })).rejects.toThrow("MODEL_ACTIVITY_NOT_COMPLETED");
+    expect(send).toHaveBeenCalledTimes(1);
+    const copied = iterator.mock.contexts.filter((map): map is Map<unknown, unknown> => map instanceof Map && map.has("bulk-0")).reduce((sum, map) => sum + map.size, 0);
+    expect({ copied, listings: list.mock.calls.length }).toEqual({ copied: 0, listings: 0 });
+  } finally { iterator.mockRestore(); list.mockRestore(); }
+  expect(listed.at(-1)).toBe(descriptor);
+  expect((await store.listArtifacts()).at(-1)?.kind).toBe("bulk-0");
+});

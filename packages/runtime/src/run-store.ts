@@ -85,7 +85,7 @@ export class RunStore {
   #attempts: Promise<Map<string, number>> | undefined;
   #traceWrites: Promise<unknown> = Promise.resolve();
   // The graph dispatches sibling nodes concurrently, so publishes are serialised, per run and
-  // not per store, through `INDEX_WRITES` below.
+  // not per store, through `INDEX_OPERATIONS` below.
   #eventWrites: Promise<unknown> = Promise.resolve();
   #eventsReady = false;
   // The event log's length before an append that failed and could not be cut back at once; the next append cuts it.
@@ -321,8 +321,7 @@ export class RunStore {
     // One line appended per publication, so what a run writes to its index grows with its artifacts. The whole index was
     // rewritten each time before, and the bytes written grew with their square: about 80 GB for a run of 25,000
     // (review, December 12, 2026). A later publication of a kind replaces the earlier one as the log is read.
-    const write = (INDEX_WRITES.get(this.#log) ?? Promise.resolve()).then(async () => {
-      const view = await this.#view();
+    await this.#withIndex(async view => {
       await mkdir(this.directory, { recursive: true });
       // What a crash left of a record is cut off first, so the next record starts a line of its own. Only the run's
       // owner writes its log (run-lease.ts), so bytes past what was read are such a tail.
@@ -334,15 +333,10 @@ export class RunStore {
       finally { await file.close(); }
       const written = await fileStamp(this.#log);
       if (written === null) { INDEX_CACHE.delete(this.#log); return; }
-      const kinds = new Map(view.kinds); kinds.delete(kind); kinds.set(kind, Object.freeze(descriptor));
+      indexDescriptor(view, descriptor);
       const committed = view.committed + Buffer.byteLength(line, "utf8");
-      INDEX_CACHE.set(this.#log, { ...view, log: written, committed, seen: committed, kinds, descriptors: null });
+      INDEX_CACHE.set(this.#log, { ...view, log: written, committed, seen: committed, descriptors: null });
     });
-    const settled = write.catch(() => undefined);
-    INDEX_WRITES.set(this.#log, settled);
-    // The chain is dropped once it is idle, so a process that opens many runs keeps none of them.
-    void settled.then(() => { if (INDEX_WRITES.get(this.#log) === settled) INDEX_WRITES.delete(this.#log); });
-    await write;
     return descriptor;
   }
 
@@ -396,12 +390,27 @@ export class RunStore {
    * read or wrote it, and otherwise served from memory, frozen. Observed live (November 24, 2026, a run of 15,835
    * artifacts): the index had grown to 9.6 MB and was read whole on every lookup, several times a model call.
    */
+  // Keep changes to both maps and their file stamps together across all stores of this run.
+  // Only the index operation is queued. Reading artifact content stays independent.
+  async #withIndex<T>(action: (view: IndexView) => T | Promise<T>): Promise<T> {
+    const operation = (INDEX_OPERATIONS.get(this.#log) ?? Promise.resolve()).then(async () => action(await this.#view()));
+    const settled = operation.catch(() => undefined);
+    INDEX_OPERATIONS.set(this.#log, settled);
+    try { return await operation; }
+    finally { if (INDEX_OPERATIONS.get(this.#log) === settled) INDEX_OPERATIONS.delete(this.#log); }
+  }
+
+  async artifactByKind(kind: string): Promise<ArtifactDescriptor | undefined> {
+    return this.#withIndex(view => view.kinds.get(kind));
+  }
+
   async listArtifacts(): Promise<readonly ArtifactDescriptor[]> {
-    const view = await this.#view();
-    if (view.descriptors !== null) return view.descriptors;
-    const descriptors = Object.freeze([...view.kinds.values()]);
-    INDEX_CACHE.set(this.#log, { ...view, descriptors });
-    return descriptors;
+    return this.#withIndex(view => {
+      if (view.descriptors !== null) return view.descriptors;
+      const descriptors = Object.freeze([...view.kinds.values()]);
+      INDEX_CACHE.set(this.#log, { ...view, descriptors });
+      return descriptors;
+    });
   }
 
   async #view(): Promise<IndexView> {
@@ -415,27 +424,23 @@ export class RunStore {
     if (same) view = { ...cached, log };
     else {
       const text = index === null ? null : await readOptional(this.#index);
-      const kinds = new Map<string, ArtifactDescriptor>();
-      for (const descriptor of text === null ? [] : JSON.parse(text) as ArtifactDescriptor[]) { kinds.delete(descriptor.kind); kinds.set(descriptor.kind, Object.freeze(descriptor)); }
-      view = { index, log, committed: 0, seen: 0, kinds, descriptors: null };
+      view = { index, log, committed: 0, seen: 0, kinds: new Map(), ids: new Map(), descriptors: null };
+      for (const descriptor of text === null ? [] : JSON.parse(text) as ArtifactDescriptor[]) indexDescriptor(view, descriptor);
     }
     if (log === null) { INDEX_CACHE.set(this.#log, view); return view; }
     const tail = await readFrom(this.#log, view.committed);
     // Only whole lines are committed: a reader can race an append, and a crash can leave part of one.
     const end = tail.lastIndexOf(0x0a) + 1;
-    const kinds = new Map(view.kinds);
-    for (const line of tail.subarray(0, end).toString("utf8").split("\n")) {
-      if (line === "") continue;
-      const descriptor = JSON.parse(line) as ArtifactDescriptor;
-      kinds.delete(descriptor.kind); kinds.set(descriptor.kind, Object.freeze(descriptor));
-    }
-    const next: IndexView = { ...view, committed: view.committed + end, seen: view.committed + tail.length, kinds, descriptors: end === 0 ? view.descriptors : null };
+    // Parse the complete tail before exposing any of its records to the shared maps.
+    const additions = tail.subarray(0, end).toString("utf8").split("\n").filter(Boolean).map(line => JSON.parse(line) as ArtifactDescriptor);
+    for (const descriptor of additions) indexDescriptor(view, descriptor);
+    const next: IndexView = { ...view, committed: view.committed + end, seen: view.committed + tail.length, descriptors: end === 0 ? view.descriptors : null };
     INDEX_CACHE.set(this.#log, next);
     return next;
   }
 
   async readArtifact(artifactId: string): Promise<{ readonly descriptor: ArtifactDescriptor; readonly content: string }> {
-    const descriptor = (await this.listArtifacts()).find((item) => item.artifactId === artifactId);
+    const descriptor = await this.#withIndex(view => view.ids.get(artifactId));
     if (descriptor === undefined) throw new Error(`ARTIFACT_ABSENT:${artifactId}`);
     const value = await this.artifacts.get<unknown>(descriptor.ref);
     return { descriptor, content: JSON.stringify(value) };
@@ -463,17 +468,28 @@ interface IndexView {
   readonly log: FileStamp | null;
   readonly committed: number;
   readonly seen: number;
-  readonly kinds: ReadonlyMap<string, ArtifactDescriptor>;
+  readonly kinds: Map<string, ArtifactDescriptor>;
+  readonly ids: Map<string, ArtifactDescriptor>;
   readonly descriptors: readonly ArtifactDescriptor[] | null;
 }
+function indexDescriptor(view: IndexView, descriptor: ArtifactDescriptor): void {
+  const previous = view.kinds.get(descriptor.kind);
+  if (previous) {
+    view.ids.delete(previous.artifactId);
+    view.kinds.delete(previous.kind);
+  }
+  view.kinds.set(descriptor.kind, Object.freeze(descriptor));
+  view.ids.set(descriptor.artifactId, descriptor);
+}
+
 /** Each artifact index this process has read or written, by the path of its log. */
 const INDEX_CACHE = new Map<string, IndexView>();
 /**
- * The publications of a run waiting to be appended, by the path of its log: one chain for every store of the run in this
+ * The index operations of a run, by the path of its log: one chain for every store of the run in this
  * process, since each append reads how far the log is whole first (second reading, December 20, 2026: two stores of one
  * run publishing at once kept 57 of 100).
  */
-const INDEX_WRITES = new Map<string, Promise<unknown>>();
+const INDEX_OPERATIONS = new Map<string, Promise<unknown>>();
 
 function sameOptionalStamp(left: FileStamp | null, right: FileStamp | null): boolean {
   return left === null || right === null ? left === right : sameStamp(left, right);
