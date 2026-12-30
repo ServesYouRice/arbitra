@@ -67,12 +67,12 @@ function extractEdges(content: string): readonly string[] {
   const values: string[] = [];
   // A quote ends every pending import/export prefix. Scan the gap once, even
   // when a file contains thousands of exports before its first quoted string.
-  const token = /(?:import|export)\s+|require\(\s*["']([^"']+)["']\s*\)|(?:route|register|use)\(\s*["']([^"']+)["']|["']/gu;
+  const token = /\bimport\s*\(\s*(["'])([^"']+)\1\s*(?=[,)])|(?:import|export)\s+|require\(\s*["']([^"']+)["']\s*\)|(?:route|register|use)\(\s*["']([^"']+)["']|["']/gu;
   const quoted = /["']([^"']+)["']/uy;
   let firstKeywordEnd: number | undefined;
   let whitespaceEnd = -1;
   for (let match = token.exec(content); match !== null; match = token.exec(content)) {
-    const argument = match[1] ?? match[2];
+    const argument = match[2] ?? match[3] ?? match[4];
     if (argument !== undefined) {
       values.push(argument);
     } else if (match[0].length > 1) {
@@ -105,7 +105,12 @@ function endsWithFrom(content: string, keywordEnd: number, quote: number): boole
 function resolveSpecifier(from: string, specifier: string, paths: ReadonlySet<string>): string | null {
   if (!specifier.startsWith(".")) return null;
   const base = posix.normalize(posix.join(posix.dirname(from), specifier));
-  const withoutRuntimeExtension = base.replace(/\.(?:mjs|cjs|js|jsx)$/u, "");
+  if (base.endsWith(".mjs") || base.endsWith(".cjs")) {
+    if (paths.has(base)) return base;
+    const source = base.slice(0, -2) + "ts";
+    return paths.has(source) ? source : null;
+  }
+  const withoutRuntimeExtension = base.replace(/\.(?:js|jsx)$/u, "");
   const candidates = [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, `${base}.jsx`,
     `${withoutRuntimeExtension}.ts`, `${withoutRuntimeExtension}.tsx`,
     `${base}/index.ts`, `${base}/index.tsx`, `${base}/index.js`];

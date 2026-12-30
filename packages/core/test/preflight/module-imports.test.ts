@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
-import { resolvedImports } from "../../src/preflight/modules.js";
+import { approximateModules, resolvedImports } from "../../src/preflight/modules.js";
 
 describe("preflight import extraction", () => {
   it("keeps side effects, lists, re-exports and call forms", () => {
@@ -29,4 +29,23 @@ describe("preflight import extraction", () => {
       { encoding: "utf8", timeout: 12_000 });
     expect(result.trim()).toBe("0");
   }, 20_000);
+});
+
+it.each([["mjs", "mts"], ["cjs", "cts"]])("resolves .%s only to its corresponding TypeScript source", (runtime, source) => {
+  const main = { path: "main.ts", content: `import './x.${runtime}';` };
+  const files = [main, { path: "x.ts" }, { path: "x.tsx" }];
+  expect(resolvedImports(files).get(main.path)).toEqual([]);
+  const target = { path: `x.${source}` };
+  files.push(target);
+  expect(resolvedImports(files).get(main.path)).toEqual([target.path]);
+  expect(approximateModules(files).find(({ files }) => files.includes(main.path))?.files).toEqual([main.path, target.path]);
+  files.push({ path: `x.${runtime}` });
+  expect(resolvedImports(files).get(main.path)).toEqual([`x.${runtime}`]);
+});
+
+it("groups literal dynamic imports without inferring packages or computed paths", () => {
+  const content = `import("./x"); import  ( './y.js' ); import("pkg"); import("./computed" + suffix); import(name);`;
+  const files = [{ path: "main.ts", content }, ...["x.ts", "y.tsx", "pkg.ts", "computed.ts"].map((path) => ({ path }))];
+  expect(resolvedImports(files).get("main.ts")).toEqual(["x.ts", "y.tsx"]);
+  expect(approximateModules(files).find(({ files }) => files.includes("main.ts"))?.files).toEqual(["main.ts", "x.ts", "y.tsx"]);
 });
