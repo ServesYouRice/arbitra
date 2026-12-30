@@ -131,16 +131,20 @@ export class TaskAdvisor {
         if (error instanceof Error && error.message === "MODEL_REQUIRED_CONTEXT_LIMIT_EXCEEDED") return { status: "skipped", reason: "context_limit" };
         throw error;
       }
-      const estimatedTokens = estimate(messages);
-      if (chargedTokens + estimatedTokens > ledger.maximumTokens) return { status: "exhausted", reason: "tokens", usesConsumed: ledger.uses.length, chargedTokens };
       const ordinal = ledger.uses.length + 1;
       const activityId = `${executor.nodeId}/advisor/${hash(this.#task.id)}/use-${ordinal}`;
       const request = await this.store.publish(`advisor-request-${hash({ taskId: this.#task.id, ordinal })}`, { taskId: this.#task.id, requestId, executorActivityId: executor.activityId, ordinal, messages }, executor.nodeId);
+      // Publication can further redact encoded JSON. Bind and charge the same
+      // durable request a restart will use, including any change in byte length.
+      const pinned = await this.requestMessages(request.artifactId);
+      const estimatedTokens = estimate(pinned);
+      if (estimatedTokens > policy.maximumContextTokens) return { status: "skipped", reason: "context_limit" };
+      if (chargedTokens + estimatedTokens > ledger.maximumTokens) return { status: "exhausted", reason: "tokens", usesConsumed: ledger.uses.length, chargedTokens };
       const use: AdvisorUse = { ordinal, requestId, activityId, tier: limits.tier, advisorProfileId: limits.advisorProfileId, modelId: profile.modelId,
         requestArtifactId: request.artifactId, state: "dispatched", estimatedTokens, usage: null, chargedTokens: estimatedTokens };
       // Journal the use before the provider request; it counts even if the process dies now.
       const next = await this.save({ ...ledger, uses: [...ledger.uses, use] });
-      return this.dispatch(next, use, executor, messages, signal, false);
+      return this.dispatch(next, use, executor, pinned, signal, false);
     });
   }
 
@@ -169,12 +173,16 @@ export class TaskAdvisor {
     return "disabled" in limits ? [] : (await this.serial(() => this.load(limits))).uses;
   }
 
+  private async requestMessages(artifactId: string): Promise<readonly TransportMessage[]> {
+    const request = JSON.parse((await this.store.readArtifact(artifactId)).content) as { messages: TransportMessage[] };
+    // Artifacts are canonicalized. Restore the field order used by activity fingerprints.
+    return request.messages.map(({ role, content }) => ({ role, content }));
+  }
+
   private async resume(ledger: Ledger, use: AdvisorUse, executor: AdvisorExecutor, signal: AbortSignal): Promise<AdvisorOutcome> {
     if (use.state === "failed") return { status: "failed", use };
     if (use.state === "cancelled") return { status: "cancelled", use };
-    const request = JSON.parse((await this.store.readArtifact(use.requestArtifactId)).content) as { messages: TransportMessage[] };
-    // Stored artifacts are canonicalized; restore the exact field order of the original request identity.
-    const messages = request.messages.map(({ role, content }) => ({ role, content }));
+    const messages = await this.requestMessages(use.requestArtifactId);
     // A completed use replays; an interrupted dispatch is resolved without a second send.
     return this.dispatch(ledger, use, executor, messages, signal, true);
   }

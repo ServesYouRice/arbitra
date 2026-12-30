@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HttpRequest, HttpResponse } from "@arbitra/providers/transport-contract.js";
 import { advisorPolicySchema, type AdvisorPolicy } from "@arbitra/schemas/advisor.js";
 import { runConfigSchema, type RunConfig } from "@arbitra/schemas/config.js";
@@ -262,4 +262,27 @@ describe("advisors in the Testing executor", () => {
     await expect(runTestingTask({ ...input, advisors: { ...f.policy, maximumUsesPerTask: 4 } })).rejects.toThrow("TESTING_TASK_RUNNER_CONFIGURATION_CHANGED");
     await workspace.close();
   });
+});
+
+it.each(["token=test_only\n", "token=[REDACTED:assigned_secret] ", "password=amber.river.stone99 ", "ordinary source"])("pins identical advisor messages before dispatch and replay: %s", async (content) => {
+  const f = await setup();
+  const input = { ...context, repository: [{ path: "session.ts", content }] };
+  const calls = vi.spyOn(ModelActivities.prototype, "invoke");
+  try {
+    const result = await f.create().consult(executor, "pin", input, signal());
+    expect(result.status).toBe("advice");
+    const request = await artifact<{ messages: { role: string; content: string }[] }>(f.store, "advisor-request-");
+    const messages = request.messages.map(({ role, content }) => ({ role, content }));
+    const ledger = await artifact<{ uses: Record<string, unknown>[] }>(f.store, "advisor-ledger-");
+    const kind = (await f.store.listArtifacts()).find((item) => item.kind.startsWith("advisor-ledger-"))?.kind;
+    if (!kind) throw new Error("LEDGER_ABSENT");
+    await f.store.publish(kind, { ...ledger, uses: ledger.uses.map((use) => ({
+      ...use, adviceArtifactId: undefined, state: "dispatched", usage: null, chargedTokens: use["estimatedTokens"],
+    })) });
+    expect(await f.create().consult(executor, "pin", input, signal())).toMatchObject({ status: "advice", replayed: true });
+    expect(f.requests).toHaveLength(1);
+    expect(calls.mock.calls.map(([call]) => JSON.stringify(call.messages))).toEqual([JSON.stringify(messages), JSON.stringify(messages)]);
+    expect(ledger.uses[0]?.["estimatedTokens"]).toBe(Buffer.byteLength(JSON.stringify({ messages, tools: [] })) + f.policy.maximumOutputTokens);
+    if (content === "ordinary source") expect(JSON.stringify(f.requests[0]?.body)).toContain(content);
+  } finally { calls.mockRestore(); }
 });
