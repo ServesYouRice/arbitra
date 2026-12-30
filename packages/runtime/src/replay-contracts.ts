@@ -4,7 +4,7 @@ import type { RunConfig, RunScope } from "@arbitra/schemas/config.js";
 import { featureExecutionSchema } from "@arbitra/schemas/feature-execution.js";
 import { providerExecutionSchema } from "@arbitra/schemas/provider-execution.js";
 import { testingExecutionSchema } from "@arbitra/schemas/testing.js";
-import type { ActivityReplaySource, LowerCeilingIdentity } from "./model-activities.js";
+import type { ActivityReplayRequest, ActivityReplaySource, AnswerProvenance, LowerCeilingIdentity } from "./model-activities.js";
 import type { RunStore } from "./run-store.js";
 
 export type ModelReplayMode = "feature" | "testing";
@@ -187,16 +187,16 @@ export class ReplaySeed implements ActivityReplaySource {
     if (source.runId !== contract.sourceRunId || target.runId === source.runId) throw new Error("REPLAY_SEED_RUN_MISMATCH");
   }
 
-  async lookup(request: { readonly activityId: string; readonly key: string; readonly replayIdentity: string; readonly lowerCeiling?: LowerCeilingIdentity }) {
+  async lookup(request: ActivityReplayRequest) {
     const definition = replayStages(this.contract.mode).find(({ matches }) => matches(request.activityId));
     const decision = definition === undefined ? undefined : this.contract.stages.find(({ stage }) => stage === definition.stage);
     const miss = async (reason: string) => { await this.record(request, decision?.stage ?? null, { decision: "regenerated", reason }); return null; };
     if (definition === undefined || decision === undefined) return miss("activity_outside_replay_contract");
     if (decision.decision !== "reuse") return miss("stage_invalidated");
-    const saved = await readReplayableOutput(this.source, request.key, request.replayIdentity, request.lowerCeiling);
+    const saved = await readReplayableOutput(this.source, request.key, request.replayIdentity, request.lowerCeiling, request.fallbackIdentity);
     if ("reason" in saved) return miss(saved.reason);
     await this.record(request, decision.stage, { decision: "reused", sourceArtifactId: saved.sourceArtifactId });
-    return { value: saved.value, sourceRunId: this.source.runId, sourceArtifactId: saved.sourceArtifactId };
+    return { ...saved, sourceRunId: this.source.runId };
   }
 
   async reject(request: { readonly activityId: string; readonly key: string }, reason: string): Promise<void> {
@@ -215,11 +215,11 @@ export class ReplaySeed implements ActivityReplaySource {
  * its answer wrote no more than the requested ceiling (`lowerCeiling`): an answer that fits
  * is the answer the lower ceiling allows. A missing or corrupt artifact is never trusted.
  */
-export async function readReplayableOutput(source: RunStore, key: string, replayIdentity: string, lowerCeiling?: LowerCeilingIdentity): Promise<{ readonly value: unknown; readonly sourceArtifactId: string } | { readonly reason: string }> {
+export async function readReplayableOutput(source: RunStore, key: string, replayIdentity: string, lowerCeiling?: LowerCeilingIdentity, fallbackIdentity?: ActivityReplayRequest["fallbackIdentity"]): Promise<AnswerProvenance & { readonly value: unknown; readonly sourceArtifactId: string } | { readonly reason: string }> {
   const artifacts = await source.listArtifacts();
   const descriptor = artifacts.find(({ kind }) => kind === key);
   if (descriptor === undefined) return { reason: "source_activity_absent" };
-  let saved: { value?: unknown; replayIdentity?: unknown };
+  let saved: { value?: unknown; replayIdentity?: unknown; answeredBy?: unknown; answeringIdentity?: unknown };
   try { saved = await source.artifacts.get<{ value?: unknown; replayIdentity?: unknown }>(descriptor.ref); }
   catch { return { reason: "source_artifact_unreadable" }; }
   if (typeof saved !== "object" || saved === null || !("value" in saved)) return { reason: "source_artifact_unreadable" };
@@ -233,7 +233,13 @@ export async function readReplayableOutput(source: RunStore, key: string, replay
     if (typeof written !== "number") return { reason: "source_output_tokens_unavailable" };
     if (written > lowerCeiling.maximumOutputTokens) return { reason: "source_output_above_ceiling" };
   }
-  return { value: saved.value, sourceArtifactId: descriptor.artifactId };
+  const output = { value: saved.value, sourceArtifactId: descriptor.artifactId };
+  if (saved.answeredBy === undefined) return output;
+  if (typeof saved.answeredBy !== "string" || typeof saved.answeringIdentity !== "string") return { reason: "fallback_identity_unavailable" };
+  const current = fallbackIdentity?.(saved.answeredBy);
+  if (current == null) return { reason: "fallback_unreachable" };
+  if (current !== saved.answeringIdentity) return { reason: "fallback_identity_changed" };
+  return { ...output, answeredBy: saved.answeredBy, answeringIdentity: current };
 }
 
 export interface ReplayActivityRecord { readonly activityId: string; readonly stage: string | null; readonly sourceRunId: string; readonly decision: "reused" | "regenerated"; readonly sourceArtifactId?: string; readonly reason?: string }

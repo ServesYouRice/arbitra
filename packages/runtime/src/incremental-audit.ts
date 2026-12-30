@@ -13,7 +13,7 @@ import type { WorkflowGraphReference } from "@arbitra/schemas/workflow-graphs.js
 import { incrementalAuditSchema, type IncrementalAuditRequest } from "@arbitra/schemas/incremental.js";
 import { providerExecutionSchema } from "@arbitra/schemas/provider-execution.js";
 import { RepositoryPathGuard } from "@arbitra/security/path-guard";
-import type { ActivityReplaySource, LowerCeilingIdentity } from "./model-activities.js";
+import type { ActivityReplayRequest, ActivityReplaySource } from "./model-activities.js";
 import { readReplayableOutput, type ProtocolPin } from "./replay-contracts.js";
 import { REPOSITORY_INDEX_KIND_PREFIX } from "./repository-index.js";
 import { discoveryInstructionsInput } from "./agent-instructions.js";
@@ -504,7 +504,7 @@ export class IncrementalSeed implements ActivityReplaySource {
 
   setUnitDecision(record: UnitDecisionRecord): void { this.#units.set(record.activityId, record); }
 
-  async lookup(request: { readonly activityId: string; readonly key: string; readonly replayIdentity: string; readonly lowerCeiling?: LowerCeilingIdentity }) {
+  async lookup(request: ActivityReplayRequest) {
     const unitActivity = discoveryUnitActivity(request.activityId);
     const unit = unitActivity === null ? undefined : this.#units.get(unitActivity);
     const stage = unitActivity === null ? INCREMENTAL_AUDIT_STAGES.find(({ prefixes }) => prefixes.some((prefix) => request.activityId === prefix || request.activityId.startsWith(`${prefix}/`)))?.stage ?? null : null;
@@ -517,12 +517,12 @@ export class IncrementalSeed implements ActivityReplaySource {
       if (stage === null) return miss("activity_outside_incremental_contract");
       if (this.contract.stages.find((item) => item.stage === stage)?.decision !== "reuse") return miss("stage_invalidated");
     }
-    const saved = await readReplayableOutput(this.base, request.key, request.replayIdentity, request.lowerCeiling);
+    const saved = await readReplayableOutput(this.base, request.key, request.replayIdentity, request.lowerCeiling, request.fallbackIdentity);
     if ("reason" in saved) return miss(saved.reason);
     const trace = await readKind<{ terminal?: { tokenUsage?: { inputTokens?: number | null; outputTokens?: number | null } | null } }>(this.base, `${request.key}-trace`);
     const usage = trace?.terminal?.tokenUsage;
     await this.#record(request, scope, { decision: "reused", sourceArtifactId: saved.sourceArtifactId, savedUsage: usage == null ? null : { inputTokens: usage.inputTokens ?? null, outputTokens: usage.outputTokens ?? null } });
-    return { value: saved.value, sourceRunId: this.base.runId, sourceArtifactId: saved.sourceArtifactId };
+    return { ...saved, sourceRunId: this.base.runId };
   }
 
   async reject(request: { readonly activityId: string; readonly key: string }, reason: string): Promise<void> {

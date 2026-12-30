@@ -1,3 +1,5 @@
+import { ReplaySeed, type ReplayContract } from "../src/replay-contracts.js";
+import { IncrementalSeed, type IncrementalContract } from "../src/incremental-audit.js";
 import { inputBytesPerToken } from "../src/context-budget.js";
 import { providerExecutionSchema } from "@arbitra/schemas/provider-execution.js";
 import { readFailure } from "../src/failure-kinds.js";
@@ -90,7 +92,7 @@ async function fixture(execution: Record<string, unknown> = {}, root?: string, e
   const answer = async (activityId: string) => await recorded(activityId) as { replayIdentity: string; answeredBy?: string; value: unknown } | null;
   const switches = async () => (await store.loadEvents()).filter((event) => event.t === "model_route_switched");
   const waits = async () => (await store.loadEvents()).filter((event) => event.t === "model_waiting" || event.t === "model_wait_ended");
-  return { directory, store, config, send, cli, cliCalls, create, routes, answer, recorded, switches, waits, setApiOut: (value: boolean) => { apiOut = value; },
+  return { directory, store, config, options, send, cli, cliCalls, create, routes, answer, recorded, switches, waits, setApiOut: (value: boolean) => { apiOut = value; },
     setApiUsage: (value: Record<string, number> | null) => { apiUsage = value; }, setApiDelay: (ms: number) => { apiDelayMs = ms; } };
 }
 
@@ -713,4 +715,73 @@ it.each([0.1, 0.01])("prices the fallback and its resend at the dispatched outpu
   const tokens = Math.ceil(Buffer.byteLength(JSON.stringify({ messages: input.messages, tools: [] })) / inputBytesPerToken(f.config).usual);
   const held = publish.mock.calls.flatMap(([kind, value]) => kind === MODEL_ROUTES_KIND ? [(value as ModelRouteState).reservedUsd?.["opus-api"] ?? 0] : []).filter((usd) => usd > 0);
   expect(held).toEqual(Array(2).fill((tokens * 5 + 2000 * 20) / 1000000));
+});
+
+describe("fallback answer provenance", () => {
+  const fallback = "opus-api";
+  const asked = "opus-cc";
+  const make = async () => {
+    const f = await fixture({ fallbacks: { [asked]: fallback } });
+    f.cli.push({ quotaInMs: null });
+    return f;
+  };
+
+  it.each(["unchanged", "profile", "endpoint", "removed", "legacy", "incremental"])("checks the answering route across replay (%s)", async (scenario) => {
+    const f = await make();
+    const incremental = scenario === "incremental";
+    const id = incremental ? "verification/1" : "feature/planner/1";
+    const input = request(id, asked);
+    const original = await f.create().invoke(input);
+    const key = "model-activity-" + createHash("sha256").update(JSON.stringify(id)).digest("hex");
+    const mapping = await f.recorded(id);
+    if (scenario === "legacy") {
+      const old = { ...mapping };
+      delete old["answeringIdentity"];
+      await f.store.publish(key, old);
+    }
+    const execution = providerExecutionSchema.parse(f.config.workflow["modelExecution"]);
+    const config = runConfigSchema.parse({ ...f.config, models: { ...f.config.models, [fallback]: { ...f.config.models[fallback],
+      ...(scenario === "profile" ? { modelId: "other-api" } : {}) } }, workflow: { ...f.config.workflow, modelExecution: { ...execution,
+        ...(scenario === "removed" ? { fallbacks: {} } : {}),
+        endpoints: execution.endpoints.map((endpoint) => scenario === "endpoint" && endpoint.id === "anthropic-api" ? { ...endpoint, endpoint: "https://changed.example/v1" } : endpoint) } } });
+    f.cli.splice(0, 1, { text: "fresh" });
+    let source = f.store;
+    for (const runId of ["replay", "chained"]) {
+      const target = new RunStore(f.directory, runId);
+      const seed = incremental
+        ? new IncrementalSeed(source, target, { baseRunId: source.runId, stages: [{ stage: "verification", decision: "reuse" }] } as unknown as IncrementalContract)
+        : new ReplaySeed(source, target, { mode: "feature", sourceRunId: source.runId, stages: [{ stage: "planning", decision: "reuse" }] } as unknown as ReplayContract);
+      const answer = await new ModelActivities(target, config, f.options, seed).invoke(input);
+      const artifacts = await target.listArtifacts();
+      if (scenario !== "unchanged" && !incremental) {
+        expect(answer).toEqual({ answer: "cc:" + id });
+        expect(f.cliCalls).toHaveLength(2);
+        const record = artifacts.find(({ kind }) => kind === "replay-activity-" + key);
+        expect(JSON.parse((await target.readArtifact(record?.artifactId ?? "")).content)).toMatchObject({ decision: "regenerated", reason: expect.stringMatching(/fallback/u) as unknown });
+        break;
+      }
+      expect(answer).toEqual(original);
+      expect(f.send).toHaveBeenCalledTimes(1);
+      expect(f.cliCalls).toHaveLength(1);
+      expect(artifacts.some(({ kind }) => kind === "model-token-budget")).toBe(false);
+      const saved = artifacts.find(({ kind }) => kind === key);
+      expect(JSON.parse((await target.readArtifact(saved?.artifactId ?? "")).content)).toMatchObject({ answeredBy: fallback, answeringIdentity: expect.any(String) as unknown });
+      source = target;
+    }
+  });
+
+  it("recovers fallback identity from the trace without another send", async () => {
+    const f = await make();
+    const publish = f.store.publish.bind(f.store);
+    const failing = vi.spyOn(f.store, "publish").mockImplementation(async (kind, value, nodeId) => {
+      if (/^model-activity-[0-9a-f]{64}$/u.test(kind)) throw new Error("MAPPING_WRITE_FAILED");
+      return publish(kind, value, nodeId);
+    });
+    const input = request("verification/1", asked);
+    await expect(f.create().invoke(input)).rejects.toThrow("MAPPING_WRITE_FAILED");
+    failing.mockRestore();
+    expect(await f.create().invoke(input)).toEqual({ answer: "api:verification/1" });
+    expect(f.send).toHaveBeenCalledTimes(1);
+    expect(await f.recorded(input.activityId)).toMatchObject({ answeredBy: fallback, answeringIdentity: expect.any(String) as unknown });
+  });
 });

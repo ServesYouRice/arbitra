@@ -115,6 +115,20 @@ export const ADVISOR_HARNESS_ID = "advisor-direct";
  * model's ceiling, and its own ceiling. */
 export interface LowerCeilingIdentity { readonly replayIdentity: string; readonly maximumOutputTokens: number }
 
+export interface AnswerProvenance { readonly answeredBy?: string; readonly answeringIdentity?: string }
+export interface ActivityReplayRequest {
+  readonly activityId: string;
+  readonly key: string;
+  readonly replayIdentity: string;
+  readonly lowerCeiling?: LowerCeilingIdentity;
+  readonly fallbackIdentity?: (profile: string) => string | null;
+}
+
+function provenance(answer: AnswerProvenance | null): AnswerProvenance {
+  if (answer?.answeredBy === undefined) return {};
+  return { answeredBy: answer.answeredBy, ...(answer.answeringIdentity === undefined ? {} : { answeringIdentity: answer.answeringIdentity }) };
+}
+
 /**
  * A replay run's view of its immutable source run. It answers whether one activity may
  * reuse the source output: only when the activity's stage is compatible under the mode's
@@ -122,7 +136,7 @@ export interface LowerCeilingIdentity { readonly replayIdentity: string; readonl
  * the same request with a higher output ceiling (`lowerCeiling`) and wrote no more than this one allows.
  */
 export interface ActivityReplaySource {
-  lookup(request: { readonly activityId: string; readonly key: string; readonly replayIdentity: string; readonly lowerCeiling?: LowerCeilingIdentity }): Promise<{ readonly value: unknown; readonly sourceRunId: string; readonly sourceArtifactId: string } | null>;
+  lookup(request: ActivityReplayRequest): Promise<AnswerProvenance & { readonly value: unknown; readonly sourceRunId: string; readonly sourceArtifactId: string } | null>;
   /** Record that a looked-up output could not be used after all, e.g. it fails its schema. */
   reject(request: { readonly activityId: string; readonly key: string }, reason: string): Promise<void>;
 }
@@ -293,6 +307,22 @@ export class ModelActivities {
       sourcePaths: input.sourcePaths === undefined ? null : [...input.sourcePaths].sort() });
   }
 
+  #answeringIdentity(id: string): string | null {
+    const profile = this.#config.models[id];
+    const endpoint = this.#execution.endpoints.find((item) => item.id === this.#execution.modelEndpoints[id]);
+    return profile === undefined || endpoint === undefined ? null : hash({ profile, endpoint });
+  }
+
+  #fallbackIdentity(requested: string, answeredBy: string): string | null {
+    const seen = new Set([requested]);
+    const fallbacks = this.#execution.fallbacks;
+    for (let id = fallbacks?.[requested]; id !== undefined && !seen.has(id); id = fallbacks?.[id]) {
+      if (id === answeredBy) return this.#answeringIdentity(id);
+      seen.add(id);
+    }
+    return null;
+  }
+
   private async execute<T>(input: ModelActivityRequest<T>, messages: readonly TransportMessage[], fingerprint: string, key: string, replayIdentity: string, legacy: string): Promise<T> {
     const profile = this.#config.models[input.modelProfileId];
     if (profile === undefined) throw new Error("TRACE_PROFILE_ABSENT");
@@ -314,7 +344,7 @@ export class ModelActivities {
     const recovered = await this.#validatedOutput(prior, fingerprint, legacy);
     if (recovered !== null) {
       const value = input.schema.parse(recovered.value);
-      await this.store.publish(key, { fingerprint, value, replayIdentity }, input.activityId);
+      await this.store.publish(key, { fingerprint, value, replayIdentity, ...provenance(prior) }, input.activityId);
       return value;
     }
     if (input.replayOnly === true) throw new Error("MODEL_ACTIVITY_NOT_COMPLETED");
@@ -324,7 +354,7 @@ export class ModelActivities {
       // where earlier runs asked for the model's 128,000) may still take an answer that wrote no more than that.
       const ceiling = outputCeiling(this.#config, input.modelProfileId);
       const lowerCeiling = input.maximumOutputTokens !== undefined && input.maximumOutputTokens < ceiling ? { replayIdentity: this.#replayIdentity(input, profile, messages, ceiling), maximumOutputTokens: input.maximumOutputTokens } : undefined;
-      const reused = await this.#replay.lookup({ activityId: input.activityId, key, replayIdentity, ...(lowerCeiling === undefined ? {} : { lowerCeiling }) });
+      const reused = await this.#replay.lookup({ activityId: input.activityId, key, replayIdentity, fallbackIdentity: (id) => this.#fallbackIdentity(input.modelProfileId, id), ...(lowerCeiling === undefined ? {} : { lowerCeiling }) });
       if (reused !== null) {
         let value: T | undefined;
         try { value = input.schema.parse(reused.value); }
@@ -332,7 +362,7 @@ export class ModelActivities {
         if (value !== undefined) {
           // Reuse makes no provider call and charges no budget in this run. Provenance names
           // the immutable source artifact the output came from.
-          await this.store.publish(key, { fingerprint, value, replayIdentity, replayedFrom: { runId: reused.sourceRunId, artifactId: reused.sourceArtifactId } }, input.activityId);
+          await this.store.publish(key, { fingerprint, value, replayIdentity, ...provenance(reused), replayedFrom: { runId: reused.sourceRunId, artifactId: reused.sourceArtifactId } }, input.activityId);
           return value;
         }
       }
@@ -492,7 +522,7 @@ export class ModelActivities {
         protocolIdentity: input.protocolIdentity ?? null,
         modelProfileId: input.modelProfileId,
         // The fallback that answered, when the profile asked for had run out.
-        ...(route === input.modelProfileId ? {} : { answeredBy: route }),
+        ...(route === input.modelProfileId ? {} : { answeredBy: route, answeringIdentity: this.#answeringIdentity(route) }),
         // The waits it made in place for its usage limit to reset, and how long they took.
         ...(waited.count === 0 ? {} : { waitedForLimit: { waits: waited.count, ms: waited.ms } }),
         outputValidated,
@@ -506,7 +536,7 @@ export class ModelActivities {
         },
       }, input.activityId);
     }
-    await this.store.publish(key, { fingerprint, value, replayIdentity, ...(route === input.modelProfileId ? {} : { answeredBy: route }) }, input.activityId);
+    await this.store.publish(key, { fingerprint, value, replayIdentity, ...(route === input.modelProfileId ? {} : { answeredBy: route, answeringIdentity: this.#answeringIdentity(route) }) }, input.activityId);
     return value;
   }
 
@@ -661,7 +691,7 @@ class NoRoomForTryError extends Error {
 interface Waited { count: number; resetsMs: number; ms: number }
 
 /** The `-trace` artifact of an activity, as far as a later call of it reads it. */
-interface ActivityTraceArtifact { readonly attempts?: InvocationTrace[]; readonly executions?: number; readonly fingerprint?: unknown; readonly outputValidated?: unknown; readonly terminal?: { readonly outputArtifactRef?: unknown } }
+interface ActivityTraceArtifact extends AnswerProvenance { readonly attempts?: InvocationTrace[]; readonly executions?: number; readonly fingerprint?: unknown; readonly outputValidated?: unknown; readonly terminal?: { readonly outputArtifactRef?: unknown } }
 
 function isDiscoveryActivity(activityId: string): boolean { return activityId.endsWith("/discovery") || activityId.split("/").includes("discovery"); }
 function hash(value: unknown): string { return createHash("sha256").update(JSON.stringify(value)).digest("hex"); }
