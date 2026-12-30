@@ -497,3 +497,38 @@ it.each([
   const next = new RunStore(join(f.root, ".runs", "runs"), repeat.runId);
   expect(await readIncrementalArtifact(next, kind)).toEqual(recorded);
 });
+
+it("replays mixed discovery indexes from the direct base for four runs", async () => {
+  const f = await fixture(baseTree);
+  const orchestrator = f.orchestrator();
+  const a = await orchestrator.run(f.config);
+  expect(a.state).toBe("COMPLETED");
+  // Simulate a legacy base whose units only have the auditor-wide index.
+  const store = new RunStore(join(f.root, ".runs", "runs"), a.runId);
+  for (const artifact of await store.listArtifacts()) {
+    if (!artifact.kind.startsWith("discovery-unit-")) continue;
+    const record = await store.artifacts.get<Record<string, unknown>>(artifact.ref);
+    expect(record["indexHash"]).toEqual(expect.any(String));
+    delete record["indexHash"];
+    await store.publish(artifact.kind, record, artifact.nodeId);
+  }
+  await f.write({ "src/alpha.ts": moduleSource("alpha", ["alpha"], { offset: 7 }) });
+  f.calls.length = 0;
+  const b = await orchestrator.run(incremental(f.config, a.runId));
+  expect(b.state).toBe("COMPLETED");
+  expect(f.calls.filter(({ stage }) => stage === "discovery")).toHaveLength(2);
+  expect(regenerated(await orchestrator.incrementalReport(b.runId))).toEqual(["src/alpha.ts"]);
+  let prior = b.runId;
+  for (let generation = 3; generation <= 4; generation++) {
+    f.calls.length = 0;
+    const repeat = await f.orchestrator().run(incremental(f.config, prior));
+    expect(repeat.state).toBe("COMPLETED");
+    const report = await orchestrator.incrementalReport(repeat.runId);
+    expect(report.units.every(({ decision }) => decision === "reuse")).toBe(true);
+    expect(f.calls.map(({ activity }) => activity)).toEqual([]);
+    expect(report.savedWork.discoveryUnits).toEqual({ total: 6, reused: 6, regenerated: 0 });
+    const indexes = (await orchestrator.artifacts(repeat.runId)).filter(({ kind }) => kind.startsWith("incremental-index-"));
+    expect(indexes).toHaveLength(1);
+    prior = repeat.runId;
+  }
+});

@@ -185,6 +185,8 @@ export interface DiscoveryUnitRecord {
   readonly paths: readonly string[];
   readonly window: { readonly startLine: number; readonly endLine: number } | null;
   readonly identity: UnitIdentity;
+  /** Content hash of the exact index and instruction text used for this request. */
+  readonly indexHash?: string;
   readonly citedRanges: readonly CitedRange[];
   /** The harness inspection footprint: files the model read through tools, and search scopes. */
   readonly inspection: { readonly recorded: boolean; readonly readPaths: readonly string[]; readonly searchScopes: readonly string[] };
@@ -550,6 +552,8 @@ export class DiscoveryUnits implements DiscoveryUnitHooks {
   readonly #files: ReadonlyMap<string, readonly string[]>;
   readonly #identities = new Map<string, UnitIdentity>();
   readonly #decisions = new Map<string, UnitDecisionRecord>();
+  readonly #indexHashes = new Map<string, string>();
+  readonly #copies = new Map<string, Promise<string>>();
   #baseRecords: Promise<readonly DiscoveryUnitRecord[]> | undefined;
   #baseSnapshot: Promise<SnapshotIdentity | null> | undefined;
 
@@ -594,11 +598,36 @@ export class DiscoveryUnits implements DiscoveryUnitHooks {
 
   async indexFor(unit: DiscoveryUnit): Promise<{ readonly index: unknown; readonly instructions?: unknown } | undefined> {
     if (this.seed === undefined || this.#decisions.get(unit.activityId)?.decision !== "reuse") return undefined;
-    const recorded = await readKind<{ readonly json?: unknown; readonly instructions?: unknown }>(this.seed.base, `${REPOSITORY_INDEX_KIND_PREFIX}${unit.auditorId}`);
-    return typeof recorded?.json === "string" ? { index: JSON.parse(recorded.json) as unknown, ...(typeof recorded.instructions === "string" ? { instructions: JSON.parse(recorded.instructions) as unknown } : {}) } : undefined;
+    const base = this.seed.base;
+    this.#baseRecords ??= baseUnitRecords(base);
+    const hash = (await this.#baseRecords).find((record) => record.unitKey === unitKey(unit) && record.activityId === unit.activityId)?.indexHash;
+    // Old runs recorded just the auditor-wide index. A new run can contain several generations of it.
+    const kind = `${REPOSITORY_INDEX_KIND_PREFIX}${unit.auditorId}`;
+    const descriptor = (await base.listArtifacts()).find((item) => hash === undefined ? item.kind === kind
+      : item.ref.hash === hash && (item.kind.startsWith(REPOSITORY_INDEX_KIND_PREFIX) || item.kind === `incremental-index-${hash}`));
+    if (descriptor === undefined) return undefined;
+    const recorded = await base.artifacts.get<{ readonly json?: unknown; readonly instructions?: unknown }>(descriptor.ref).catch(() => null);
+    if (typeof recorded?.json !== "string") return undefined;
+    const key = descriptor.ref.hash;
+    let copy = this.#copies.get(key);
+    if (copy === undefined) {
+      copy = this.#copyIndex(key, recorded);
+      this.#copies.set(key, copy);
+    }
+    this.#indexHashes.set(unit.activityId, await copy);
+    return { index: JSON.parse(recorded.json) as unknown, ...(typeof recorded.instructions === "string" ? { instructions: JSON.parse(recorded.instructions) as unknown } : {}) };
+  }
+
+  async #copyIndex(hash: string, recorded: unknown): Promise<string> {
+    const present = (await this.store.listArtifacts()).some((item) => item.ref.hash === hash &&
+      (item.kind.startsWith(REPOSITORY_INDEX_KIND_PREFIX) || item.kind === `incremental-index-${hash}`));
+    if (present) return hash;
+    return (await this.store.publish(`incremental-index-${hash}`, recorded)).ref.hash;
   }
 
   async complete(unit: DiscoveryUnit, accepted: readonly SourceFinding[]): Promise<void> {
+    const indexHash = this.#indexHashes.get(unit.activityId) ?? (await this.store.listArtifacts())
+      .find(({ kind }) => kind === `${REPOSITORY_INDEX_KIND_PREFIX}${unit.auditorId}`)?.ref.hash;
     const identity = this.#identities.get(unit.activityId) ?? discoveryUnitIdentity(unit, this.#environment);
     const citedRanges = new Map<string, CitedRange>();
     for (const finding of accepted) for (const location of finding.locations) {
@@ -613,7 +642,7 @@ export class DiscoveryUnits implements DiscoveryUnitHooks {
       : { recorded: true, readPaths: [...new Set((harness.inspection.reads ?? []).map(({ path }) => path))].sort(), searchScopes: [...new Set((harness.inspection.searches ?? []).map(({ scope }) => scope))].sort() };
     const findingsKind = unit.scopeId === null ? `findings-${unit.auditorId}` : `findings-${unit.auditorId}-${unit.scopeId}`;
     const record: DiscoveryUnitRecord = { schemaVersion: 1, unitKey: unitKey(unit), auditorId: unit.auditorId, scopeId: unit.scopeId, activityId: unit.activityId, paths: [...unit.paths], window: unit.window ?? null, identity,
-      citedRanges: [...citedRanges.values()], inspection, findingsKind, sourceFindingIds: accepted.map(({ sourceFindingId }) => sourceFindingId) };
+      ...(indexHash === undefined ? {} : { indexHash }), citedRanges: [...citedRanges.values()], inspection, findingsKind, sourceFindingIds: accepted.map(({ sourceFindingId }) => sourceFindingId) };
     await this.store.publish(`${UNIT_RECORD_PREFIX}${unitKey(unit)}`, record, unit.auditorId);
     const decision = this.#decisions.get(unit.activityId);
     if (this.seed === undefined || decision === undefined) return;
