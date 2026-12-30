@@ -73,8 +73,9 @@ export interface ProtocolComparisonResult {
   readonly sides: readonly { readonly protocolIdentity: string; readonly rows: readonly MetricRow[] }[];
 }
 export class CrossProtocolComparisonError extends Error {
-  constructor(readonly left: string, readonly right: string) {
-    super(`CROSS_PROTOCOL_COMPARISON_REFUSED: ${left} and ${right} are different protocol identities; metrics recorded under different protocol versions are not comparable`);
+  constructor(readonly left: string, readonly right: string, emptySide?: "left" | "right") {
+    super(emptySide !== undefined ? `CROSS_PROTOCOL_COMPARISON_REFUSED: ${emptySide} side has no matching recorded activity for the selected runs and protocol identity`
+      : `CROSS_PROTOCOL_COMPARISON_REFUSED: ${left} and ${right} are different protocol identities; metrics recorded under different protocol versions are not comparable`);
     this.name = "CrossProtocolComparisonError";
   }
 }
@@ -132,7 +133,12 @@ export function protocolComparison(a: ProtocolComparisonSide, b: ProtocolCompari
   return Object.freeze({
     comparable: true as const,
     protocolIdentity: a.protocolIdentity,
-    sides: Object.freeze([a, b].map((side) => Object.freeze({ protocolIdentity: side.protocolIdentity, rows: side.store.query({ ...(side.runIds === undefined ? {} : { runIds: side.runIds }), groupBy: ["model", "protocol"] }) }))),
+    sides: Object.freeze([a, b].map((side, index) => {
+      const rows = side.store.query({ ...(side.runIds === undefined ? {} : { runIds: side.runIds }),
+        recordedProtocol: side.protocolIdentity, groupBy: ["model", "protocol"] });
+      if (rows.length === 0) throw new CrossProtocolComparisonError(a.protocolIdentity, b.protocolIdentity, index === 0 ? "left" : "right");
+      return Object.freeze({ protocolIdentity: side.protocolIdentity, rows });
+    })),
   });
 }
 

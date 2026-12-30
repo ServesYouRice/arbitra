@@ -7,6 +7,8 @@ import type { ModelActivityTraceRecord, TraceOutcome } from "../trace.js";
 export type IdentityDimension = "model" | "harness" | "protocol";
 export interface MetricQuery {
   readonly runIds?: readonly string[];
+  /** Exact recorded identity, including the protocol hash, selected before aggregation. */
+  readonly recordedProtocol?: string;
   readonly outcomes?: readonly TraceOutcome[];
   /** scorePremiseRun supplies protocolId@protocolVersion, without the trace hash. */
   readonly premiseProtocol?: string;
@@ -51,6 +53,7 @@ export class MetricStore {
 export function queryActivityTraces(traces: readonly ModelActivityTraceRecord[], query: MetricQuery): readonly MetricRow[] {
   validateGroupBy(query.groupBy);
   const selected = traces.filter((trace) => (query.runIds === undefined || query.runIds.includes(trace.runId))
+    && (query.recordedProtocol === undefined || protocolIdentity(trace) === query.recordedProtocol)
     && (query.outcomes === undefined || query.outcomes.includes(trace.outcome)));
   guardAggregation(selected, query.groupBy);
   if (query.premiseProtocol !== undefined) {

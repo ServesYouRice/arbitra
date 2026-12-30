@@ -4,7 +4,7 @@ import { join, resolve, sep } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { rebuildIndex } from "../../src/index-db/rebuild.js";
+import { protocolIdentity, rebuildIndex } from "../../src/index-db/rebuild.js";
 import { CrossProtocolComparisonError, contributionQuery, costQuery, protocolComparison, type PremiseInput, type RunSummaryInput } from "../../src/metrics/queries.js";
 import { IncomparableIdentityError, MetricStore } from "../../src/metrics/query.js";
 import { TraceRecorder, type ModelActivityTraceRecord, type TraceOutcome } from "../../src/trace.js";
@@ -77,11 +77,34 @@ describe("evaluation queries over the guarded metric substrate", () => {
     expect(() => costQuery({ store })).toThrow("INCOMPARABLE_IDENTITY_MIX:protocol");
   });
 
+  it("compares only the selected runs and exact recorded protocol before grouping", async () => {
+    const first = trace("a", "success");
+    const other = { ...trace("b", "refusal"), protocolHash: "different" };
+    const store = await storeWith([first, other, { ...trace("c", "error"), runId: "run-2" }]);
+    const side = { store, protocolIdentity: protocolIdentity(first) };
+    const comparison = protocolComparison(side, { ...side, runIds: ["run-1"] });
+    expect(comparison.sides.map(({ rows }) => rows.map(({ activityCount }) => activityCount))).toEqual([[2], [1]]);
+    expect(comparison.sides[1]?.rows[0]?.group.protocol).toBe(side.protocolIdentity);
+    const mismatch = { ...side, protocolIdentity: "audit@1.0.0" };
+    expect(() => protocolComparison(mismatch, mismatch)).toThrow(/CROSS_PROTOCOL_COMPARISON_REFUSED: left/u);
+  });
+
+  it("identifies the empty comparison side even if another protocol is present", async () => {
+    const first = trace("a", "success");
+    const side = { store: await storeWith([first]), protocolIdentity: protocolIdentity(first) };
+    const other = { ...side, store: await storeWith([{ ...first, protocolHash: "different" }]) };
+    expect(() => protocolComparison(other, side)).toThrow(/CROSS_PROTOCOL_COMPARISON_REFUSED: left/u);
+    expect(() => protocolComparison(side, other)).toThrow(/CROSS_PROTOCOL_COMPARISON_REFUSED: right/u);
+    expect(() => protocolComparison({ ...side, runIds: [] }, side)).toThrow(/CROSS_PROTOCOL_COMPARISON_REFUSED: left/u);
+    expect(() => protocolComparison(side, { ...side, runIds: ["absent"] })).toThrow(/CROSS_PROTOCOL_COMPARISON_REFUSED: right/u);
+  });
+
   it("refuses a cross-protocol comparison with an explanation and compares matching identities", async () => {
     const store = await storeWith([trace("a", "success")]);
     expect(() => protocolComparison({ store, protocolIdentity: "audit@1.0.0" }, { store, protocolIdentity: "audit@2.0.0" })).toThrowError(CrossProtocolComparisonError);
     expect(() => protocolComparison({ store, protocolIdentity: "audit@1.0.0" }, { store, protocolIdentity: "audit@2.0.0" })).toThrow(/CROSS_PROTOCOL_COMPARISON_REFUSED: audit@1\.0\.0 and audit@2\.0\.0 are different protocol identities/u);
-    const comparison = protocolComparison({ store, protocolIdentity: "audit@1.0.0" }, { store, protocolIdentity: "audit@1.0.0", runIds: ["run-1"] });
+    const identity = protocolIdentity(trace("a", "success"));
+    const comparison = protocolComparison({ store, protocolIdentity: identity }, { store, protocolIdentity: identity, runIds: ["run-1"] });
     expect(comparison.comparable).toBe(true);
     expect(comparison.sides).toHaveLength(2);
     expect(comparison.sides[0]?.rows[0]?.group).toHaveProperty("protocol");
