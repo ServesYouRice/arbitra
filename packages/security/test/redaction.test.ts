@@ -200,3 +200,35 @@ describe("secret redaction", () => {
     expect(redactSecrets(text)).toMatchObject({ text, redactions: [] });
   });
 });
+
+it("masks complete quoted assignments in raw and encoded source", () => {
+  for (const [quote, phrase] of [
+    ['"', "blue meadow orange moon"],
+    ["'", "longfirstword123 with more words"],
+    ['"', "don't leave the last word"],
+    ["'", 'also "quoted" inside'],
+    ['"', 'blue \\"meadow\\" orange moon'],
+    ["'", "blue meadow it\\'s orange moon"],
+    ['"', "six six four"],
+  ] as const) {
+    const source = "passphrase = " + quote + phrase + quote + "; keep();";
+    const expected = source.replace(phrase, "[REDACTED:assigned_secret]");
+    const encode = (content: string) => JSON.stringify({ content, after: "still here" });
+    for (const [text, masked] of [[source, expected], [encode(source), encode(expected)], [encode(encode(source)), encode(encode(expected))]] as const) {
+      const result = redactSecrets(text);
+      expect.soft(result.text).toBe(masked);
+      expect(redactSecrets(result.text)).toMatchObject({ text: result.text, redactions: [] });
+    }
+  }
+});
+
+it("preserves adjacent JSON fields, short values and raw line breaks", () => {
+  const json = JSON.stringify({ passphrase: 'blue "meadow" orange moon', after: "left intact" });
+  expect(JSON.parse(redactSecrets(json).text)).toEqual({ passphrase: "[REDACTED:assigned_secret]", after: "left intact" });
+  const unfinished = JSON.stringify({ content: "passphrase = 'blue meadow orange moon", after: "a 'neighbor'" });
+  expect(redactSecrets(unfinished).text).toBe(unfinished);
+  const short = 'password = "short value"; token = "blue\nmeadow orange moon"';
+  expect(redactSecrets(short).text).toBe(short);
+  const long = 'password = "blue ' + "word ".repeat(200000) + "\nnext();";
+  expect(redactSecrets(long).text.endsWith("\nnext();")).toBe(true);
+});

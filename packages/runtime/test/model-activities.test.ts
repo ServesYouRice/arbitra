@@ -253,3 +253,13 @@ it("splits a discovery unit when the local deadline expires", async () => {
   await expect(create().invoke({ ...request(), splitOnTimeLimit: true })).rejects.toMatchObject({ name: "ModelTimeLimitError" });
   expect(send).toHaveBeenCalledTimes(1);
 });
+
+it("masks all words in quoted source before dispatching a JSON discovery request", async () => {
+  const { create, send } = await fixture();
+  const content = JSON.stringify({ source: 'passphrase = "blue meadow orange moon"; keep();', path: "fixture.ts" });
+  await create().invoke({ ...request(), messages: [{ role: "user", content }] });
+  const body = JSON.stringify(send.mock.calls[0]?.[0].body);
+  expect(body).not.toMatch(/blue|meadow|orange|moon/u);
+  expect(body).toContain("[REDACTED:assigned_secret]");
+  expect(body).toContain("keep();");
+});

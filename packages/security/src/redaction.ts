@@ -1,4 +1,4 @@
-export const REDACTION_PATTERN_VERSION = "5" as const;
+export const REDACTION_PATTERN_VERSION = "6" as const;
 
 export type SecretKind =
   | "aws_access_key"
@@ -145,10 +145,66 @@ function privateKeyScope(text: string): number {
   return 0;
 }
 
+// Match only the opening delimiter here. A forward scan handles long or unfinished strings
+// without retrying a variable-length quoted expression at every possible end.
+const QUOTED_ASSIGNMENT = new RegExp(SECRET_WORD + String.raw`(?:\\*["'])?\s*[:=]\s*(\\*["'])`, "giu");
+
+/** JSON leaves single quotes alone but doubles each backslash before them. Track the
+ * surrounding double quotes once, including strings inside encoded JSON. */
+function singleQuoteWidth(text: string): (until: number) => number {
+  if (!/^\s*["[{]/u.test(text)) return () => 1;
+  let at = 0;
+  let width = 1;
+  return (until) => {
+    let slashes = 0;
+    for (; at < until; at += 1) {
+      if (text[at] === "\\") { slashes += 1; continue; }
+      if (text[at] === '"') {
+        if (slashes + 1 === width) width *= 2;
+        else if (slashes < width) width = slashes + 1;
+      }
+      slashes = 0;
+    }
+    return width;
+  };
+}
+
+function quotedEnd(text: string, start: number, opening: string, width: number): number | null {
+  const quote = opening.at(-1);
+  const depth = opening.length - 1;
+  let slashes = 0;
+  for (let at = start; at < text.length; at += 1) {
+    const char = text[at];
+    if (char === "\r" || char === "\n") return null;
+    if (char === "\\") { slashes += 1; continue; }
+    // A raw delimiter follows an even number of slashes. Each JSON encoding
+    // doubles the slashes and adds one before a double quote.
+    if (quote === "'" && char === '"' && slashes < width - 1) return null;
+    if (char === quote) {
+      if (slashes < depth) return null;
+      if ((slashes - depth) % (2 * width) === 0) return at - depth;
+    }
+    slashes = 0;
+  }
+  return null;
+}
+
 const MARKER = /^\[REDACTED:(?:aws_access_key|api_token|github_token|bearer_token|assigned_secret|private_key)\]$/u;
 
 export function redactSecrets(text: string): RedactionResult {
   const matches: Array<{ kind: SecretKind; start: number; end: number }> = [];
+  const widthAt = singleQuoteWidth(text);
+  const quoted = new RegExp(QUOTED_ASSIGNMENT);
+  for (let match = quoted.exec(text); match !== null; match = quoted.exec(text)) {
+    const opening = match[1];
+    if (opening === undefined || nameStart(text, match.index, 0) < 0) continue;
+    const start = quoted.lastIndex;
+    const width = opening === "'" ? widthAt(start) : opening.length;
+    const end = quotedEnd(text, start, opening, width);
+    if (end === null) continue;
+    quoted.lastIndex = end + opening.length;
+    if (end - start >= MINIMUM_SECRET && !MARKER.test(text.slice(start, end))) matches.push({ kind: "assigned_secret", start, end });
+  }
   for (const detector of DETECTORS) {
     const expression = new RegExp(detector.expression);
     // A key's BEGIN marker after the last END marker has no END, so the key scan stops there: each such BEGIN scanned
