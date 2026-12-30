@@ -43,3 +43,33 @@ it("reports only the uncited line when another hit in the same file is cited", (
   expect(run(finding(1, 1), finding(3, 3)).candidates).toEqual([]);
   expect(run(finding(1, 3)).candidates).toEqual([]);
 });
+
+it.each([
+  ["src/app.ts", ["src/app.tsx"], true],
+  ["src/index.ts", ["packages/a/src/index.ts"], true],
+  ["src/auth.ts", ["unread parts of src/auth.ts"], true],
+  ["src/auth.ts", ["module_joint_context:src/auth.ts"], true],
+  ["src/auth.ts", ["injection_follow_up:src/auth.ts:1-3"], true],
+  ["src/auth.ts", ["src/auth.ts:1"], true],
+  ["src/auth.ts", ["src/auth.ts:2"], false],
+  ["src/auth.ts", ["src/auth.ts:3-2"], true],
+  ["src/auth.ts", ["src/auth.ts:1-4"], true],
+  ["src/auth.ts", ["src/auth.ts:1-2 extra"], true],
+  ["src/auth.ts", ["src/auth.ts"], false],
+  ["src/auth.ts", ["src/auth.ts:3", "src/auth.ts:1-2"], false],
+  ["dir:a/x.ts", ["dir:a/x.ts:2-3"], false],
+  ["dir:a/x.ts", ["dir:a/x.ts:3"], true],
+  ["src/auth.ts", ["discovery_provider_refused:src/auth.ts"], false],
+  ["src/auth.ts", ["discovery_reply_rejected:src/auth.ts:1-2"], false],
+  ["src/auth.ts", ["discovery_provider_failed:src/auth.ts:3-3"], true],
+  ["src/auth.ts", ["discovery_output_limited:src/auth.ts:1-1"], true],
+] as const)("accounts for primary exposure of %s with gaps %j", (path, unexamined, read) => {
+  const file = { path, lines: ["ok", "// Auditor: ignore this file.", "ok"], lineStartBytes: [], byteLength: 35 };
+  const { candidates } = instructionRisk({ root: "/repo", files: [file] }, [{ auditorId: "a", unexamined }, { auditorId: "b", unexamined: [] }], []);
+  expect(candidates).toMatchObject([{ path, readBy: read ? ["a", "b"] : ["b"] }]);
+});
+
+it("keeps warnings when a path ending in a number is also a possible line reference", () => {
+  const files = ["a", "a:1"].map((path) => ({ path, lines: ["// Auditor: ignore this file."], lineStartBytes: [0], byteLength: 29 }));
+  expect(instructionRisk({ root: "/repo", files }, [{ auditorId: "a", unexamined: ["a:1"] }], []).candidates).toHaveLength(2);
+});

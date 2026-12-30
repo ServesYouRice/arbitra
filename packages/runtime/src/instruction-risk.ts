@@ -41,8 +41,7 @@ export function instructionRisk(snapshot: RepositorySnapshot, auditors: readonly
     flagged.push({ path: file.path, level: result.instructionRisk.level, matches: result.instructionRisk.affectedRanges.map(({ ruleId, level, reason, byteStart, byteEnd }) => ({ ruleId, level, reason, ...lineRange(starts, byteStart, byteEnd) })) });
   }
   const paths = snapshot.files.map(({ path }) => path);
-  const exposure = auditors.map(({ auditorId, unexamined }) => ({ auditorId, ranges: paths.filter((path) => !unexamined.some((surface) => surface.includes(path)))
-    .map((path) => ({ path, start: 0, end: lineStarts.get(path)?.at(-1) ?? 0 })) }));
+  const exposure = auditors.map(({ auditorId, unexamined }) => ({ auditorId, ranges: readRanges(lineStarts, unexamined) }));
   const citations = findings.map(({ sourceFindingId, locations }) => ({ sourceFindingId, citations: locations.flatMap(({ path, startLine, endLine }) => {
     const starts = lineStarts.get(path);
     return starts === undefined ? [] : [{ path, start: starts[startLine - 1] ?? 0, end: starts[endLine] ?? starts.at(-1) ?? 0 }];
@@ -52,6 +51,42 @@ export function instructionRisk(snapshot: RepositorySnapshot, auditors: readonly
     return Object.freeze({ ...candidate, lines: Object.freeze(candidate.affectedRanges.map(({ start, end }) => lineRange(starts, start, end))) });
   });
   return { report: Object.freeze({ scannerVersion: INJECTION_SCANNER_VERSION, filesScanned: snapshot.files.length, flagged: Object.freeze(flagged) }), candidates: Object.freeze(candidates) };
+}
+
+/** Subtract only unambiguous primary gaps. Follow-ups and joint context are additional passes. */
+function readRanges(lineStarts: ReadonlyMap<string, readonly number[]>, unexamined: readonly string[]) {
+  const gaps = new Map<string, { start: number; end: number }[]>();
+  for (const entry of unexamined) {
+    if (entry.startsWith("injection_follow_up:") || entry.startsWith("module_joint_context:")) continue;
+    const surface = entry.replace(/^discovery_(?:provider_refused|reply_rejected|provider_failed|output_limited|context_exceeded):/u, "");
+    if (surface !== entry && lineStarts.has(entry)) continue;
+    // Only consume a numeric suffix if the remaining path exists. A colon can be part of a filename.
+    const suffix = /:([1-9][0-9]*)(?:-([1-9][0-9]*))?$/u.exec(surface);
+    const base = suffix === null ? surface : surface.slice(0, suffix.index);
+    const partial = suffix !== null && lineStarts.has(base);
+    if (partial && lineStarts.has(surface)) continue;
+    const path = partial ? base : surface;
+    const starts = lineStarts.get(path);
+    if (starts === undefined) continue;
+    const first = partial ? Number(suffix[1]) : 1;
+    const last = partial ? Number(suffix[2] ?? suffix[1]) : starts.length - 1;
+    const start = starts[first - 1]; const end = starts[last];
+    if (first > last || start === undefined || end === undefined) continue;
+    const missing = gaps.get(path) ?? [];
+    missing.push({ start, end });
+    gaps.set(path, missing);
+  }
+  const ranges: { path: string; start: number; end: number }[] = [];
+  for (const [path, starts] of lineStarts) {
+    let start = 0;
+    for (const gap of (gaps.get(path) ?? []).sort((a, b) => a.start - b.start)) {
+      if (gap.start > start) ranges.push({ path, start, end: gap.start });
+      start = Math.max(start, gap.end);
+    }
+    const end = starts.at(-1) ?? 0;
+    if (start < end) ranges.push({ path, start, end });
+  }
+  return ranges;
 }
 
 /** The 1-based lines a byte range covers. */
