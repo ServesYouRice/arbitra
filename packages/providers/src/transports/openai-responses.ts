@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { encodeOpenAiArguments, parseOpenAiArguments, TransportError, type HttpClient, type TransportConfiguration, type TransportMessage, type TransportRequest, type TransportToolCall } from "../transport-contract.js";
-import { JsonProtocolTransport, assertOutputComplete, array, number, object, response, string, type ProtocolCodec } from "./json-transport.js";
+import { JsonProtocolTransport, assertOutputComplete, array, number, object, response, string, toolCallField, type ProtocolCodec } from "./json-transport.js";
 
 // Keep only positions for text and calls. Replay those from the redacted history,
 // and omit opaque items if their encrypted value or the answering route changed.
@@ -92,9 +92,10 @@ export const openAiResponsesCodec: ProtocolCodec = {
         if (encrypted) parts.push({ kind: "reasoning", item: value, fingerprint: fingerprint(request, encrypted) });
       }
       if (value["type"] === "function_call") {
-        parts.push({ kind: "call", id: string(value["call_id"]) ?? "" });
-        const raw = string(value["arguments"]) ?? "{}";
-        calls.push({ id: string(value["call_id"]) ?? "", name: string(value["name"]) ?? "", arguments: parseOpenAiArguments(raw) });
+        const id = toolCallField(value["call_id"], "call_id");
+        parts.push({ kind: "call", id });
+        const raw = toolCallField(value["arguments"], "arguments");
+        calls.push({ id, name: toolCallField(value["name"], "name"), arguments: parseOpenAiArguments(raw) });
       }
       if (value["type"] === "message") {
         for (const item of array(value["content"])) {

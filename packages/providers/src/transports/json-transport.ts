@@ -123,6 +123,12 @@ export function object(value: unknown, label: string): Record<string, unknown> {
 }
 export function array(value: unknown): readonly unknown[] { return Array.isArray(value) ? value : []; }
 export function string(value: unknown): string | null { return typeof value === "string" ? value : null; }
+export function toolCallField(value: unknown, field: "name" | "id" | "call_id" | "arguments"): string {
+  if (typeof value !== "string" || (field !== "arguments" && value.trim() === "")) {
+    throw new TransportError("MALFORMED_RESPONSE", `Invalid tool call field: ${field}`, false);
+  }
+  return value;
+}
 export function number(value: unknown): number | null { return typeof value === "number" && Number.isFinite(value) ? value : null; }
 
 function assertHttpSuccess(value: HttpResponse, credential: string): void {

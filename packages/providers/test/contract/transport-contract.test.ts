@@ -488,3 +488,28 @@ it("replays encrypted Responses items in order only on their original route", as
   await factory(OpenAiChatTransport)(fallback).send({ ...initial, messages }, signal());
   expect(JSON.stringify(fallback.requests[0]?.body)).not.toContain("opaque-");
 });
+
+describe.each(["chat", "responses"])("%s tool call fields", (kind) => {
+  const send = (fields: Record<string, unknown>) => {
+    const { id, ...fn } = fields;
+    const body = kind === "chat" ? { choices: [{ message: { tool_calls: [{ id, function: fn }] } }] }
+      : { output: [{ type: "function_call", call_id: id, ...fn }] };
+    return factory(kind === "chat" ? OpenAiChatTransport : OpenAiResponsesTransport)(new ScriptedHttpClient([http(200, body)])).send(request(), signal());
+  };
+  const valid = { id: "call", name: "lookup", arguments: "{}" };
+  it.each([
+    ["arguments", undefined], ["arguments", null], ["arguments", { value: "private-marker" }],
+    ["id", undefined], ["id", ""], ["id", "  "], ["id", 4],
+    ["name", undefined], ["name", ""], ["name", "  "], ["name", false],
+  ] as const)("rejects malformed %s (%j) before dispatch", async (field, value) => {
+    const fields: Record<string, unknown> = { ...valid, arguments: '{"q":"private-marker"}' };
+    if (value === undefined) delete fields[field];
+    else fields[field] = value;
+    const result = send(fields);
+    await expect(result).rejects.toMatchObject({ code: "MALFORMED_RESPONSE", retryable: false, message: expect.stringContaining(field) });
+    await expect(result).rejects.not.toThrow("private-marker");
+  });
+  it("accepts an empty object encoded as a string", async () => {
+    await expect(send(valid)).resolves.toMatchObject({ toolCalls: [{ id: "call", name: "lookup", arguments: {} }] });
+  });
+});

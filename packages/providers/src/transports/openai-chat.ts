@@ -1,5 +1,5 @@
 import { encodeOpenAiArguments, parseOpenAiArguments, type HttpClient, type TransportConfiguration } from "../transport-contract.js";
-import { JsonProtocolTransport, assertOutputComplete, array, number, object, response, string, type ProtocolCodec } from "./json-transport.js";
+import { JsonProtocolTransport, assertOutputComplete, array, number, object, response, string, toolCallField, type ProtocolCodec } from "./json-transport.js";
 
 const codec: ProtocolCodec = {
   id: "openai-chat", path: "chat/completions",
@@ -21,10 +21,10 @@ const codec: ProtocolCodec = {
     const text = string(message["content"]);
     const calls = array(message["tool_calls"]).map((item) => {
       const call = object(item, "tool call"); const fn = object(call["function"], "tool function");
-      const args = parseOpenAiArguments(string(fn["arguments"]) ?? "{}");
+      const args = parseOpenAiArguments(toolCallField(fn["arguments"], "arguments"));
       // Compatible services attach round-trip data here (Gemini: extra_content.google.thought_signature).
       const extra = call["extra_content"];
-      return { id: string(call["id"]) ?? "", name: string(fn["name"]) ?? "", arguments: args, ...(extra !== null && typeof extra === "object" ? { providerState: { extra_content: extra } } : {}) };
+      return { id: toolCallField(call["id"], "id"), name: toolCallField(fn["name"], "name"), arguments: args, ...(extra !== null && typeof extra === "object" ? { providerState: { extra_content: extra } } : {}) };
     });
     return response(request, { text, toolCalls: calls, refusal: string(message["refusal"]), usage: codec.usage(body),
       // Compatible services (observed live: Gemini's OpenAI endpoint, P13) send no x-request-id; the completion id is their identity.
