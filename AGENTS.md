@@ -10,8 +10,7 @@ and `docs/security.md` hold the decisions in force.
 
 ## Governing principle
 
-Set by the owner in the handbook (GitHub: `ServesYouRice/handbook`; read its `README.md`, `standards.md` and
-`projects/arbitra.md`):
+Set by the owner for all of their projects:
 
 - Build arbitra as a full-featured product with best practices and the right technology, not as a demo. Do not choose
   the cheap option now and defer the proper one "until needed".
