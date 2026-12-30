@@ -51,3 +51,10 @@ describe("the repository index every discovery unit carries", () => {
     expect(symbolsOf("min.js", [`var a=${"1,".repeat(100_000)}0;`])).toEqual(["a"]);
   });
 });
+
+it.each(["constructor", "toString", "__proto__", "src"])("serializes %s as its own directory without changing the prototype", (folder) => {
+  const index = repositoryIndex({ root: "fixture", files: [fileOf(folder + "/b.ts", ["export const b = 1;"]), fileOf("README.md", ["hello"]), fileOf(folder + "/a.ts", ["// a"])] });
+  expect(Object.getPrototypeOf(index?.directories ?? {})).toBe(Object.prototype);
+  expect(Object.hasOwn(index?.directories ?? {}, folder)).toBe(true);
+  expect(JSON.stringify(index?.directories)).toBe(`{".":["README.md 1"],"${folder}":["a.ts 1","b.ts 1: b"]}`);
+});

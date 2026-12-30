@@ -770,3 +770,15 @@ it("keeps findings from another line after an irreducible output limit", async (
     expect(spent).toHaveLength(3);
   }
 });
+
+it("sends and saves directory names shared with Object.prototype in the discovery index", async () => {
+  const { store } = await setup([]);
+  const { activities, calls } = scripted(() => []);
+  const folders = ["__proto__", "constructor", "toString"];
+  const files = folders.map((folder) => fileOf(folder + "/a.ts", ["// a"]));
+  await discoverWithModel({ auditorId: "auditor-a", modelProfileId: "model", snapshot: { root: "fixture", files }, activities, store, signal: new AbortController().signal });
+  const saved = await artifact(store, "discovery-index-auditor-a") as { json: string };
+  const sent = calls[0]?.payload as Payload & { repositoryIndex: { directories: Record<string, string[]> } };
+  expect(JSON.stringify(sent.repositoryIndex)).toBe(saved.json);
+  expect(Object.keys(sent.repositoryIndex.directories)).toEqual(folders);
+});

@@ -46,9 +46,14 @@ export function repositoryIndex(snapshot: RepositorySnapshot, maximumBytes = REP
   };
   const shown = files.map(() => 0);
   const build = (count = files.length): RepositoryIndex => {
-    const directories: Record<string, string[]> = {};
-    for (let index = 0; index < count; index += 1) (directories[posix.dirname(files[index]?.path ?? "")] ??= []).push(entry(index, shown[index] ?? 0));
-    return { format: FORMAT, directories, ...(count < files.length ? { omittedFiles: files.length - count } : {}) };
+    const directories = new Map<string, string[]>();
+    for (let index = 0; index < count; index += 1) {
+      const directory = posix.dirname(files[index]?.path ?? "");
+      const entries = directories.get(directory) ?? [];
+      entries.push(entry(index, shown[index] ?? 0));
+      directories.set(directory, entries);
+    }
+    return { format: FORMAT, directories: Object.fromEntries(directories), ...(count < files.length ? { omittedFiles: files.length - count } : {}) };
   };
   const size = (index: RepositoryIndex) => Buffer.byteLength(JSON.stringify(index));
   let total = size(build());
