@@ -366,3 +366,27 @@ describe("CLI commands", () => {
     expect(calls).toEqual([["run-1", "checkout"], ["run-1", "stale"]]);
   });
 });
+
+it.each([
+  ["workflow", "bad", "USAGE: workflow list"],
+  ["audit", "--module", "missing_value:--module"],
+  ["batches", "", "USAGE: batches"],
+  ["status", "run-1", "journal unavailable"],
+  ["validate", "broken.json", "Invalid JSON"],
+] as const)("prints the %s failure message on stderr and preserves JSON", async (command, argument, message) => {
+  const core = new FakeWorkflowCore();
+  core.status = async () => { throw new Error("journal unavailable"); };
+  core.validate = async () => ({ disposition: "failed", reasons: ["invalid_configuration"], value: { valid: false, message: "Invalid JSON" } });
+  const argv = argument ? [command, argument] : [command];
+  const human = captureIo();
+  const json = captureIo();
+  const failure = await runCli(argv, core, human.io);
+  const machine = await runCli([...argv, "--json"], core, json.io);
+  const [exit, gateStatus, reason] = command === "validate" ? [1, "failed", "invalid_configuration"] : [2, "system_failure", "core_command_failed"];
+  expect(machine).toEqual(failure);
+  expect(JSON.parse(json.stdout.join(""))).toEqual({ schemaVersion: 1, command, ok: false, policy: { exit, gateStatus, reasons: [reason] },
+    result: { ...(command === "validate" ? { valid: false } : {}), message: expect.stringContaining(message) } });
+  expect(json.stderr).toEqual([]);
+  expect(human.stdout).toEqual([]);
+  expect(human.stderr.join("")).toContain(`${command}: ${gateStatus} (reasons: ${reason})\n${message}`);
+});

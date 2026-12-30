@@ -49,7 +49,10 @@ export function renderHuman(output: CliJsonOutput): string {
   if (execution !== null && typeof execution["auditors"] === "string" && typeof execution["modelAudit"] === "string") {
     return [`${output.command}: ${output.policy.gateStatus} (reasons: ${reasons})`, `ran: ${execution["auditors"]}, no model call. For a model audit: ${execution["modelAudit"]}`].join("\n");
   }
-  return `${output.command}: ${output.policy.gateStatus} (reasons: ${reasons})`;
+  const status = `${output.command}: ${output.policy.gateStatus} (reasons: ${reasons})`;
+  const message = isRecord(output.result) ? output.result["message"] : undefined;
+  return output.policy.gateStatus !== "passed" && typeof message === "string" && message.trim() !== ""
+    ? `${status}\n${message}` : status;
 }
 
 interface PreflightResult {
