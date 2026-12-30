@@ -1,4 +1,4 @@
-import { encodeOpenAiArguments, parseOpenAiArguments, type HttpClient, type TransportConfiguration } from "../transport-contract.js";
+import { encodeOpenAiArguments, parseOpenAiArguments, TransportError, type HttpClient, type TransportConfiguration } from "../transport-contract.js";
 import { JsonProtocolTransport, assertOutputComplete, array, number, object, response, string, toolCallField, type ProtocolCodec } from "./json-transport.js";
 
 const codec: ProtocolCodec = {
@@ -17,6 +17,14 @@ const codec: ProtocolCodec = {
     const root = object(body, "openai-chat response");
     const choice = object(array(root["choices"])[0], "choice");
     assertOutputComplete(choice["finish_reason"] === "length");
+    // A bare error has no retryable server or rate-limit classification.
+    if (choice["finish_reason"] === "error") throw new TransportError("HTTP", "Chat completion failed", false);
+    if (choice["finish_reason"] === "content_filter") {
+      // Filtered output can contain partial tool calls. Never parse or dispatch them.
+      const refusal = string(object(choice["message"] ?? {}, "message")["refusal"]);
+      return response(request, { refusal: refusal?.trim() ? refusal : "content_filter", usage: codec.usage(body),
+        requestId: headers["x-request-id"] ?? string(root["id"]) ?? null });
+    }
     const message = object(choice["message"], "message");
     const text = string(message["content"]);
     const calls = array(message["tool_calls"]).map((item) => {

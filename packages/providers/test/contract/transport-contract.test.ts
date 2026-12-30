@@ -513,3 +513,22 @@ describe.each(["chat", "responses"])("%s tool call fields", (kind) => {
     await expect(send(valid)).resolves.toMatchObject({ toolCalls: [{ id: "call", name: "lookup", arguments: {} }] });
   });
 });
+
+describe("Chat completion finish reasons", () => {
+  const send = (finish_reason: string | undefined, message: Record<string, unknown>) => {
+    const client = new ScriptedHttpClient([http(200, { id: "run", choices: [{ finish_reason, message }], usage: { prompt_tokens: 3, completion_tokens: 7 } })]);
+    return factory(OpenAiChatTransport)(client).send({ ...request(), responseSchema: { type: "object" } }, signal());
+  };
+  it.each([null, '{"partial":', '{"valid":true}'])("refuses filtered content %j without parsing it", async (content) => {
+    await expect(send("content_filter", { content })).resolves.toMatchObject({ refusal: "content_filter", text: null, structured: null, toolCalls: [], usage: { inputTokens: 3, outputTokens: 7 } });
+  });
+  it("preserves the refusal and discards partial calls before validation", async () => {
+    await expect(send("content_filter", { refusal: "blocked", tool_calls: [{ id: "a", function: {} }] })).resolves.toMatchObject({ refusal: "blocked", toolCalls: [] });
+  });
+  it("fails an explicit provider error even when the content parses", async () => {
+    await expect(send("error", { content: "{}" })).rejects.toMatchObject({ code: "HTTP", retryable: false, usage: { outputTokens: 7 } });
+  });
+  it.each([undefined, "custom", "stop", "function_call", "tool_calls"])("keeps compatible finish reason %s", async (reason) => {
+    await expect(send(reason, { content: "{}" })).resolves.toMatchObject({ structured: {}, refusal: null });
+  });
+});

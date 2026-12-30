@@ -220,3 +220,18 @@ describe("prompt-JSON replies", () => {
     expect(() => parsePromptJson('{"a":1,}}')).toThrow("MODEL_ACTIVITY_INVALID_JSON");
   });
 });
+
+it("refuses filtered Chat before accepting partial JSON or dispatching tool calls", async () => {
+  const { store, config, send, client } = await fixture();
+  const execution = config.workflow["modelExecution"] as { endpoints: Record<string, unknown>[] };
+  const chat = runConfigSchema.parse({ ...config, models: { "auditor-a": { ...config.models["auditor-a"], transport: "openai-chat" } },
+    workflow: { modelExecution: { ...execution, endpoints: [{ ...execution.endpoints[0], transport: "openai-chat" }] } } });
+  send.mockResolvedValue({ status: 200, headers: {}, body: { choices: [{ finish_reason: "content_filter", message: {
+    content: '{"answer":"partial"}', tool_calls: [{ id: "a", function: { name: "lookup", arguments: "{}" } }],
+  } }], usage: { prompt_tokens: 2, completion_tokens: 3 } } });
+  const activities = new ModelActivities(store, chat, client);
+  await expect(activities.invoke(request())).rejects.toThrow("MODEL_ACTIVITY_REFUSED");
+  expect(send).toHaveBeenCalledTimes(1);
+  const budget = (await store.listArtifacts()).filter(({ kind }) => kind === "model-token-budget").at(-1);
+  expect(JSON.parse((await store.readArtifact(budget?.artifactId ?? "")).content)).toMatchObject({ reservations: [{ usage: { inputTokens: 2, outputTokens: 3 } }] });
+});
