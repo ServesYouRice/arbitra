@@ -97,3 +97,22 @@ describe("the short problem report", () => {
       "model calls: 3 · 3 failed", "  verification error ProviderInvocationFailure × 2", "  another stage error Error CLI_MODEL_UNAVAILABLE × 1"]);
   });
 });
+
+it("counts missing input, output and cache measurements independently in printed totals and means", async () => {
+  const trace = (id: string, inputTokens: number | null, outputTokens: number | null, cacheReadTokens: number | null) => ({
+    activityId: `verification/${id}/turn-0`, nodeId: "verification", outcome: "success", durationMs: 60_000,
+    tokenUsage: { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens: null },
+  });
+  const report = async (traces: ReturnType<typeof trace>[]) => (await runReport({
+    ...orchestrator([]), modelTraces: async () => traces,
+  } as unknown as Orchestrator, "run-1", null, "test")).split("\n");
+  const mixed = await report([trace("a", 900, null, 0), trace("b", null, 100, 400), trace("c", 100, 0, null)]);
+  expect(mixed).toContain("  verification: 3 calls · 0 failed · 3 call-minutes · 1100 tokens (1 of 3 missing input, 1 of 3 missing output)");
+  expect(mixed).toContain("  first call of a question: 500 tokens in (1 of 3 missing), 200 read from the cache (1 of 3 missing), unknown written to it");
+  const none = await report([trace("a", null, null, null)]);
+  expect(none).toContain("  verification: 1 calls · 0 failed · 1 call-minutes · tokens not recorded");
+  expect(none).toContain("  first call of a question: tokens not recorded");
+  const zero = await report([trace("a", 0, 0, 0)]);
+  expect(zero).toContain("  verification: 1 calls · 0 failed · 1 call-minutes · 0 tokens");
+  expect(zero).toContain("  first call of a question: 0 tokens in, 0 read from the cache, unknown written to it");
+});
