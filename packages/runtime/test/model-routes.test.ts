@@ -805,3 +805,37 @@ it("counts incremental dispatches across a left-out finder, a cost pause and a r
   expect((await incrementalReport(raised.store))?.savedWork.modelCalls.made).toBe(2);
   expect(f.send.mock.calls.length + raised.send.mock.calls.length).toBe(2);
 });
+
+it.each([
+  { count: 2, fits: false, cycle: true },
+  { count: 3, fits: false, cycle: true },
+  { count: 3, fits: true, cycle: true },
+  { count: 3, fits: true, cycle: false },
+])("settles capped fallback admission with $count profiles, fits=$fits, cycle=$cycle", async ({ count, fits, cycle }) => {
+  const f = await fixture();
+  const ids = ["opus-api", "second-api", "third-api"].slice(0, count);
+  const target = fits ? ids.at(-1) : null;
+  const execution = providerExecutionSchema.parse({
+    ...providerExecutionSchema.parse(f.config.workflow["modelExecution"]),
+    modelEndpoints: Object.fromEntries(ids.map((id) => [id, "anthropic-api"])),
+    maximumCostUsd: Object.fromEntries(ids.map((id) => [id, id === target ? 10 : 0.000001])),
+    fallbacks: Object.fromEntries(ids.slice(0, cycle ? count : count - 1).map((id, i) => [id, ids[(i + 1) % count]])),
+  });
+  const config = runConfigSchema.parse({ ...f.config, models: Object.fromEntries(ids.map((id) => [id, f.config.models["opus-api"]])),
+    workflow: { ...f.config.workflow, modelExecution: execution } });
+  // Bound the traversal itself: a promise loop can starve a timeout.
+  let lookups = 0;
+  const fallbacks = new Proxy(execution.fallbacks ?? {}, { get(map, key) {
+    if (++lookups > 32) throw new Error("FALLBACK_TRAVERSAL_DID_NOT_SETTLE");
+    return Reflect.get(map, key);
+  } });
+  const routes = new ModelRoutes(f.store, config, { ...execution, fallbacks });
+  const admission = routes.admit("opus-api", undefined, { inputTokens: 1000, outputTokens: 10 });
+  if (fits) expect((await admission).route).toBe(target);
+  else await expect(admission).rejects.toBeInstanceOf(ProviderBudgetSuspendedError);
+  expect((await routes.state()).switches.map(({ to }) => to)).toEqual(ids.filter((id) => id !== target).map(() => target));
+  const call = new ModelActivities(f.store, config, f.options).invoke(request("planner/capped"));
+  if (fits) await expect(call).resolves.toEqual({ answer: "api:planner/capped" });
+  else await expect(call).rejects.toBeInstanceOf(ProviderBudgetSuspendedError);
+  expect(f.send).toHaveBeenCalledTimes(fits ? 1 : 0);
+});

@@ -211,10 +211,10 @@ export class ModelRoutes {
       if (seen.has(current)) return null;
       seen.add(current);
       const call = estimate === undefined ? 0 : this.#bound(current, estimate);
-      const out = (await this.#load()).out[current];
-      if (out === undefined && this.#capReached(current, call)) await this.#capOut(current, effort, estimate);
       const now = (await this.#load()).out[current];
-      if (now === undefined) return current;
+      // A nested search has already visited its target. Return it directly
+      // rather than walking the same chain again after recording the switch.
+      if (now === undefined) return this.#capReached(current, call) ? this.#capOut(current, effort, estimate, seen) : current;
       const back = now.reason === "usage_limit" && now.until !== null && this.now() >= Date.parse(now.until) || now.reason === "cost_cap" && !this.#capReached(current, call);
       if (back) {
         // A preliminary route check cannot tell whether the next request fits.
@@ -232,11 +232,12 @@ export class ModelRoutes {
   }
 
   /** The profile has met its cap: its work goes to its fallback, or nowhere and the run pauses at its next call. */
-  async #capOut(profile: string, effort?: string, estimate?: CallEstimate): Promise<void> {
+  async #capOut(profile: string, effort?: string, estimate?: CallEstimate, seen = new Set([profile])): Promise<string | null> {
     const next = this.execution.fallbacks?.[profile];
-    const target = next === undefined ? null : await this.#reachable(next, new Set([profile]), effort, estimate);
+    const target = next === undefined ? null : await this.#reachable(next, seen, effort, estimate);
     const capUsd = this.execution.maximumCostUsd?.[profile] ?? 0;
     await this.#switch(profile, target, { reason: "cost_cap", until: null, capUsd }, effort, `$${capUsd.toFixed(2)} cap`);
+    return target;
   }
 
   async #switch(from: string, to: string | null, out: Out, effort: string | undefined, detail: string): Promise<void> {
