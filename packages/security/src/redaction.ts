@@ -314,3 +314,18 @@ export function maskPrivateKeyBlocks(text: string): string {
 export function assembleRedactedContext(parts: readonly string[]): RedactionResult {
   return redactSecrets(parts.join("\n"));
 }
+
+/** Redact before slicing a source file. Keep each line break in a multi-line match so
+ * citations and windows still refer to the original lines, including mixed endings. */
+export function redactSourceLines(text: string): readonly string[] {
+  const { redactions } = redactSecrets(text);
+  if (redactions.length === 0) return text.split("\n");
+  let result = "";
+  let from = 0;
+  for (const { start, end, replacement } of redactions) {
+    result += text.slice(from, start) + replacement;
+    for (const [lineBreak] of text.slice(start, end).matchAll(/\r?\n/gu)) result += lineBreak + replacement;
+    from = end;
+  }
+  return (result + text.slice(from)).split("\n");
+}

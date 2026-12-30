@@ -1,4 +1,5 @@
 import { mkdtemp, rm } from "node:fs/promises";
+import { splitSourceText } from "../src/repository.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -697,4 +698,26 @@ describe("independent model discovery", () => {
       expect(spent).toHaveLength(1);
     }
   });
+});
+
+it.each(["\n", "\r\n"])("masks a split assignment before numbering discovery windows (%j)", async (ending) => {
+  const root = await mkdtemp(join(tmpdir(), "arbitra-split-secret-"));
+  directories.push(root);
+  const store = new RunStore(root, "split-assignment");
+  const source = ["// start", "const API_SECRET =", '  "blue meadow orange moon";', "// rest", "let x;", "x = 2;", "const value = null;", "export { x };"];
+  const text = source.join(ending);
+  const big = { path: "big.ts", ...splitSourceText(text), byteLength: Buffer.byteLength(text) };
+  const files = [big, fileOf("small.ts", ["export const y = 2;"])];
+  const { activities, spent } = ceilinged(({ files: supplied }) => (supplied[0]?.lines.length ?? 0) > 4);
+  const findings = await discoverWithModel({ auditorId: "auditor-a", modelProfileId: "model", snapshot: { root: "fixture", files },
+    activities: { ...activities, estimateInitialTokens: () => 1 }, store, signal: new AbortController().signal, maximumInputTokens: big.byteLength });
+  const windows = spent.flatMap(({ payload }) => payload.files.filter(({ path }) => path === "big.ts").map(({ lines }) => lines));
+  expect(windows.some((lines) => lines[0]?.line === 3)).toBe(true);
+  expect(windows[0]?.map(({ line }) => line)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  expect(findings.map(({ locations }) => locations[0]?.startLine)).toEqual([7]);
+  expect(big.lines).toEqual(source);
+  expect(JSON.stringify(spent)).not.toMatch(/blue|meadow|orange|moon/u);
+  for (const lines of windows) for (const { line, text: sent } of lines) {
+    expect(sent).toBe(line === 3 ? '  "[REDACTED:assigned_secret]";' : source[line - 1]);
+  }
 });

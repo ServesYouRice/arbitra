@@ -1,6 +1,6 @@
 import type { SourceFinding } from "@arbitra/schemas/finding.js";
 import { modelDiscoveryResultSchema } from "@arbitra/schemas/model-results.js";
-import { redactSecrets } from "@arbitra/security/redaction";
+import { redactSourceLines } from "@arbitra/security/redaction";
 import { validateFindings, type RejectionStore, type ValidationResult } from "@arbitra/workflow/nodes/validate-findings.js";
 import type { RunConfig, RunScope } from "@arbitra/schemas/config.js";
 import { FINDER_LEFT_OUT, type ModelActivities, type ModelActivityRequest, type ReadingPolicy } from "./model-activities.js";
@@ -252,7 +252,7 @@ export async function groundFindings<F extends SourceFinding>(options: { readonl
       const file = byPath.get(location.path);
       // In normal form C, as the prompt compiler showed the source: a file holding "e" and a combining accent would
       // otherwise refuse an exact copy of the composed "é" the model read.
-      return file !== undefined && redactSecrets(file.lines.slice(location.startLine - 1, location.endLine).join("\n")).text.normalize("NFC").includes(text.normalize("NFC"));
+      return file !== undefined && maskedLines(file.lines).slice(location.startLine - 1, location.endLine).join("\n").normalize("NFC").includes(text.normalize("NFC"));
     };
     // The frame shows `<`, `>` and `&` as entities; a quotation copied as shown is taken as the source holds it.
     // Observed live (P20 pilot): such quotations were refused, and auditors learned to leave those lines out.
@@ -788,6 +788,16 @@ function alsoReadRules(kinds: RunScope["alsoRead"]): string[] {
   return [...(kinds?.includes("configuration") === true ? [CONFIGURATION_RULE] : []), ...(kinds?.includes("documentation") === true ? [DOCUMENTATION_RULE] : [])];
 }
 
+// Every window and sizing probe shares the immutable snapshot line array.
+const maskedFiles = new WeakMap<readonly string[], readonly string[]>();
+function maskedLines(lines: readonly string[]): readonly string[] {
+  const cached = maskedFiles.get(lines);
+  if (cached !== undefined) return cached;
+  const masked = lines.length === 0 ? [] : redactSourceLines(lines.join("\n"));
+  maskedFiles.set(lines, masked);
+  return masked;
+}
+
 function discoveryRequest(options: ScopeOptions): ModelActivityRequest<ReturnType<typeof modelDiscoveryResultSchema.parse>> {
   const { auditorId, modelProfileId, snapshot, signal } = options;
   const artifactAuditorId = options.scopeId === undefined ? auditorId : `${auditorId}/${options.scopeId}`;
@@ -795,7 +805,8 @@ function discoveryRequest(options: ScopeOptions): ModelActivityRequest<ReturnTyp
   const reported = options.reportedInstructionShapedText;
   // Windows keep original line numbers, so cited evidence validates against the whole file.
   const files = snapshot.files.map((file) => ({ path: file.path, ...(window === undefined ? {} : { lineWindow: { startLine: window.startLine, endLine: window.endLine, totalLines: file.lines.length } }),
-    lines: file.lines.map((text, index) => ({ line: index + 1, text })).filter(({ line }) => window === undefined || line >= window.startLine && line <= window.endLine).map(({ line, text }) => ({ line, text: redactSecrets(text).text })) }));
+    lines: maskedLines(file.lines).slice((window?.startLine ?? 1) - 1, window?.endLine)
+      .map((text, index) => ({ line: (window?.startLine ?? 1) + index, text })) }));
   const index = options.repository.index;
   const reading = readingPolicy(options);
   const instructions = options.repository.instructions ?? null;

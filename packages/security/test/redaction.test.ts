@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import { describe, expect, it } from "vitest";
 
-import { assembleRedactedContext, maskPrivateKeyBlocks, redactNamedValue, redactSecrets } from "../src/redaction.js";
+import { assembleRedactedContext, maskPrivateKeyBlocks, redactSourceLines, redactNamedValue, redactSecrets } from "../src/redaction.js";
 
 describe("secret redaction", () => {
   it("redacts credentials and records only their locations and kinds", () => {
@@ -231,4 +231,10 @@ it("preserves adjacent JSON fields, short values and raw line breaks", () => {
   expect(redactSecrets(short).text).toBe(short);
   const long = 'password = "blue ' + "word ".repeat(200000) + "\nnext();";
   expect(redactSecrets(long).text.endsWith("\nnext();")).toBe(true);
+});
+
+it("retains every source line and carriage return across a masked block", () => {
+  const key = ["-----BEGIN PRIVATE KEY-----", "placeholder", "-----END PRIVATE KEY-----"];
+  const source = [...key, "const API_SECRET =", '"blue meadow orange moon";', "end();", ""].join("\r\n");
+  expect(redactSourceLines(source)).toEqual([...key.map(() => "[REDACTED:private_key]\r"), "const API_SECRET =\r", '"[REDACTED:assigned_secret]";\r', "end();\r", ""]);
 });
