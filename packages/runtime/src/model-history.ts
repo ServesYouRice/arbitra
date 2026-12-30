@@ -30,7 +30,10 @@ export async function boundModelHistory(initial: readonly TransportMessage[], hi
   const marker = (ref: string, count: number): TransportMessage => ({ role: "user", content: frameUntrusted(JSON.stringify({ archivedToolMessages: count, artifact: ref, instruction: keepsReads ? `${ARCHIVED} ${ARCHIVED_COUNTS_AS_READ}` : ARCHIVED }), { sourceId: "tool-history-archive" }) });
   for (const end of boundaries) {
     if (!fits([...initial, marker("x".repeat(160), end), ...history.slice(end)])) continue;
-    const archiveRef = await archive(JSON.stringify(history.slice(0, end)));
+    // Tool archives can be read back as text. Keep opaque replay state out of them.
+    const archiveRef = await archive(JSON.stringify(history.slice(0, end).map((message) => message.toolCalls === undefined ? message : {
+      ...message, toolCalls: message.toolCalls.map(({ id, name, arguments: args }) => ({ id, name, arguments: args })),
+    })));
     const messages = [...initial, marker(archiveRef, end), ...history.slice(end)];
     if (!fits(messages)) throw new Error("MODEL_HISTORY_REFERENCE_LIMIT_EXCEEDED");
     // Marked after it was measured, as a shared start is.

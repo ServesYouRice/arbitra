@@ -38,6 +38,8 @@ export interface TransportRequest {
   readonly continuation?: string;
   /** Whether the provider must retain this response for a later turn. */
   readonly continuationEnabled?: boolean;
+  /** Local route identity for opaque Responses items. Never sent as a request field. */
+  readonly responseScope?: string;
 }
 export interface TransportUsage {
   /** Total input tokens, including cached reads/writes when reported separately. */

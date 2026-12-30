@@ -71,7 +71,7 @@ const perFile = (model: ModelHarness) => ({ invoke: <T>(request: ModelActivityRe
 const protocolAt = (version: string) => new ProtocolRegistry(bundledProtocolControlPlane()).resolve("production-audit", version);
 
 describe("a run pinned to production-audit 2.0.0", () => {
-  it("sends byte for byte the requests it sent, and keeps every activity's identity", async () => {
+  it("preserves pinned request bytes and activity identities apart from explicit Responses storage and include fields", async () => {
     const { store, requests, model } = await harness(({ toolOutputs }) => toolOutputs.length === 0 ? calling({ name: "repo_read_file", arguments: { path: "server/rooms.ts" } }, { name: "repo_search", arguments: { query: "deleteRoom" } }) : answer(), undefined, SAVED_QUIRKS);
     await discoverWithModel({ auditorId: "auditor-a", modelProfileId: "auditor-a", snapshot: repository, activities: perFile(model), store, signal: new AbortController().signal, maximumInputTokens: 15_000, protocol: await protocolAt("2.0.0") });
     const artifacts = await store.listArtifacts();
@@ -83,7 +83,13 @@ describe("a run pinned to production-audit 2.0.0", () => {
     // Computed on the build before the reading tools (4a55818). When a change makes these differ, a run pinned to 2.0.0
     // can no longer resume or be replayed: put the change behind DISCOVERY_READS_BY_NAME_FROM instead of updating them.
     // Git checks the protocol's files out with CRLF line ends on Windows, so what is sent differs by platform.
-    const bodies = requests.map(({ body }) => body);
+    // Verify the Responses transport policy independently of the pinned discovery payload.
+    const bodies = requests.map(({ body }) => {
+      const { store, include, ...pinned } = body as Record<string, unknown>;
+      expect(store).toBe(false);
+      expect(include).toEqual(pinned["reasoning"] === undefined ? undefined : ["reasoning.encrypted_content"]);
+      return pinned;
+    });
     const checkedOutWithCrlf = /\\+r\\+n/u.test(JSON.stringify(bodies));
     expect([digest(bodies), digest(identities.sort((a, b) => String(a[0]).localeCompare(String(b[0]))))]).toEqual(checkedOutWithCrlf
       ? ["1da4cb5890c2cecb2096e8453943e6d6f9bd1de46e1eb593b2bc38c735bb715a", "51f4cdff103218de25d0879a3ba6569fe5dbf891b20be2283ce6d23d69b4ac6a"]

@@ -517,3 +517,24 @@ it("returns a bad argument error by call ID without running the invalid tool", a
     expect(body.input.find((entry) => entry.type === "function_call" && entry.call_id === "bad")?.arguments).toBe("{}");
   } finally { execute.mockRestore(); }
 });
+
+it.each([0, 3000])("keeps encrypted Responses state with its tool exchange under compaction, history size %i", async (size) => {
+  const { create, requests, send } = await setup(2, size);
+  const reasoning = { type: "reasoning", id: "rs_1", encrypted_content: "fixture-opaque", summary: [] };
+  const call = { type: "function_call", call_id: "call-1", name: "repo_read_file", arguments: '{"path":"a.ts"}' };
+  send.mockImplementationOnce(async (value) => {
+    requests.push(value);
+    return { status: 200, headers: {}, body: { output_text: "x".repeat(size), output: [reasoning, call], usage: { input_tokens: 10, output_tokens: 10 } } };
+  });
+  const input = { ...request(), effort: "high" as const };
+  expect(await create().invoke(input)).toEqual({ answer: "ok" });
+  const body = requests[1]?.body as { input: { type?: string }[] };
+  if (size) {
+    expect(JSON.stringify(body)).toContain("archivedToolMessages");
+    expect(JSON.stringify(body)).not.toContain("fixture-opaque");
+  } else {
+    expect(body.input.slice(-3)).toEqual([reasoning, call, expect.objectContaining({ type: "function_call_output", call_id: "call-1" })]);
+  }
+  expect(await create().invoke(input)).toEqual({ answer: "ok" });
+  expect(requests).toHaveLength(2);
+});

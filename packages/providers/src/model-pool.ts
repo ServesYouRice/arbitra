@@ -116,7 +116,9 @@ export class ModelPool {
     if (request.responseSchema !== undefined && !profile.supports.structuredOutput) throw new Error("MODEL_STRUCTURED_OUTPUT_NOT_SUPPORTED");
     const effort = invocation.effort === undefined ? null : resolveEffort(profile, invocation.effort);
     const binding = this.registry.binding(model.endpointId);
-    const prepared: TransportRequest = { ...request, modelId: profile.modelId, ...(effort === null ? {} : { effortParams: effort.params }) };
+    const prepared: TransportRequest = { ...request, modelId: profile.modelId,
+      ...(binding.transport === "openai-responses" ? { responseScope: JSON.stringify([binding.id, binding.providerId]) } : {}),
+      ...(effort === null ? {} : { effortParams: effort.params }) };
     return { model, profile, effort, binding, prepared };
   }
 }

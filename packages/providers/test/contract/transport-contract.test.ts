@@ -459,3 +459,32 @@ it.each(["chat", "responses"])("keeps %s text and sibling calls beside invalid J
   expect(wire.match(/"id-2"/gu)).toHaveLength(2);
   expect(wire).toContain("INVALID_ARGUMENTS");
 });
+
+it("replays encrypted Responses items in order only on their original route", async () => {
+  const first = { type: "reasoning", id: "rs_1", summary: [], encrypted_content: "opaque-one" };
+  const second = { ...first, id: "rs_2", encrypted_content: "opaque-two" };
+  const call = (call_id: string) => ({ type: "function_call", call_id, name: "lookup", arguments: "{}" });
+  const output = [first, call("a"), second, call("b")];
+  const client = new ScriptedHttpClient([http(200, { output: [...output, { type: "reasoning", id: "no-ciphertext", summary: [] }] }),
+    http(200, responsesBody("success")), http(200, responsesBody("success")), http(200, responsesBody("success"))]);
+  const transport = factory(OpenAiResponsesTransport)(client);
+  const initial = { modelId: "fixture-model", messages: request().messages, maximumOutputTokens: 100, responseScope: "one" };
+  const turn = await transport.send({ ...initial, effortParams: { effort: "high" } }, signal());
+  const results = ["a", "b"].map((toolCallId) => ({ role: "tool" as const, content: "ok", toolCallId }));
+  const messages = [{ role: "assistant" as const, content: "", toolCalls: turn.toolCalls }, ...results];
+  await transport.send({ ...initial, messages }, signal());
+  const wire = client.requests[1]?.body as { input: unknown[] };
+  expect(wire.input).toEqual([...output, ...results.map(({ toolCallId }) => ({ type: "function_call_output", call_id: toolCallId, output: "ok" }))]);
+  expect(client.requests[0]?.body).toMatchObject({ store: false, include: ["reasoning.encrypted_content"] });
+  expect(wire).not.toHaveProperty("include");
+  await transport.send({ ...initial, responseScope: "two", messages }, signal());
+  expect(JSON.stringify(client.requests[2]?.body)).not.toContain("opaque-");
+  await transport.send({ ...initial, messages: JSON.parse(JSON.stringify(messages).replace("opaque-one", "changed")) }, signal());
+  expect(JSON.stringify(client.requests[3]?.body)).not.toContain("changed");
+  const other = new ScriptedHttpClient([http(200, responsesBody("success"))]);
+  await new OpenAiResponsesTransport({ endpoint: "https://other.example", apiKeyEnv: "OTHER" }, other, () => "fixture").send({ ...initial, messages }, signal());
+  expect(JSON.stringify(other.requests[0]?.body)).not.toContain("opaque-");
+  const fallback = new ScriptedHttpClient([http(200, chatBody("success"))]);
+  await factory(OpenAiChatTransport)(fallback).send({ ...initial, messages }, signal());
+  expect(JSON.stringify(fallback.requests[0]?.body)).not.toContain("opaque-");
+});
