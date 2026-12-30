@@ -1,3 +1,4 @@
+import { CONFIG_DEPTH_MESSAGE, excessiveConfigDepth } from "@arbitra/schemas/workflow-graphs.js";
 import { isContextMode, isContextTrust } from "./context-policy.js";
 import type { WorkflowEdge } from "./edge-contracts.js";
 import { isNodeKind } from "./node-kinds.js";
@@ -116,6 +117,8 @@ function validateNode(value: unknown, index: number, diagnostics: Diagnostic[]):
   }
   if ("config" in value && !isRecord(value.config)) {
     diagnostics.push({ path: `${path}.config`, message: "Expected a JSON object." });
+  } else if ("config" in value && excessiveConfigDepth(value.config) !== undefined) {
+    diagnostics.push({ path: `${path}.config`, message: CONFIG_DEPTH_MESSAGE });
   } else if ("config" in value && !isJsonValue(value.config)) {
     diagnostics.push({ path: `${path}.config`, message: "Configuration must contain only JSON values." });
   }

@@ -40,6 +40,14 @@ describe("workflow graph routes", () => {
         edges: [...template.edges.filter(({ id }) => id !== "verification-planner"), edge("v-s", "verification", "signoff"), edge("s-p", "signoff", "planner")],
       };
 
+      // Send raw JSON so neither the test client nor a recursive serializer visits the deep input.
+      const payload = '{"graph":{"nodes":[{"config":{"items":' + "[".repeat(100_000) + "0" + "]".repeat(100_000) + '}}]}}';
+      for (const url of ["/workflows/validate", "/workflows"]) {
+        const response = await app.inject({ method: "POST", url, headers: { "content-type": "application/json" }, payload });
+        expect(response.statusCode).toBe(400);
+        expect(response.json<{ message: string }>().message).toMatch(/nodes.0.config.*64/u);
+      }
+
       // Validation is the server's and reports stable codes; nothing is written.
       const cyclic = await app.inject({ method: "POST", url: "/workflows/validate", payload: { graph: { ...graph, edges: [...graph.edges, edge("back", "planner", "preflight")] } } });
       expect(cyclic.statusCode).toBe(200);

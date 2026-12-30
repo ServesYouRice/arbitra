@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runConfigSchema } from "@arbitra/schemas/config.js";
-import type { WorkflowGraph } from "@arbitra/workflow/graph-schema.js";
+import { parseWorkflow, validateWorkflow, type WorkflowGraph } from "@arbitra/workflow/graph-schema.js";
 import { authoredTemplates, defaultEdge, templateOf, validateAuthoredGraph, type AuthoredGraphOptions } from "../src/authored-graphs.js";
 import { AUDIT_THREE_FINDERS_GRAPH, PRESET_NAMES, withCritic } from "../src/graphs.js";
 import { Orchestrator } from "../src/orchestrator.js";
@@ -89,6 +89,32 @@ describe("saved graph dispatch", () => {
   let sequence = 0;
   let clock = 0;
   const orchestrator = (): Orchestrator => new Orchestrator({ repository, stateDirectory: state, newRunId: () => `authored-${++sequence}`, now: () => new Date(Date.UTC(2026, 0, 1, 0, 0, clock++)).toISOString() });
+  it.each(["array", "object"])("bounds nested %s configuration before parsing or saving", async (kind) => {
+    const template = reviewed("depth");
+    const graphText = JSON.stringify({ ...template, nodes: template.nodes.map((node, i) => i === 0 ? { ...node, config: { data: "marker" } } : node) });
+    const nested = (depth: number) => graphText.replace('"marker"', (kind === "array" ? "[" : '{"x":').repeat(depth) + "0" + (kind === "array" ? "]" : "}").repeat(depth));
+    const subject = orchestrator();
+    await expect(subject.validateWorkflowGraph({ graph: parseWorkflow(nested(64)) })).resolves.toMatchObject({ valid: true });
+    for (const depth of [100_000, 65]) {
+      const json = nested(depth);
+      const graph: unknown = JSON.parse(json);
+      expect(validateWorkflow(graph)[0]).toMatchObject({ path: expect.stringMatching(/^nodes\[0\].*config$/u), message: expect.stringContaining("64") });
+      expect(() => parseWorkflow(json)).toThrow(/config.*64/u);
+      expect(validateAuthoredGraph(graph, options()).diagnostics[0]?.message).toContain("64");
+      await expect(subject.validateWorkflowGraph({ graph })).rejects.toThrow(/nodes.0.config.*64/u);
+      await expect(subject.saveWorkflowGraph({ graph })).rejects.toThrow(/nodes.0.config.*64/u);
+    }
+  });
+
+  it("bounds cyclic configuration before parsing or saving", async () => {
+    const template = reviewed();
+    const cycle: Record<string, unknown> = {};
+    cycle["self"] = cycle;
+    const graph = { ...template, nodes: template.nodes.map((node, i) => i === 0 ? { ...node, config: cycle } : node) };
+    expect(validateWorkflow(graph)[0]?.message).toContain("64");
+    await expect(orchestrator().saveWorkflowGraph({ graph })).rejects.toThrow(/nodes.0.config.*64/u);
+  });
+
   beforeAll(async () => {
     repository = mkdtempSync(join(tmpdir(), "arbitra-authored-repo-"));
     state = mkdtempSync(join(tmpdir(), "arbitra-authored-state-"));
