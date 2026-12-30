@@ -293,7 +293,7 @@ describe.skipIf(!enabled)("P04: public Testing execution with real containers", 
     const stale = await checkout(`${original}// edited after the run\n`);
     expect(await orchestratorCore(core).applyChanges(result.runId, stale)).toMatchObject({ disposition: "failed", reasons: ["stale_destination"], value: { stale: ["session.unit.test.ts"] } });
     expect(await readFile(join(stale, "session.unit.test.ts"), "utf8")).toBe(`${original}// edited after the run\n`);
-    expect(await orchestratorCore(core).applyChanges(result.runId, matching)).toMatchObject({ disposition: "failed", value: { stale: ["session.unit.test.ts"] } });
+    expect(await orchestratorCore(core).applyChanges(result.runId, matching)).toMatchObject({ disposition: "passed", value: { applied: [], alreadyApplied: ["session.unit.test.ts"] } });
     await recoverWorktree(core, result.runId);
   });
 

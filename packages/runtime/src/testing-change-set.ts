@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { constants, copyFile, link, lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { redactSecrets } from "@arbitra/security/redaction";
 import { concreteWritePath } from "@arbitra/security/write-partitions";
@@ -42,50 +42,99 @@ export function testingChangeSet(baseline: RepositorySnapshot, current: Reposito
   return { schemaVersion: 1, planFingerprint: outcome.planFingerprint, baselineFingerprint: verificationSnapshotFingerprint(baseline),
     snapshotFingerprint: fingerprint, verificationArtifactIds: outcome.finalVerification.map(({ artifactId }) => artifactId), files };
 }
+type AppliedFile = { path: string; contentHash: string; created: boolean };
 export interface TestingChangeSetApplication {
   readonly target: string;
-  readonly applied: readonly { path: string; contentHash: string; created: boolean }[];
+  readonly applied: readonly AppliedFile[];
+  readonly alreadyApplied?: readonly string[];
+}
+
+export class ChangeSetApplicationError extends Error {
+  constructor(readonly progress: TestingChangeSetApplication & { remaining: string[]; stale: string[] }, cause?: unknown) {
+    super(progress.stale.length > 0 ? `TESTING_CHANGE_SET_STALE_DESTINATION:${progress.stale.join(",")}`
+      : `TESTING_CHANGE_SET_WRITE_FAILED:${progress.remaining[0]}`, { cause });
+  }
+}
+
+async function destinationHash(destination: string, path: string): Promise<string | null> {
+  try {
+    if (!(await lstat(destination)).isFile()) throw new Error(`TESTING_CHANGE_SET_DESTINATION_NOT_FILE:${path}`);
+    return createHash("sha256").update(await readFile(destination)).digest("hex");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+async function createExclusive(temporary: string, destination: string): Promise<void> {
+  try { await link(temporary, destination); }
+  catch (error) {
+    if (!["ENOSYS", "ENOTSUP", "EOPNOTSUPP", "EPERM", "EXDEV", "EMLINK"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    // Node removes a partial copy on failure after opening the destination. Never unlink
+    // by name here: an exclusive open may have failed before we owned anything.
+    await copyFile(temporary, destination, constants.COPYFILE_EXCL);
+  }
 }
 
 /**
- * Apply an exported change set to a checkout the operator names. Every destination is
- * compared with its `expectedHash` (absent for a created file) before anything is
- * written, so a stale or diverged destination rejects the whole set and changes nothing.
- * Writes go through a sibling temporary file and rename. Symbolic links and control-plane
- * paths are refused; the bytes written are exactly the verified `content`.
+ * Check every baseline before writing, then recheck each path just before installation.
+ * New files are exclusive. For replacements an edit can still race the final hash and
+ * rename. A retry skips verified bytes and never rolls back a completed write.
  */
 export async function applyTestingChangeSet(changeSet: Pick<TestingChangeSet, "files">, targetDirectory: string): Promise<TestingChangeSetApplication> {
   const target = await realpath(targetDirectory);
   if (!(await lstat(target)).isDirectory()) throw new Error("TESTING_CHANGE_SET_TARGET_NOT_DIRECTORY");
   const stale: string[] = [];
-  const planned: { path: string; destination: string; content: string; contentHash: string; created: boolean }[] = [];
+  const applied: AppliedFile[] = [];
+  const alreadyApplied: string[] = [];
+  const planned: TestingChangeSet["files"][number][] = [];
   const paths = new Set<string>();
+  const progress = (): TestingChangeSetApplication => ({ target, applied, ...(alreadyApplied.length ? { alreadyApplied } : {}) });
+  const failure = (cause?: unknown) => {
+    const done = new Set([...alreadyApplied, ...applied.map(({ path }) => path)]);
+    return new ChangeSetApplicationError({ ...progress(), stale, remaining: [...paths].filter((path) => !done.has(path)) }, cause);
+  };
   for (const file of changeSet.files) {
     const path = concreteWritePath(file.path);
     if (paths.has(path)) throw new Error(`TESTING_CHANGE_SET_DUPLICATE_PATH:${path}`);
     paths.add(path);
     if (digest(file.content) !== file.contentHash) throw new Error(`TESTING_CHANGE_SET_CONTENT_MISMATCH:${path}`);
-    const destination = join(target, path);
     await assertNoLinkedAncestor(target, path);
-    let current: Buffer | null = null;
-    try {
-      const entry = await lstat(destination);
-      if (!entry.isFile()) throw new Error(`TESTING_CHANGE_SET_DESTINATION_NOT_FILE:${path}`);
-      current = await readFile(destination);
-    } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-    const currentHash = current === null ? null : createHash("sha256").update(current).digest("hex");
-    if (currentHash !== file.expectedHash) { stale.push(path); continue; }
-    planned.push({ path, destination, content: file.content, contentHash: file.contentHash, created: current === null });
+    const current = await destinationHash(join(target, path), path);
+    if (current === file.contentHash) alreadyApplied.push(path);
+    else if (current !== file.expectedHash) stale.push(path);
+    else planned.push({ ...file, path });
   }
-  if (stale.length > 0) throw new Error(`TESTING_CHANGE_SET_STALE_DESTINATION:${stale.join(",")}`);
+  if (stale.length > 0) throw failure();
   for (const file of planned) {
-    await mkdir(dirname(file.destination), { recursive: true });
-    await assertNoLinkedAncestor(target, file.path);
-    const temporary = join(dirname(file.destination), `.arbitra-apply-${randomBytes(6).toString("hex")}`);
-    try { await writeFile(temporary, file.content, { encoding: "utf8", flag: "wx" }); await rename(temporary, file.destination); }
-    finally { await rm(temporary, { force: true }); }
+    const { path, contentHash, expectedHash } = file;
+    const destination = join(target, path);
+    try {
+      await assertNoLinkedAncestor(target, path);
+      await mkdir(dirname(destination), { recursive: true });
+      const temporary = join(dirname(destination), `.arbitra-apply-${randomBytes(6).toString("hex")}`);
+      try {
+        await writeFile(temporary, file.content, { encoding: "utf8", flag: "wx" });
+        await assertNoLinkedAncestor(target, path);
+        const current = await destinationHash(destination, path);
+        if (current === contentHash) { alreadyApplied.push(path); continue; }
+        if (current !== expectedHash) { stale.push(path); throw failure(); }
+        if (expectedHash === null) {
+          try { await createExclusive(temporary, destination); }
+          catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "EEXIST") stale.push(path);
+            throw error;
+          }
+        } else await rename(temporary, destination);
+        applied.push({ path, contentHash, created: expectedHash === null });
+      } finally { await rm(temporary, { force: true }); }
+    } catch (error) {
+      if (error instanceof ChangeSetApplicationError) throw error;
+      if (error instanceof Error && /^TESTING_CHANGE_SET_(SYMLINK_REFUSED|DESTINATION_NOT_FILE):/u.test(error.message)) stale.push(path);
+      throw failure(error);
+    }
   }
-  return { target, applied: planned.map(({ path, contentHash, created }) => ({ path, contentHash, created })) };
+  return progress();
 }
 
 async function assertNoLinkedAncestor(target: string, path: string): Promise<void> {

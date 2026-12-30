@@ -12,7 +12,7 @@ import { PRESET_ALIASES } from "./graphs.js";
 /** Whether a preset name, or its earlier name, is the three-finder audit. */
 const threeFinders = (preset: string): boolean => (Object.hasOwn(PRESET_ALIASES, preset) ? PRESET_ALIASES[preset] : preset) === "audit-three-finders";
 import { withIncrementalBase } from "./incremental-audit.js";
-import { applyTestingChangeSet } from "./testing-change-set.js";
+import { applyTestingChangeSet, ChangeSetApplicationError } from "./testing-change-set.js";
 
 export interface CoreCommandResult {
   readonly disposition: "passed" | "failed" | "system_failure" | "suspended" | "unknown";
@@ -225,8 +225,8 @@ export function orchestratorCore(orchestrator: Orchestrator) {
 
     /**
      * The only path that writes a verified Testing change set outside the run. The target is
-     * named explicitly; any destination that no longer matches its baseline hash rejects
-     * the whole set before a byte is written.
+     * named explicitly. Each baseline is rechecked, though a replacement can still race
+     * an edit between the final hash and rename. Partial results are safe to retry.
      */
     async applyChanges(runId: string, targetDirectory: string): Promise<CoreCommandResult> {
       if (targetDirectory.trim() === "") throw new Error("TESTING_CHANGE_SET_TARGET_REQUIRED");
@@ -234,9 +234,12 @@ export function orchestratorCore(orchestrator: Orchestrator) {
       try {
         return { disposition: "passed", reasons: [], value: { runId, changeSetArtifactId: verified.changeSetArtifactId, ...await applyTestingChangeSet(verified.changeSet, resolve(targetDirectory)) } };
       } catch (error) {
-        const message = describe(error);
-        if (!message.startsWith("TESTING_CHANGE_SET_STALE_DESTINATION:")) throw error;
-        return { disposition: "failed", reasons: ["stale_destination"], value: { runId, changeSetArtifactId: verified.changeSetArtifactId, stale: message.slice(message.indexOf(":") + 1).split(","), applied: [] } };
+        if (!(error instanceof ChangeSetApplicationError)) throw error;
+        const { applied, remaining } = error.progress;
+        const message = [error.message, `Applied: ${applied.map(({ path }) => path).join(", ") || "none"}`, `Remaining: ${remaining.join(", ") || "none"}`].join("\n");
+        const value = { runId, changeSetArtifactId: verified.changeSetArtifactId, ...error.progress, message };
+        if (error.progress.stale.length > 0) return { disposition: "failed", reasons: ["stale_destination"], value };
+        return { disposition: "system_failure", reasons: ["change_set_write_failed"], value };
       }
     },
 

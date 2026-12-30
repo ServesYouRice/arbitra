@@ -29,7 +29,7 @@ export interface OrchestratorCore {
   incremental?(runId: string): Promise<CoreCommandResult>;
   /** A new Audit of a run's project as it is now, with the run's own settings and folder and the run as its base, as `POST /runs/:id/incremental` starts. */
   startIncremental?(baseRunId: string): Promise<CoreCommandResult>;
-  /** Apply a Testing run's verified change set to an operator-named checkout, compare-and-swap per file. */
+  /** Apply a Testing run's verified change set to an operator-named checkout, rechecking each path. Edits can race a final hash and rename. */
   applyChanges?(runId: string, targetDirectory: string): Promise<CoreCommandResult>;
   audit(request: { readonly preset: string; readonly target: AuditCliTarget }): Promise<CoreCommandResult>;
   status(runId: string): Promise<CoreCommandResult>;
