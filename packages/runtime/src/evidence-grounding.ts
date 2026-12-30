@@ -97,16 +97,26 @@ function locatedExcerpt<T extends LineEvidence>(evidence: T, file: SnapshotFile,
   return excerptIn(evidence, file, anywhere) ?? (quotesMasked(evidence.text) ? excerptIn(evidence, asShown(file), anywhere) : null);
 }
 
+/** Keep overlapping matches, including multiple occurrences on the same line. */
+function matchingLines(content: string, quote: string, first: number): number[] {
+  const starts: number[] = [];
+  let line = first;
+  let next = content.indexOf("\n");
+  for (let index = content.indexOf(quote); index !== -1; index = content.indexOf(quote, index + 1)) {
+    while (next !== -1 && next < index) {
+      line += 1;
+      next = content.indexOf("\n", next + 1);
+    }
+    starts.push(line);
+  }
+  return starts;
+}
+
 function excerptIn<T extends LineEvidence>(evidence: T, file: Lines, anywhere: boolean): T | null {
   const content = file.lines.map((line) => line.normalize("NFC")).join("\n");
   for (const text of [...new Set([evidence.text, unframedQuote(evidence.text)].map((candidate) => candidate.normalize("NFC").replace(/\n+$/u, "")))]) {
     if (text.trim().length < MINIMUM_EXCERPT) continue;
-    const starts: number[] = [];
-    let line = 1; let counted = 0;
-    for (let index = content.indexOf(text); index !== -1; index = content.indexOf(text, index + 1)) {
-      for (let next = content.indexOf("\n", counted); next !== -1 && next < index; next = content.indexOf("\n", counted)) { line += 1; counted = next + 1; }
-      starts.push(line);
-    }
+    const starts = matchingLines(content, text, 1);
     const near = starts.filter((start) => Math.abs(start - evidence.startLine) <= MAXIMUM_ANCHOR_DISTANCE);
     const [start] = anywhere && starts.length === 1 ? starts : near.length === 1 ? near : [];
     if (start === undefined) continue;
@@ -138,12 +148,7 @@ function widenIn(range: { readonly startLine: number; readonly endLine: number }
   const quote = text.normalize("NFC");
   // An occurrence ends on the line of its last character, a closing break included.
   const breaks = quote.slice(0, -1).split("\n").length - 1;
-  const starts: number[] = [];
-  let line = first; let counted = 0;
-  for (let index = content.indexOf(quote); index !== -1; index = content.indexOf(quote, index + 1)) {
-    for (let next = content.indexOf("\n", counted); next !== -1 && next < index; next = content.indexOf("\n", counted)) { line += 1; counted = next + 1; }
-    starts.push(line);
-  }
+  const starts = matchingLines(content, quote, first);
   const [only] = starts;
   if (starts.length !== 1 || only === undefined) return null;
   return { startLine: Math.min(range.startLine, only), endLine: Math.min(file.lines.length, Math.max(range.endLine, only + breaks)) };

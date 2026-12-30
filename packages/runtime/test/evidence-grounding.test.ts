@@ -1,5 +1,5 @@
-import { expect, it } from "vitest";
-import { anchorLineEvidence, widenToQuote } from "../src/evidence-grounding.js";
+import { expect, it, vi } from "vitest";
+import { anchorLineEvidence, locateUnstated, widenToQuote } from "../src/evidence-grounding.js";
 
 const lines = ["// sessions", "", "/** doc */", "export function isExpired(session, now) {", "  return now > session.expiresAt;", "}", "", "throw new Error(\"EXPIRED\");", "}", "", "}"];
 const file = { path: "src/session.js", lines, byteLength: 0, lineStartBytes: [] };
@@ -89,4 +89,56 @@ it.each([
   { lines: ["x &lt; y", "-", "x < y"], stated: 2, expected: null },
 ])("compares raw and decoded evidence around line $stated in $lines", ({ lines, stated, expected }) => {
   expect(anchorLineEvidence(evidence(stated, stated, "x &lt; y"), { ...file, lines })).toEqual(expected);
+});
+
+const matchers = {
+  excerpt: (source: typeof file, text: string) => locateUnstated({ path: file.path, text }, source),
+  range: (source: typeof file, text: string) => widenToQuote({ startLine: 1, endLine: 1 }, text, source),
+};
+
+it.each(Object.entries(matchers))("%s searches once for a missing newline across overlapping matches", (_, match) => {
+  const content = "x".repeat(4096);
+  const original = String.prototype.indexOf;
+  let searches = 0;
+  const spy = vi.spyOn(String.prototype, "indexOf").mockImplementation(function (this: string, needle, from) {
+    if (needle === "\n" && this === content) searches++;
+    return original.call(this, needle, from);
+  });
+  try {
+    expect(match({ ...file, lines: [content] }, "x".repeat(16))).toBeNull();
+  } finally {
+    spy.mockRestore();
+  }
+  expect(searches).toBe(1);
+});
+
+it("rejects ambiguous quotations on a single line at the snapshot size limit", () => {
+  const source = { ...file, lines: ["x".repeat(512 * 1024)] };
+  for (const match of Object.values(matchers)) expect(match(source, "x".repeat(16))).toBeNull();
+});
+
+it("agrees with counting preceding newlines for generated excerpts and ranges", () => {
+  for (const seed of [17, 83, 149]) {
+    let state = seed;
+    const next = () => (state = (state * 16807) % 2147483647);
+    for (const separator of ["\n", "\r\n"]) {
+      const sourceLines = Array.from({ length: 5 }, () => "prefix-" + next() + "-repeated quotation-suffix");
+      const content = sourceLines.join(separator);
+      const source = { ...file, lines: content.split("\n") };
+      for (const start of [0, content.length - 20, content.indexOf("\n") - 9, ...Array.from({ length: 25 }, () => next() % (content.length - 20))]) {
+        const quote = content.slice(start, start + 20).replace(/\n$/u, "");
+        const starts: number[] = [];
+        for (let at = content.indexOf(quote); at !== -1; at = content.indexOf(quote, at + 1)) starts.push(content.slice(0, at).split("\n").length);
+        const first = starts[0];
+        if (first === undefined || starts.length !== 1) {
+          expect(matchers.excerpt(source, quote)).toBeNull();
+          expect(matchers.range(source, quote)).toBeNull();
+          continue;
+        }
+        const last = first + quote.split("\n").length - 1;
+        expect(matchers.excerpt(source, quote)).toEqual(evidence(first, last, source.lines.slice(first - 1, last).join("\n")));
+        expect(matchers.range(source, quote)).toEqual({ startLine: 1, endLine: last });
+      }
+    }
+  }
 });
