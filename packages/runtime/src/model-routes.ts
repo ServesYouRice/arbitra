@@ -20,7 +20,7 @@ export interface RouteSwitch {
 export type AfterLimit = { readonly route: string } | "wait" | null;
 
 /** Why a profile is out, and until when (ISO-8601; null for the rest of the run, or until its cap is raised). */
-interface Out { readonly reason: Exclude<ModelRouteReason, "reset">; readonly until: string | null }
+interface Out { readonly capUsd?: number; readonly reason: Exclude<ModelRouteReason, "reset">; readonly until: string | null }
 
 export interface ModelRouteState {
   readonly schemaVersion: 1;
@@ -118,18 +118,18 @@ export class ModelRoutes {
   exhausted(profile: string, error: ProviderUsageLimitError, effort?: string, waits = true): Promise<AfterLimit> {
     return this.#serial(async (): Promise<AfterLimit> => {
       const state = await this.#load();
-      // A call in flight beside the one that switched: it follows the switch.
-      if (state.out[profile] !== undefined) { try { return { route: await this.#route(profile, effort) }; } catch { return null; } }
+      // A concurrent local cap decision cannot supersede the provider's own refusal.
+      const previous = state.out[profile];
+      if (previous !== undefined && previous.reason !== "cost_cap") { try { return { route: await this.#route(profile, effort) }; } catch { return null; } }
       const subscription = this.#subscription(profile);
       if (waits && subscription && error.retryAfterMs !== null && error.retryAfterMs <= this.#wait) return "wait";
       const next = this.execution.fallbacks?.[profile];
-      if (next === undefined) return null;
       const resetsAt = subscription && error.retryAfterMs !== null ? new Date(this.now() + error.retryAfterMs).toISOString() : null;
       const reason = subscription ? "usage_limit" : "credit_out";
-      const target = await this.#reachable(next, new Set([profile]));
-      if (target === null) return null;
+      const target = next === undefined ? null : await this.#reachable(next, new Set([profile]));
+      if (target === null && previous === undefined) return null;
       await this.#switch(profile, target, { reason, until: resetsAt }, effort, error.message);
-      return { route: target };
+      return target === null ? null : { route: target };
     });
   }
 
@@ -211,7 +211,12 @@ export class ModelRoutes {
       if (now === undefined) return current;
       const back = now.reason === "usage_limit" && now.until !== null && this.now() >= Date.parse(now.until) || now.reason === "cost_cap" && !this.#capReached(current, call);
       if (back) {
-        await this.#back(current, now.reason === "cost_cap" ? "its dollar cap was raised" : "its usage limit has reset", effort);
+        // A preliminary route check cannot tell whether the next request fits.
+        if (now.reason === "cost_cap" && estimate === undefined) return current;
+        const cap = this.execution.maximumCostUsd?.[current];
+        const raised = now.capUsd !== undefined && cap !== undefined && cap > now.capUsd;
+        await this.#back(current, now.reason === "usage_limit" ? "its usage limit has reset"
+          : raised ? "its dollar cap was raised" : "the call fits the remaining dollar allowance", effort);
         return current;
       }
       const next = this.execution.fallbacks?.[current];
@@ -224,7 +229,8 @@ export class ModelRoutes {
   async #capOut(profile: string, effort?: string, estimate?: CallEstimate): Promise<void> {
     const next = this.execution.fallbacks?.[profile];
     const target = next === undefined ? null : await this.#reachable(next, new Set([profile]), effort, estimate);
-    await this.#switch(profile, target, { reason: "cost_cap", until: null }, effort, `$${(this.execution.maximumCostUsd?.[profile] ?? 0).toFixed(2)} cap`);
+    const capUsd = this.execution.maximumCostUsd?.[profile] ?? 0;
+    await this.#switch(profile, target, { reason: "cost_cap", until: null, capUsd }, effort, `$${capUsd.toFixed(2)} cap`);
   }
 
   async #switch(from: string, to: string | null, out: Out, effort: string | undefined, detail: string): Promise<void> {

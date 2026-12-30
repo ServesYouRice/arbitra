@@ -646,3 +646,50 @@ describe("route publication failures", () => {
     expect(committedUsd(await f.create().state(), profile)).toBeGreaterThanOrEqual(heldUsd);
   });
 });
+
+describe("cost switches with calls of different sizes", () => {
+  const profile = "opus-api";
+  const large = { inputTokens: 1000, outputTokens: 60000 };
+  const small = { inputTokens: 1000, outputTokens: 100 };
+  const setup = async (fallback = true) => {
+    const f = await fixture({ maximumCostUsd: { [profile]: 1 }, ...(fallback ? { fallbacks: { [profile]: "opus-cc" } } : {}) });
+    const create = (cap = 1) => new ModelRoutes(f.store, f.config, { ...providerExecutionSchema.parse(f.config.workflow["modelExecution"]), maximumCostUsd: { [profile]: cap } });
+    return { ...f, create };
+  };
+
+  it.each(["same", "legacy", "raised"])("only resets a cost switch on actual admission (%s cap)", async (mode) => {
+    const f = await setup();
+    const routes = f.create();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await routes.route(profile);
+      expect((await routes.admit(profile, undefined, large)).route).toBe("opus-cc");
+    }
+    expect.soft((await f.switches()).map(({ reason }) => reason)).toEqual(["cost_cap"]);
+    expect.soft((await routes.state()).switches.map(({ reason }) => reason)).toEqual(["cost_cap"]);
+    if (mode === "legacy") await f.store.publish(MODEL_ROUTES_KIND, { ...await routes.state(), out: { [profile]: { reason: "cost_cap", until: null } } });
+    const resumed = f.create(mode === "raised" ? 2 : 1);
+    const publish = vi.spyOn(f.store, "publish");
+    expect(await resumed.route(profile)).toBe(profile);
+    expect.soft(publish).not.toHaveBeenCalled();
+    expect((await resumed.admit(profile, undefined, mode === "raised" ? large : small)).route).toBe(profile);
+    const detail = mode === "raised" ? /raised/u : /fits/u;
+    for (const events of [await f.switches(), (await resumed.state()).switches]) {
+      expect(events).toMatchObject([{ reason: "cost_cap" }, { reason: "reset", detail: expect.stringMatching(detail) as unknown }]);
+    }
+  });
+
+  it.each([true, false])("preserves an in-flight credit refusal over a cost switch (fallback=%s)", async (fallback) => {
+    const f = await setup(fallback);
+    const routes = f.create();
+    const first = await routes.admit(profile, undefined, small);
+    if (fallback) expect((await routes.admit(profile, undefined, large)).route).toBe("opus-cc");
+    else await expect(routes.admit(profile, undefined, large)).rejects.toBeInstanceOf(ProviderBudgetSuspendedError);
+    await routes.release(profile, first.heldUsd);
+    const next = await routes.exhausted(profile, new ProviderUsageLimitError("out of credit", 1, null));
+    expect.soft(next).toEqual(fallback ? { route: "opus-cc" } : null);
+    expect((await routes.state()).out[profile]?.reason).toBe("credit_out");
+    for (const events of [await f.switches(), (await routes.state()).switches]) expect(events.map(({ reason }) => reason)).toEqual(["cost_cap", "credit_out"]);
+    if (fallback) expect(await f.create().route(profile)).toBe("opus-cc");
+    else await expect(f.create().route(profile)).rejects.toBeInstanceOf(ProviderUsageLimitError);
+  });
+});
