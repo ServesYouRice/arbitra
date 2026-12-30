@@ -159,16 +159,26 @@ export class CliTransport implements ProviderTransport {
       const context: CliInvocationContext = { request, prompt, work: directories.work, control: directories.control, isolatedHome: directories.isolatedHome, auth: this.#auth, oauthToken, nativeSchema, lookup: this.#lookup, timeoutMs: this.#timeoutMs, platform: this.#platform,
         hostHome: this.#hostHome(), base: this.#baseEnvironment(executable, directories.scratch), ...(session === undefined ? {} : { session }) };
       const invocation = await this.dialect.prepare(context);
-      const reader = this.dialect.reader(context);
+      const stop = new AbortController();
+      const processSignal = AbortSignal.any([signal, stop.signal]);
+      const reader = this.dialect.reader(context, { signal: processSignal, stop: (failure) => stop.abort(failure) });
       const fallback = sessionId; sessionId = () => reader.sessionId?.() ?? fallback();
       const recorder = stream = new StreamRecorder(this.#now);
       checkCancellation(signal);
-      const result = await this.#process.run({ executable: executable.command, arguments: [...executable.prefixArguments, ...invocation.arguments], cwd: directories.work,
-        environment: invocation.environment, stdin: invocation.stdin, timeoutMs: this.#timeoutMs, maximumOutputBytes: this.#maximumOutputBytes, signal,
-        onLine: (line) => { recorder.line(line); reader.line(line); }, onStderr: (chunk) => recorder.stderr(chunk) });
+      let result: NativeProcessResult;
+      try {
+        result = await this.#process.run({ executable: executable.command, arguments: [...executable.prefixArguments, ...invocation.arguments], cwd: directories.work,
+          environment: invocation.environment, stdin: invocation.stdin, timeoutMs: this.#timeoutMs, maximumOutputBytes: this.#maximumOutputBytes, signal: processSignal,
+          onLine: (line) => { recorder.line(line); reader.line(line); }, onStderr: (chunk) => recorder.stderr(chunk) });
+      } finally {
+        // Resolve any pending reason before accepting a reply or removing the conversation database.
+        await reader.settle?.();
+      }
       stderr = result.stderr;
       // Before the reason it stopped: a timeout is retried, and another CLI must not start beside processes still running.
       if (!result.treeTerminated) throw new TransportError("HTTP", `${PROCESS_TREE_NOT_TERMINATED}: ${this.#support.displayName} left processes running${result.pid === null ? "" : ` (process ${result.pid} and its descendants)`}`, false);
+      checkCancellation(signal);
+      if (stop.signal.aborted) throw stop.signal.reason;
       this.#assertStopped(result, signal);
       const outcome = reader.finish(result.exitCode, result.stderr);
       if (outcome.sessionId !== null) sessionId = () => outcome.sessionId;

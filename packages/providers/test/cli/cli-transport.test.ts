@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { ContinuationStateStore } from "../../src/continuation/store.js";
 import { ProviderInvocationFailure, ProviderInvocationRuntime } from "../../src/runtime.js";
 import { RateLimitScheduler } from "../../src/scheduler.js";
@@ -26,7 +27,7 @@ afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root,
 const VENDORS: readonly CliVendor[] = ["claude-code", "codex", "gemini", "antigravity"];
 const transportOf = (vendor: CliVendor) => requireCliTransportSupport(vendor);
 
-async function fixture(scenario: Omit<CliStandInScenario, "reportFile" | "pidFile">, options: { auth?: ProviderEndpoint["auth"]; env?: Record<string, string>; timeoutMs?: number } = {}) {
+async function fixture(scenario: Omit<CliStandInScenario, "reportFile" | "pidFile">, options: { auth?: ProviderEndpoint["auth"]; env?: Record<string, string>; timeoutMs?: number; port?: NativeProcessPort } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "arbitra-cli-test-"))); roots.push(root);
   const bin = join(root, "bin"); const home = join(root, "home"); const temporary = join(root, "tmp");
   await Promise.all([bin, home, temporary].map((directory) => mkdir(directory)));
@@ -39,7 +40,7 @@ async function fixture(scenario: Omit<CliStandInScenario, "reportFile" | "pidFil
   const endpoint: ProviderEndpoint = { id: "sub", providerId: scenario.vendor, transport: support.transport, endpoint: support.endpoint, auth,
     ...(auth === "oauth_token" ? { oauthTokenEnvVar: "ARBITRA_CLAUDE_CODE_OAUTH_TOKEN" } : {}) };
   const ledger = fileLimitLedger(join(root, "limits.json"));
-  const registry = new ProviderRegistry([endpoint], { cli: { lookup: (name) => env[name], temporaryDirectory: temporary, limits: ledger, timeoutMs: options.timeoutMs ?? 20_000 } });
+  const registry = new ProviderRegistry([endpoint], { cli: { ...(options.port ? { process: options.port } : {}), lookup: (name) => env[name], temporaryDirectory: temporary, limits: ledger, timeoutMs: options.timeoutMs ?? 20_000 } });
   const transport = registry.transports["sub"] as ProviderTransport;
   const report = async (index = 0) => JSON.parse(await readFile(`${reportFile}.${index}`, "utf8")) as { cwd: string; argv: string[]; env: Record<string, string>; stdin: string; files: string[]; system: string | null; schema: unknown; geminiSettings: unknown };
   return { root, home, temporary, env, transport, report, pidFile, ledger, support, executable };
@@ -1156,4 +1157,51 @@ it("removes opaque credentials before writing a CLI quota diagnostic to the ledg
   const stored = await f.ledger.current(f.support.transport, Date.now(), "model-x");
   expect(stored?.message).toContain("<redacted>");
   expect(stored?.message).not.toContain(opaque);
+});
+
+describe("Antigravity pending reason", () => {
+  it.each(["late", "running", "missing", "cancel", "leftovers", "malformed"] as const)("yields to timers and settles before cleanup (%s)", async (mode) => {
+    const controller = new AbortController();
+    let elapsed = Infinity;
+    let started = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const port: NativeProcessPort = { async run(input) {
+      const done = { pid: null, exitCode: 0, exitSignal: null, stopped: null, violation: null, stdout: "", stderr: "", treeTerminated: true };
+      if (input.arguments.includes("--version")) return { ...done, stdout: "agy 1.3.3\n" };
+      started = performance.now();
+      timer = setTimeout(() => {
+        elapsed = performance.now() - started;
+        if (mode === "cancel" || mode === "leftovers") controller.abort();
+        if (mode === "late" || mode === "running" || mode === "malformed") {
+          const db = new DatabaseSync(join(directory, "late-row.db"));
+          try {
+            db.exec("CREATE TABLE steps (idx integer PRIMARY KEY, step_payload blob)");
+            db.prepare("INSERT INTO steps VALUES (1, ?)").run(Buffer.from(mode !== "malformed" ? "Quota exhausted for your Google AI Pro plan. Your quota refreshes in 3 hours." : "Malformed function call"));
+          } finally { db.close(); }
+        }
+      }, 25);
+      input.onLine?.(JSON.stringify({ event: "step_update", step_update: { conversation_id: "late-row", step_index: 1, step_type: "error_message" } }));
+      input.onLine?.(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "answer" } }));
+      if (mode === "running") {
+        await new Promise<void>((resolve) => input.signal.addEventListener("abort", () => resolve(), { once: true }));
+        return { ...done, stopped: "cancelled" };
+      }
+      return { ...done, treeTerminated: mode !== "leftovers" };
+    } };
+    const f = await fixture({ vendor: "antigravity", replies: [] }, { port });
+    const directory = join(f.home, ".gemini", "antigravity-cli", "conversations");
+    await mkdir(directory, { recursive: true });
+    try {
+      const call = send(f.transport, request(), controller.signal);
+      if (mode === "malformed") await expect(call).resolves.toMatchObject({ text: "answer" });
+      else {
+        const error = await failure(call);
+        if (mode === "leftovers") expect(error.message).toContain("left processes running");
+        else expect(error.code).toBe(mode === "cancel" ? "CANCELLED" : mode === "late" || mode === "running" ? "QUOTA" : "HTTP");
+      }
+      expect(elapsed).toBeLessThan(225);
+      if (mode === "cancel") expect(performance.now() - started).toBeLessThan(225);
+      expect(existsSync(join(directory, "late-row.db"))).toBe(false);
+    } finally { clearTimeout(timer); }
+  });
 });

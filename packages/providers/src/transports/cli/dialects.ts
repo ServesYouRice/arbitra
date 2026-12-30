@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { writeFile, mkdir, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -35,6 +36,8 @@ export interface CliInvocationContext {
 export interface CliInvocation { readonly arguments: readonly string[]; readonly environment: Readonly<Record<string, string>>; readonly stdin: string }
 export interface CliOutcome { readonly text: string; readonly usage: Partial<TransportUsage>; readonly sessionId: string | null; readonly structured?: unknown }
 export interface CliStreamReader {
+  /** A process may exit while its final diagnostic is still being written. */
+  settle?(): Promise<void>;
   line(line: string): void;
   /** The CLI's own session or conversation ID, once the stream has named it. */
   sessionId?(): string | null;
@@ -46,7 +49,7 @@ export interface CliDialect {
   /** Whether a response schema is enforced by the CLI itself rather than by the prompt. */
   nativeSchema(request: TransportRequest): boolean;
   prepare(context: CliInvocationContext): Promise<CliInvocation>;
-  reader(context: CliInvocationContext): CliStreamReader;
+  reader(context: CliInvocationContext, control?: { signal: AbortSignal; stop(error: TransportError): void }): CliStreamReader;
   /** The provider's own notice when it answered in place of the model (a content filter), else null. */
   refusal?(reply: string): string | null;
   /**
@@ -459,28 +462,26 @@ function antigravityBareUnknownStep(step: string, payload: Record<string, unknow
  * no readable reason held, for the call's record: the database is removed once the call ends, so a layout a new CLI
  * version brings can only be diagnosed from that record.
  */
-function antigravityStepText(home: string | undefined, step: Record<string, unknown> | null): { readonly lines: readonly string[]; readonly held: string | null } {
+interface StepText { readonly lines: readonly string[]; readonly held: string | null }
+function antigravityStepText(home: string | undefined, step: Record<string, unknown> | null): StepText | null {
   const conversation = text(step?.["conversation_id"]); const index = count(step?.["step_index"]);
-  if (home === undefined || conversation === null || !/^[A-Za-z0-9-]{1,80}$/u.test(conversation) || index === null) return { lines: [], held: null };
+  if (home === undefined || conversation === null || !/^[A-Za-z0-9-]{1,80}$/u.test(conversation) || index === null) return null;
   let held: string | null = null;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    if (attempt > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+  try {
+    const database = new DatabaseSync(join(home, ".gemini", "antigravity-cli", "conversations", `${conversation}.db`), { readOnly: true });
     try {
-      const database = new DatabaseSync(join(home, ".gemini", "antigravity-cli", "conversations", `${conversation}.db`), { readOnly: true });
-      try {
-        const row = database.prepare("SELECT step_payload FROM steps WHERE idx = ?").get(index);
-        const payload = row?.["step_payload"];
-        if (!(payload instanceof Uint8Array)) continue;
-        const decoded = Buffer.from(payload).toString("latin1");
-        // Identifiers of the conversation and its trajectory are readable runs too, and so is a bare hex identifier
-        // (agy 1.4.7, observed live October 26, 2026: "8e2810e05a27466393bf43ac8c6e7157" was the only run, and it was
-        // reported as the reason). None of them is the reason.
-        const lines = (decoded.match(/[\x20-\x7e]{12,}/gu) ?? []).filter((run) => !/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-/u.test(run) && !/^.{0,2}[0-9a-f]{24,}.{0,2}$/iu.test(run));
-        if (lines.length > 0) return { lines, held: null };
-        held = `the step held ${payload.byteLength} bytes; readable: ${(decoded.match(/[\x20-\x7e]{4,}/gu) ?? []).join(" | ") || "none"}`.slice(0, 160);
-      } finally { database.close(); }
-    } catch { /* No database, or not this layout: the reason stays unknown. */ }
-  }
+      const row = database.prepare("SELECT step_payload FROM steps WHERE idx = ?").get(index);
+      const payload = row?.["step_payload"];
+      if (!(payload instanceof Uint8Array)) return { lines: [], held };
+      const decoded = Buffer.from(payload).toString("latin1");
+      // Identifiers of the conversation and its trajectory are readable runs too, and so is a bare hex identifier
+      // (agy 1.4.7, observed live October 26, 2026: "8e2810e05a27466393bf43ac8c6e7157" was the only run, and it was
+      // reported as the reason). None of them is the reason.
+      const lines = (decoded.match(/[\x20-\x7e]{12,}/gu) ?? []).filter((run) => !/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-/u.test(run) && !/^.{0,2}[0-9a-f]{24,}.{0,2}$/iu.test(run));
+      if (lines.length > 0) return { lines, held: null };
+      held = `the step held ${payload.byteLength} bytes; readable: ${(decoded.match(/[\x20-\x7e]{4,}/gu) ?? []).join(" | ") || "none"}`.slice(0, 160);
+    } finally { database.close(); }
+  } catch { /* No database, or not this layout: the reason stays unknown. */ }
   return { lines: [], held };
 }
 
@@ -492,8 +493,7 @@ function antigravityStepText(home: string | undefined, step: Record<string, unkn
  * like any CLI failure. The CLI would go on to retry by itself; arbitra stops it instead, so a
  * reply continued past the output limit is never accepted.
  */
-function antigravityModelFailure(home: string | undefined, step: Record<string, unknown> | null): TransportError {
-  const { lines, held } = antigravityStepText(home, step);
+function antigravityModelFailure({ lines, held }: StepText): TransportError {
   // An unread or unrecognised failure is retried within the usual bounds, as the CLI itself would retry it.
   if (lines.length === 0) return new TransportError("HTTP", `CLI_MODEL_CALL_FAILED: the Antigravity CLI reported a failed model call and its reason could not be read${held === null ? "" : ` (${cliFailureDetail(held)})`}`, true);
   const failure = classifyCliFailure(ANTIGRAVITY, lines.join("\n"), 1);
@@ -594,11 +594,28 @@ export const antigravityDialect: CliDialect = {
       environment: { ...context.base, ...passthrough }, stdin: `${JSON.stringify({ event: "user", message: { content: prompt } })}\n`,
     };
   },
-  reader(context) {
+  reader(context, control) {
     let envelope: Record<string, unknown> | null = null; let streamed = ""; let conversation: string | null = null;
     // A failed function call the CLI reports after the model wrote its whole reply as text: kept, not thrown at once.
     let functionCallFailure: TransportError | null = null;
+    const pending: Promise<void>[] = [];
+    function classify(reason: StepText): void {
+      const failure = antigravityModelFailure(reason);
+      if (!MALFORMED_FUNCTION_CALL.test(failure.message)) throw failure;
+      functionCallFailure = malformedFunctionCall(failure);
+    }
+    async function retry(step: Record<string, unknown> | null, first: StepText, signal: AbortSignal): Promise<void> {
+      let reason = first;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await delay(250, undefined, { signal });
+        const next = antigravityStepText(context.hostHome, step);
+        if (next?.lines.length) return classify(next);
+        if (next?.held) reason = next;
+      }
+      classify(reason);
+    }
     return {
+      async settle() { await Promise.all(pending); },
       sessionId: () => conversation,
       // Events are {"event": <kind>, <kind>: {...}}: init, step_update (one per agent step) and result.
       line(line) {
@@ -610,9 +627,11 @@ export const antigravityDialect: CliDialect = {
         if (kind === "step_update") {
           const step = String(payload?.["step_type"] ?? "unknown");
           if (step === "error_message") {
-            const failure = antigravityModelFailure(context.hostHome, payload);
-            if (!MALFORMED_FUNCTION_CALL.test(failure.message)) throw failure;
-            functionCallFailure = malformedFunctionCall(failure);
+            const first = antigravityStepText(context.hostHome, payload);
+            if (!first || first.lines.length || !control) return classify(first ?? { lines: [], held: null });
+            pending.push(retry(payload, first, control.signal).catch((error: unknown) => {
+              if (!control.signal.aborted) control.stop(error instanceof TransportError ? error : new TransportError("HTTP", "CLI_MODEL_CALL_FAILED: lookup failed", true));
+            }));
             return;
           }
           if (!ANTIGRAVITY_STEPS.has(step) && !antigravityBareUnknownStep(step, payload)) throw forbiddenToolUse(ANTIGRAVITY, `a ${step.slice(0, 60)} step${typeof payload?.["tool_name"] === "string" ? ` (${payload["tool_name"].slice(0, 40)})` : ""}`, true);
