@@ -532,3 +532,38 @@ it("replays mixed discovery indexes from the direct base for four runs", async (
     prior = repeat.runId;
   }
 });
+
+it.each(["identity", "schema", "content"])("checks actual discovery reuse and finding attribution after a %s change", async (failure) => {
+  const f = await fixture(baseTree);
+  const core = f.orchestrator();
+  const base = await core.run(f.config);
+  const source = new RunStore(join(f.root, ".runs", "runs"), base.runId);
+  const artifacts = await source.listArtifacts();
+  const unit = artifacts.find(({ kind }) => kind.startsWith("discovery-unit-"));
+  if (!unit) throw new Error("UNIT_ABSENT");
+  const record = await source.artifacts.get<{ unitKey: string; activityId: string; findingsKind: string }>(unit.ref);
+  const output = artifacts.find(({ nodeId, kind }) => nodeId?.startsWith(record.activityId) && /^model-activity-[a-f0-9]+$/u.test(kind));
+  if (!output) throw new Error("OUTPUT_ABSENT");
+  const saved = await source.artifacts.get<Record<string, unknown>>(output.ref);
+  if (failure !== "content") await source.publish(output.kind, { ...saved, ...(failure === "identity" ? { replayIdentity: "changed" } : { value: null }) }, output.nodeId);
+  const findings = await readIncrementalArtifact<Record<string, unknown>[]>(source, record.findingsKind);
+  expect(findings?.length).toBeGreaterThan(0);
+  await source.publish(record.findingsKind, findings?.map((finding) => ({ ...finding, title: "different content" })));
+  f.calls.length = 0;
+  const repeat = await core.run(incremental(f.config, base.runId));
+  expect(repeat.state).toBe("COMPLETED");
+  const report = await core.incrementalReport(repeat.runId);
+  const result = report.units.find(({ unitKey }) => unitKey === record.unitKey);
+  if (failure === "content") {
+    expect(result?.decision).toBe("reuse");
+  } else {
+    expect(result).toMatchObject({ decision: "regenerate", reusedFrom: null });
+    expect(result?.reasons).toContain(failure === "identity" ? "activity_identity_changed" : "source_output_invalid");
+    expect(report.savedWork.discoveryUnits).toEqual({ total: 6, reused: 5, regenerated: 1 });
+  }
+  expect(report.savedWork.modelCalls.made).toBe(f.calls.length);
+  const target = new RunStore(join(f.root, ".runs", "runs"), repeat.runId);
+  const actual = await readIncrementalArtifact<{ findings: { reusedFrom?: unknown }[] }>(target, "incremental-unit-result-" + record.unitKey);
+  expect(actual?.findings[0]).toBeDefined();
+  expect(actual?.findings[0]).not.toHaveProperty("reusedFrom");
+});

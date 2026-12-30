@@ -38,6 +38,7 @@ export const INCREMENTAL_CONTRACT_KIND = "incremental-contract";
 const UNIT_RECORD_PREFIX = "discovery-unit-";
 const UNIT_DECISION_PREFIX = "incremental-unit-";
 const UNIT_RESULT_PREFIX = "incremental-unit-result-";
+const DISPATCH_PREFIX = "incremental-dispatch-";
 const ACTIVITY_RECORD_PREFIX = "incremental-activity-";
 
 /** Build and dependency manifests. A manifest in any ancestor directory of a unit file is part of that unit's identity. */
@@ -504,10 +505,20 @@ export class IncrementalSeed implements ActivityReplaySource {
 
   setUnitDecision(record: UnitDecisionRecord): void { this.#units.set(record.activityId, record); }
 
-  async lookup(request: ActivityReplayRequest) {
-    const unitActivity = discoveryUnitActivity(request.activityId);
+  async dispatched(activityId: string): Promise<void> {
+    const id = createHash("sha256").update(activityId).digest("hex");
+    await this.target.publish(DISPATCH_PREFIX + id, { activityId }, activityId);
+  }
+
+  #scope(activityId: string) {
+    const unitActivity = discoveryUnitActivity(activityId);
     const unit = unitActivity === null ? undefined : this.#units.get(unitActivity);
-    const stage = unitActivity === null ? INCREMENTAL_AUDIT_STAGES.find(({ prefixes }) => prefixes.some((prefix) => request.activityId === prefix || request.activityId.startsWith(`${prefix}/`)))?.stage ?? null : null;
+    const stage = unitActivity === null ? INCREMENTAL_AUDIT_STAGES.find(({ prefixes }) => prefixes.some((prefix) => activityId === prefix || activityId.startsWith(`${prefix}/`)))?.stage ?? null : null;
+    return { unitActivity, unit, stage };
+  }
+
+  async lookup(request: ActivityReplayRequest) {
+    const { unitActivity, unit, stage } = this.#scope(request.activityId);
     const scope = { unitKey: unit?.unitKey ?? null, stage };
     const miss = async (reason: string) => { await this.#record(request, scope, { decision: "regenerated", reason }); return null; };
     if (unitActivity !== null) {
@@ -526,8 +537,8 @@ export class IncrementalSeed implements ActivityReplaySource {
   }
 
   async reject(request: { readonly activityId: string; readonly key: string }, reason: string): Promise<void> {
-    const unitActivity = discoveryUnitActivity(request.activityId);
-    await this.#record(request, { unitKey: unitActivity === null ? null : this.#units.get(unitActivity)?.unitKey ?? null, stage: null }, { decision: "regenerated", reason });
+    const { unit, stage } = this.#scope(request.activityId);
+    await this.#record(request, { unitKey: unit?.unitKey ?? null, stage }, { decision: "regenerated", reason });
   }
 
   async #record(request: { readonly activityId: string; readonly key: string }, scope: { unitKey: string | null; stage: string | null }, outcome: Pick<ActivityRecord, "decision" | "reason" | "sourceArtifactId" | "savedUsage">): Promise<void> {
@@ -651,10 +662,15 @@ export class DiscoveryUnits implements DiscoveryUnitHooks {
     if (decision.reusedFrom?.findingsArtifactId != null) {
       try { baseFindings = JSON.parse((await this.seed.base.readArtifact(decision.reusedFrom.findingsArtifactId)).content) as readonly SourceFinding[]; } catch { baseFindings = null; }
     }
-    const baseIds = new Set((baseFindings ?? []).map(({ sourceFindingId }) => sourceFindingId));
+    const activities = await replayOutcomes(this.store, unit.activityId);
+    const actual = unitOutcome(decision, activities);
+    const originals = new Map((baseFindings ?? []).map((finding) => [finding.sourceFindingId, canonicalJson(finding)]));
+    const source = actual.reusedFrom;
     await this.store.publish(`${UNIT_RESULT_PREFIX}${unitKey(unit)}`, {
-      unitKey: unitKey(unit), decision: decision.decision,
-      findings: accepted.map(({ sourceFindingId }) => ({ sourceFindingId, ...(decision.decision === "reuse" && baseIds.has(sourceFindingId) && decision.reusedFrom !== null ? { reusedFrom: { runId: decision.reusedFrom.runId, artifactId: decision.reusedFrom.findingsArtifactId } } : {}) })),
+      unitKey: unitKey(unit), decision: actual.decision,
+      findings: accepted.map((finding) => ({ sourceFindingId: finding.sourceFindingId,
+        ...(source?.findingsArtifactId != null && originals.get(finding.sourceFindingId) === canonicalJson(finding)
+          ? { reusedFrom: { runId: source.runId, artifactId: source.findingsArtifactId } } : {}) })),
       findingsMatchBase: baseFindings === null ? null : canonicalJson(baseFindings) === canonicalJson(accepted),
     }, unit.auditorId);
   }
@@ -671,15 +687,49 @@ async function baseUnitRecords(base: RunStore): Promise<readonly DiscoveryUnitRe
   return records;
 }
 
+/** A lookup hit is provisional until the validated answer is saved with the same provenance. */
+async function replayOutcomes(store: RunStore, unit?: string): Promise<ActivityRecord[]> {
+  const artifacts = await store.listArtifacts();
+  const byKind = new Map(artifacts.map((artifact) => [artifact.kind, artifact]));
+  const records = artifacts.filter(({ kind, nodeId }) => kind.startsWith(ACTIVITY_RECORD_PREFIX)
+    && (unit === undefined || (nodeId !== null && discoveryUnitActivity(nodeId) === unit)));
+  return Promise.all(records.map(async ({ kind, ref }) => {
+    const record = await store.artifacts.get<ActivityRecord>(ref);
+    if (record.decision !== "reused") return record;
+    const output = byKind.get(kind.slice(ACTIVITY_RECORD_PREFIX.length));
+    const saved = output && await store.artifacts.get<{ replayedFrom?: { runId: string; artifactId: string } }>(output.ref);
+    if (saved?.replayedFrom?.runId === record.baseRunId && saved.replayedFrom.artifactId === record.sourceArtifactId) return record;
+    return { ...record, decision: "regenerated" as const, reason: "replay_not_completed" };
+  }));
+}
+
+function unitOutcome(plan: UnitDecisionRecord, activities: readonly ActivityRecord[]): UnitDecisionRecord {
+  if (plan.decision !== "reuse") return plan;
+  const turns = activities.filter((item) => item.unitKey === plan.unitKey);
+  const miss = turns.find((item) => item.decision !== "reused" || item.baseRunId !== plan.reusedFrom?.runId);
+  if (turns.length > 0 && miss === undefined) return plan;
+  return { ...plan, decision: "regenerate", reusedFrom: null, reasons: [...plan.reasons, miss?.reason ?? "replay_not_completed"] };
+}
+
 /** The inspectable reuse, saved work and coverage of an incremental run, derived from its artifacts. */
 export async function incrementalReport(store: RunStore) {
   const contract = await readKind<IncrementalContract>(store, INCREMENTAL_CONTRACT_KIND);
   if (contract === null) return null;
   const artifacts = await store.listArtifacts();
   const read = async <T>(prefix: string): Promise<T[]> => Promise.all(artifacts.filter(({ kind }) => kind.startsWith(prefix)).map(({ ref }) => store.artifacts.get<T>(ref)));
-  const decisions = (await read<UnitDecisionRecord>(UNIT_DECISION_PREFIX)).filter((record) => typeof record.activityId === "string" && Array.isArray(record.reasons));
+  const plans = (await read<UnitDecisionRecord>(UNIT_DECISION_PREFIX)).filter((record) => typeof record.activityId === "string" && Array.isArray(record.reasons));
   const records = await read<DiscoveryUnitRecord>(UNIT_RECORD_PREFIX);
-  const activities = await read<ActivityRecord>(ACTIVITY_RECORD_PREFIX);
+  const activities = await replayOutcomes(store);
+  const completed = new Set(records.map(({ unitKey }) => unitKey));
+  const decisions = plans.map((plan) => unitOutcome(plan, completed.has(plan.unitKey) ? activities : []));
+  const dispatched = new Set((await read<{ activityId: string }>(DISPATCH_PREFIX)).map(({ activityId }) => activityId));
+  // Older runs lack markers. A crash between handoff and durable evidence cannot
+  // prove a send: count only markers or attempt traces, never an open reservation.
+  const traces = artifacts.filter(({ kind, nodeId }) => /^model-activity-[0-9a-f]{64}-trace$/u.test(kind) && nodeId !== null && !dispatched.has(nodeId));
+  for (const { ref } of traces) {
+    const trace = await store.artifacts.get<{ activityId: string; attempts?: { released?: string }[] }>(ref);
+    if (trace.attempts?.some(({ released }) => released !== "not_dispatched")) dispatched.add(trace.activityId);
+  }
   const identity = await readKind<SnapshotIdentity>(store, SNAPSHOT_IDENTITY_KIND);
   const reused = activities.filter(({ decision }) => decision === "reused");
   const regenerated = activities.filter(({ decision }) => decision === "regenerated");
@@ -706,7 +756,7 @@ export async function incrementalReport(store: RunStore) {
     units: decisions.map(({ unitKey: key, auditorId, scopeId, paths, decision, reasons, reusedFrom }) => ({ unitKey: key, auditorId, scopeId, paths, decision, reasons, reusedFrom })).sort((a, b) => a.unitKey.localeCompare(b.unitKey)),
     savedWork: {
       discoveryUnits: { total: decisions.length, reused: unitsReused, regenerated: decisions.length - unitsReused },
-      modelCalls: { reused: reused.length, made: regenerated.length },
+      modelCalls: { reused: reused.length, made: dispatched.size },
       // Usage the base provider did not report stays unknown rather than counted as zero.
       tokensSaved: { inputTokens: known.reduce((sum, { savedUsage }) => sum + (savedUsage?.inputTokens ?? 0), 0), outputTokens: known.reduce((sum, { savedUsage }) => sum + (savedUsage?.outputTokens ?? 0), 0), callsWithUnknownUsage: reused.length - known.length },
       regeneratedByReason: byReason,

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runConfigSchema } from "@arbitra/schemas/config.js";
 import type { HttpClient } from "@arbitra/providers/transport-contract.js";
-import { IncrementalSeed, type IncrementalContract } from "../src/incremental-audit.js";
+import { incrementalReport, IncrementalSeed, type IncrementalContract } from "../src/incremental-audit.js";
 import { ModelActivities, parsePromptJson } from "../src/model-activities.js";
 import { RunStore } from "../src/run-store.js";
 
@@ -272,4 +272,14 @@ it("publishes compact charges while preserving all settled activity IDs on resta
   expect(raw).toMatchObject({ schemaVersion: 2, attempts: 2, charged: 10, reservations: [] });
   const restarted = new RunStore(root, "run-1");
   expect((await restarted.tokenBudgetSnapshot()).reservations.map(({ activityId }) => activityId)).toEqual(["one", "two"]);
+});
+
+it("counts a retried incremental dispatch once", async () => {
+  const { store, root, config, client, send } = await fixture(10_000, 1);
+  const contract = { baseRunId: "base", stages: [] } as unknown as IncrementalContract;
+  await store.publish("incremental-contract", contract);
+  send.mockResolvedValueOnce({ status: 429, headers: { "retry-after": "0" }, body: {} });
+  await new ModelActivities(store, config, client, new IncrementalSeed(new RunStore(root, "base"), store, contract)).invoke(request());
+  expect(send).toHaveBeenCalledTimes(2);
+  expect((await incrementalReport(store))?.savedWork.modelCalls.made).toBe(1);
 });

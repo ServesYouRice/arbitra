@@ -457,6 +457,7 @@ export class BatchLane {
     } catch (error) { for (const member of members) member.reject(error); return; }
     let providerJobId: string;
     try {
+      for (const { item } of members) this.options.traces?.dispatched?.(item.activityId);
       ({ providerJobId } = await driver.submit({
         submissionKey: submission.key, modelId: group.modelId, items: members.map(({ customId, item }) => ({ customId, request: item.request })),
       }, ...this.#request()));

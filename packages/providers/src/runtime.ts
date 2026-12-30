@@ -25,7 +25,11 @@ export interface InvocationTrace {
   /** What the failed attempt's streams showed, when its transport read them (a CLI's last event and stderr). */
   readonly stream?: StreamTrace;
 }
-export interface TraceSink { record(trace: InvocationTrace): void; }
+export interface TraceSink {
+  record(trace: InvocationTrace): void;
+  /** Synchronous observation of handoff, after local admission and cancellation checks. */
+  dispatched?(activityId: string): void;
+}
 export interface RuntimeTimer {
   timeout(milliseconds: number, callback: () => void): () => void;
   sleep(milliseconds: number, signal?: AbortSignal): Promise<void>;
@@ -165,7 +169,7 @@ export class ProviderInvocationRuntime {
         attempts = attempt;
         dispatched = true;
         startedAt = this.suspends.now();
-        const result = await sendWithTimeout(transport, effectiveRequest, context.signal, context.timeoutMs, this.timer);
+        const result = await sendWithTimeout(transport, effectiveRequest, context.signal, context.timeoutMs, this.timer, () => this.options.traces.dispatched?.(context.activityId));
         localStep = "usage recording";
         await this.options.budget.recordActual(context.activityId, result.usage, reservation.reservationId);
         localStep = "continuation saving";
@@ -260,7 +264,7 @@ function boundedTimerDelay(milliseconds: number): number {
   return Math.min(MAX_TIMER_DELAY_MS, Math.ceil(milliseconds));
 }
 
-async function sendWithTimeout(transport: ProviderTransport, request: TransportRequest, outer: AbortSignal, milliseconds: number, timer: RuntimeTimer): Promise<TransportResponse> {
+async function sendWithTimeout(transport: ProviderTransport, request: TransportRequest, outer: AbortSignal, milliseconds: number, timer: RuntimeTimer, dispatched: () => void): Promise<TransportResponse> {
   if (outer.aborted) throw new TransportError("CANCELLED", "Provider request cancelled before dispatch", false);
   const controller = new AbortController();
   let rejectAbort: (error: TransportError) => void = () => {};
@@ -279,6 +283,7 @@ async function sendWithTimeout(transport: ProviderTransport, request: TransportR
   });
   let sent: Promise<TransportResponse> | undefined;
   try {
+    dispatched();
     sent = transport.send(request, controller.signal);
     return await Promise.race([sent, timeout, cancelled]);
   } catch (error) {

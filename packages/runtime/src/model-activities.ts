@@ -136,6 +136,7 @@ function provenance(answer: AnswerProvenance | null): AnswerProvenance {
  * the same request with a higher output ceiling (`lowerCeiling`) and wrote no more than this one allows.
  */
 export interface ActivityReplaySource {
+  dispatched?(activityId: string): Promise<void>;
   lookup(request: ActivityReplayRequest): Promise<AnswerProvenance & { readonly value: unknown; readonly sourceRunId: string; readonly sourceArtifactId: string } | null>;
   /** Record that a looked-up output could not be used after all, e.g. it fails its schema. */
   reject(request: { readonly activityId: string; readonly key: string }, reason: string): Promise<void>;
@@ -175,6 +176,7 @@ export class ModelActivities {
   readonly #pool: ModelPool;
   readonly #config: RunConfig;
   readonly #execution;
+  readonly #dispatchWrites = new Map<string, Promise<void>>();
   readonly #traces = new Map<string, InvocationTrace[]>();
   readonly #inflight = new Map<string, { fingerprint: string; promise: Promise<unknown> }>();
   /** Present only when `workflow.modelExecution.batch` explicitly configures a lane. */
@@ -209,7 +211,12 @@ export class ModelActivities {
     this.#wait = execution.fallbackWaitMs ?? DEFAULT_FALLBACK_WAIT_MS;
     const budget = new DurableTokenBudget(execution.maximumTokens, store.tokenBudgetBackend());
     this.#budget = budget;
-    const traces: TraceSink = { record: (trace) => {
+    const traces: TraceSink = { dispatched: (id) => {
+      if (replay?.dispatched === undefined || this.#dispatchWrites.has(id)) return;
+      // Telemetry cannot change whether a provider is called or charged. The final
+      // attempt trace also provides evidence if the marker could not be written.
+      this.#dispatchWrites.set(id, replay.dispatched(id).catch(() => undefined));
+    }, record: (trace) => {
       const traces = this.#traces.get(trace.activityId) ?? [];
       traces.push(trace);
       this.#traces.set(trace.activityId, traces);
@@ -484,6 +491,8 @@ export class ModelActivities {
     } finally {
       const traces = this.#traces.get(input.activityId) ?? [];
       this.#traces.delete(input.activityId);
+      await this.#dispatchWrites.get(input.activityId);
+      this.#dispatchWrites.delete(input.activityId);
       const executions = await this.store.nextModelTraceAttempt(input.activityId);
       const answering = this.#config.models[route] ?? profile;
       const endpointId = this.#execution.modelEndpoints[route];

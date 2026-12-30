@@ -1,3 +1,4 @@
+import { incrementalReport, IncrementalSeed, type IncrementalContract } from "../src/incremental-audit.js";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,7 +39,7 @@ async function fixture(options: { transport?: string; batch?: boolean; tools?: b
   // A restarted process: a new orchestrator over the same state directory.
   const orchestrator = () => new Orchestrator({ repository: root, stateDirectory: state, providerOptions });
   const saveContext = () => store.saveContext({ repository: root, repositoryDigest: "a".repeat(64), scope: { kind: "repository" }, consensusPolicy: "minimal", maximumRounds: 1, criticEnabled: false, modelConfiguration: config });
-  return { store, openai, create, config, orchestrator, saveContext };
+  return { store, openai, create, config, orchestrator, saveContext, providerOptions, root };
 }
 
 /** OpenAI Batch and Responses APIs as documented, over injected HTTP. */
@@ -191,4 +192,16 @@ describe("model activities on an explicit batch lane", () => {
     expect(() => validateBatchLanes(interactive.config)).toThrow("BATCH_LANE_INTERACTIVE_PROFILE:cheap");
     expect(chat.openai.requests).toEqual([]);
   });
+});
+
+it("records a dispatch for each incremental batch member at submission", async () => {
+  const { store, config, root, openai, providerOptions } = await fixture({ itemsPerSubmission: 2, collectWindowMs: 60_000 });
+  const contract = { baseRunId: "base", stages: [] } as unknown as IncrementalContract;
+  await store.publish("incremental-contract", contract);
+  const seed = new IncrementalSeed(new RunStore(root, "base"), store, contract);
+  const model = new ModelActivities(store, config, providerOptions, seed);
+  await Promise.all([1, 2].map((i) => model.invoke(request(`semantic-clustering/pair-${i}`))));
+  expect(openai.uploads[0]?.trim().split("\n")).toHaveLength(2);
+  expect(await artifact(store, (kind) => kind.startsWith("incremental-dispatch-"))).toHaveLength(2);
+  expect((await incrementalReport(store))?.savedWork.modelCalls.made).toBe(2);
 });

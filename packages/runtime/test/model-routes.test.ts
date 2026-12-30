@@ -1,5 +1,5 @@
 import { ReplaySeed, type ReplayContract } from "../src/replay-contracts.js";
-import { IncrementalSeed, type IncrementalContract } from "../src/incremental-audit.js";
+import { incrementalReport, IncrementalSeed, type IncrementalContract } from "../src/incremental-audit.js";
 import { inputBytesPerToken } from "../src/context-budget.js";
 import { providerExecutionSchema } from "@arbitra/schemas/provider-execution.js";
 import { readFailure } from "../src/failure-kinds.js";
@@ -784,4 +784,24 @@ describe("fallback answer provenance", () => {
     expect(f.send).toHaveBeenCalledTimes(1);
     expect(await f.recorded(input.activityId)).toMatchObject({ answeredBy: fallback, answeringIdentity: expect.any(String) as unknown });
   });
+});
+
+it("counts incremental dispatches across a left-out finder, a cost pause and a resume", async () => {
+  const f = await fixture({ maximumCostUsd: { "opus-api": 1.5 } });
+  const base = new RunStore(f.directory, "base");
+  const contract = { baseRunId: base.runId, stages: [] } as unknown as IncrementalContract;
+  await f.store.publish("incremental-contract", contract);
+  const seed = new IncrementalSeed(base, f.store, contract);
+  await expect(new ModelActivities(f.store, f.config, f.options, seed, ["opus-api"]).invoke(request("planner/left"))).rejects.toMatchObject({ transportCode: FINDER_LEFT_OUT });
+  expect((await incrementalReport(f.store))?.savedWork.modelCalls.made).toBe(f.send.mock.calls.length);
+  const activities = new ModelActivities(f.store, f.config, f.options, seed);
+  await activities.invoke(request("planner/1"));
+  await expect(activities.invoke(request("planner/2"))).rejects.toBeInstanceOf(ProviderBudgetSuspendedError);
+  expect((await incrementalReport(f.store))?.savedWork.modelCalls.made).toBe(1);
+  const raised = await fixture({ maximumCostUsd: { "opus-api": 10 } }, f.directory);
+  const resumed = new ModelActivities(raised.store, raised.config, raised.options, new IncrementalSeed(base, raised.store, contract));
+  await resumed.invoke(request("planner/1"));
+  await resumed.invoke(request("planner/2"));
+  expect((await incrementalReport(raised.store))?.savedWork.modelCalls.made).toBe(2);
+  expect(f.send.mock.calls.length + raised.send.mock.calls.length).toBe(2);
 });
