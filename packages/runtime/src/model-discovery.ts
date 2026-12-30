@@ -124,6 +124,8 @@ export const MAXIMUM_FAILED_UNITS_IN_A_ROW = 3;
 class FailedUnits {
   #inARow = 0; #answered = false; #last: { readonly error: unknown } | undefined;
   answered(): void { this.#inARow = 0; this.#answered = true; }
+  /** A truncated reply gives no usable answer, but is not a provider outage. */
+  outputLimited(error: unknown): void { this.#last = { error }; }
   /** Throws the failure itself once it is the last of MAXIMUM_FAILED_UNITS_IN_A_ROW in a row. */
   failed(error: unknown): void {
     // A finder a resume left out may have answered none of its units: that is the operator's choice, not a failure.
@@ -455,7 +457,8 @@ async function discoverPrimary(options: DiscoveryOptions): Promise<readonly Sour
       if (cause !== null) options.failures.answered();
       const timeLimited = ranPastTimeLimit(error, options);
       const parts = stoppedAtOutputCeiling(error, options) || cause !== null ? splitOutputLimitedUnit(options.snapshot, whole) : timeLimited ? splitOutputLimitedUnit(options.snapshot, { ...whole, afterTimeLimit: true }) : null;
-      if (parts === null && cause !== null) unsplit = { unit: whole, cause, error };
+      if (parts === null && stoppedAtOutputCeiling(error, options)) unsplit = { unit: whole, cause: "output_limited", error };
+      else if (parts === null && cause !== null) unsplit = { unit: whole, cause, error };
       // A finder a resume left out keeps the whole snapshot as its one gap.
       else if (parts === null && error instanceof ProviderInvocationFailure && error.transportCode === FINDER_LEFT_OUT) unsplit = { unit: whole, cause: "provider_failed", error };
       else if (parts === null) throw error;
@@ -483,7 +486,7 @@ async function discoverPrimary(options: DiscoveryOptions): Promise<readonly Sour
   interface Audited { readonly scope: { scopeId: string; paths: readonly string[]; estimatedTokens: number | null; splitModules: readonly string[] }; readonly findings: readonly SourceFinding[]; readonly validation: ScopeValidation; readonly splitModules: readonly string[];
     /** A unit that failed at the provider, recorded once the finder's discovery is done. */
     readonly failed?: Gap }
-  interface Declined { readonly unit: PendingUnit; readonly cause: "provider_refused" | "reply_rejected" | "provider_failed"; readonly error: unknown }
+  interface Declined { readonly unit: PendingUnit; readonly cause: "provider_refused" | "reply_rejected" | "provider_failed" | "output_limited"; readonly error: unknown }
   interface Outcome { readonly audited: readonly Audited[]; readonly splits: readonly { scopeId: string; into: readonly string[]; declined?: true; timeLimited?: true }[];
     /** A part of a declined unit declined too, left for its caller to split again or record. */
     readonly deferred?: Declined;
@@ -493,7 +496,8 @@ async function discoverPrimary(options: DiscoveryOptions): Promise<readonly Sour
   // Every call of this audit takes its place from one allowance, however deep its units split.
   const limited = sharedLimit(concurrency);
   const record = async ({ unit, cause, error }: Declined, scopeId = unitScopeId(unit)): Promise<Outcome> => {
-    const { window } = unit;
+    if (cause === "output_limited") options.failures.outputLimited(error);
+    const window = unit.window ?? (cause === "output_limited" ? { startLine: 1, endLine: 1 } : undefined);
     // This auditor leaves the source unexamined and says so; the audit goes on with what the others found.
     const surfaces = unit.files.map(({ path }) => window === undefined ? path : `${path}:${window.startLine}-${window.endLine}`);
     const gap: Gap = { scopeId, cause, surfaces, reason: (error instanceof ModelRefusalError ? error.refusal : error instanceof Error ? error.message : String(error)).slice(0, 500),
@@ -539,7 +543,7 @@ async function discoverPrimary(options: DiscoveryOptions): Promise<readonly Sour
       // The marker is durable, so a resumed run splits the same way without repeating the call.
       if (stoppedAtOutputCeiling(error, selected)) {
         const parts = splitOutputLimitedUnit(options.snapshot, unit);
-        if (parts === null) throw error;
+        if (parts === null) return { ...await record({ unit, cause: "output_limited", error }), unanswered: true };
         return replaced(unit, parts, "output_limit");
       }
       // A call's time is its output, thinking included, at its model's rate, so a part takes about half as long.

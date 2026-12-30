@@ -538,3 +538,26 @@ it.each([0, 3000])("keeps encrypted Responses state with its tool exchange under
   expect(await create().invoke(input)).toEqual({ answer: "ok" });
   expect(requests).toHaveLength(2);
 });
+
+it.each([true, false])("persists an irreducible output gap without repeating spend (whole=%s)", async (whole) => {
+  const source = { root: "fixture", files: (whole ? ["a.ts"] : ["a.ts", "b.ts"]).map((path) => ({ path, lines: ["const value = null;"], lineStartBytes: [0], byteLength: 19 })) };
+  const { create, send, store } = await setup(2, 0, 0, source);
+  send.mockImplementation(async (value) => {
+    const inputs = (value.body as { input: { role: string; content: string }[] }).input;
+    const paths = inputs.filter(({ role }) => role === "user").flatMap(({ content }) => (JSON.parse(content) as { files?: { path: string }[] }).files?.map(({ path }) => path) ?? []);
+    return { status: 200, headers: {}, body: paths.includes("a.ts")
+      ? { status: "incomplete", incomplete_details: { reason: "max_output_tokens" }, output_text: '{"findings":', usage: { input_tokens: 10, output_tokens: 500 } }
+      : { output_text: JSON.stringify({ findings: [], truncated: false, unexaminedDueToBudget: [], limitations: [] }), usage: { input_tokens: 10, output_tokens: 10 } } };
+  });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const run = discoverWithModel({ auditorId: "auditor-a", modelProfileId: "auditor-a", snapshot: source, activities: create(), store, signal: new AbortController().signal });
+    if (whole) await expect(run).rejects.toThrow("MODEL_OUTPUT_LIMIT_REACHED");
+    else expect(await run).toEqual([]);
+    const artifacts = await store.listArtifacts();
+    const gap = artifacts.find(({ kind }) => kind.startsWith("discovery-declined-"));
+    expect(gap).toBeDefined();
+    expect(JSON.parse((await store.readArtifact(gap?.artifactId ?? "")).content)).toMatchObject({ cause: "output_limited", surfaces: ["a.ts:1-1"] });
+    expect(artifacts.some(({ kind }) => kind.startsWith("model-output-limit-"))).toBe(true);
+    expect(send).toHaveBeenCalledTimes(whole ? 1 : 3);
+  }
+});

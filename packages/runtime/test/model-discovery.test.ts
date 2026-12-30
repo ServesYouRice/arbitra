@@ -554,13 +554,13 @@ describe("independent model discovery", () => {
     expect((await artifact(store, "discovery-scopes-auditor-a") as { scopes: { paths: string[] }[] }).scopes.map(({ paths }) => paths)).toEqual([["a.ts"], ["b.ts"], ["c.ts"]]);
   });
 
-  it("fails explicitly when a single line still stops at the output ceiling", async () => {
+  it("fails explicitly when every single line still stops at the output ceiling", async () => {
     const root = await mkdtemp(join(tmpdir(), "arbitra-discovery-output-line-")); directories.push(root);
     const store = new RunStore(root, "run-output-line");
     const { activities, spent } = ceilinged(() => true);
     const run = () => discoverWithModel({ auditorId: "auditor-a", modelProfileId: "model", snapshot: { root: "fixture", files: [fileOf("a.ts", ["const a = null;", "const b = null;"])] }, activities, store, signal: new AbortController().signal });
     await expect(run()).rejects.toThrow(/^MODEL_OUTPUT_LIMIT_REACHED:auditor-a\/window-[0-9a-f]{24}\/discovery$/u);
-    expect(spent.map(({ payload }) => payload.files[0]?.lines.map(({ line }) => line))).toEqual([[1, 2], [1]]);
+    expect(spent.map(({ payload }) => payload.files[0]?.lines.map(({ line }) => line))).toEqual([[1, 2], [1], [2]]);
   });
 
   it("records a follow-up that stops at the output ceiling and keeps the primary findings", async () => {
@@ -750,4 +750,17 @@ it.each(["primary", "follow", "follow-gap"])("visits converging %s split ranges 
   visits.length = 0;
   expect(await run(1)).toEqual(first);
   expect(visits).toEqual([...new Set(visits)]);
+});
+
+it("keeps findings from another line after an irreducible output limit", async () => {
+  const root = await mkdtemp(join(tmpdir(), "arbitra-line-gap-"));
+  directories.push(root);
+  const store = new RunStore(root, "line-gap");
+  const { activities, spent } = ceilinged(({ files }) => files[0]?.lines[0]?.line === 1);
+  const run = () => discoverWithModel({ auditorId: "auditor-a", modelProfileId: "model", snapshot: { root: "fixture", files: [fileOf("a.ts", ["const a = null;", "const b = null;"])] }, activities, store, signal: new AbortController().signal });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    expect((await run()).map(({ locations }) => locations[0]?.startLine)).toEqual([2]);
+    expect(await artifact(store, "discovery-validation-auditor-a")).toMatchObject({ acceptedCount: 1, unexaminedDueToBudget: ["discovery_output_limited:a.ts:1-1"] });
+    expect(spent).toHaveLength(3);
+  }
 });
