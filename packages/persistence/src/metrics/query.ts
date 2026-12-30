@@ -65,7 +65,11 @@ export function queryActivityTraces(traces: readonly ModelActivityTraceRecord[],
     const values = groups.get(key) ?? []; values.push(trace); groups.set(key, values);
   }
   return Object.freeze([...groups.entries()].map(([key, values]) => aggregate(query.groupBy, key, values))
-    .sort((left, right) => JSON.stringify(left.group).localeCompare(JSON.stringify(right.group))));
+    .sort((left, right) => {
+      const first = JSON.stringify(left.group);
+      const second = JSON.stringify(right.group);
+      return first < second ? -1 : first > second ? 1 : 0;
+    }));
 }
 
 function guardAggregation(traces: readonly ModelActivityTraceRecord[], groupBy: readonly IdentityDimension[]): void {

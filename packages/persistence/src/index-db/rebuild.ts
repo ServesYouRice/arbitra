@@ -68,7 +68,7 @@ async function buildProjection(runsDirectory: string, indexPath: string) {
     let traceCount = 0; let runCount = 0;
     database.exec("BEGIN IMMEDIATE");
     try {
-      for (const entry of entries.filter((item) => item.isDirectory() && isTraceRunId(item.name)).sort((left, right) => left.name.localeCompare(right.name))) {
+      for (const entry of entries.filter((item) => item.isDirectory() && isTraceRunId(item.name)).sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0)) {
         const traces = await loadActivityTraces(runsDirectory, entry.name);
         if (traces.length > 0) runCount += 1;
         for (const trace of traces) {

@@ -199,7 +199,7 @@ function humanPolicy(node: RunnerNode, policy: CheckpointPolicy | undefined): Ch
 }
 
 function checkpointVersion(node: RunnerNode, inputs: ReadonlyMap<string, unknown>): string {
-  const subject = { node, inputs: [...inputs.entries()].sort(([a], [b]) => a.localeCompare(b)) };
+  const subject = { node, inputs: [...inputs.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0) };
   return createHash("sha256").update(canonicalJson(subject)).digest("hex");
 }
 

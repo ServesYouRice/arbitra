@@ -21,7 +21,7 @@ export function computeConsensus(board: ConsensusBoard, policy: ConsensusPolicy 
   if (!Number.isSafeInteger(context.round) || context.round < 0 || context.round > maximumRounds) throw new Error("INVALID_PEER_REVIEW_ROUND");
   const auditors = context.auditors; const auditorIds = new Set(auditors.map(({ auditorId }) => auditorId)); if (auditorIds.size !== auditors.length || auditors.length === 0) throw new Error("INVALID_CONSENSUS_AUDITORS");
   const groupByAuditor = new Map(auditors.map(({ auditorId, independenceGroup }) => [auditorId, independenceGroup])); const exhausted = context.round >= maximumRounds;
-  const candidates = Object.values(board.candidates).sort((a, b) => a.candidateId.localeCompare(b.candidateId)).map((candidate) => decide(candidate, policy, auditors, groupByAuditor, exhausted, maximumRounds === 0));
+  const candidates = Object.values(board.candidates).sort((a, b) => a.candidateId < b.candidateId ? -1 : a.candidateId > b.candidateId ? 1 : 0).map((candidate) => decide(candidate, policy, auditors, groupByAuditor, exhausted, maximumRounds === 0));
   return Object.freeze({ policy: policy.name, auditorCount: auditors.length, round: context.round, exhausted, candidates: Object.freeze(candidates) });
 }
 

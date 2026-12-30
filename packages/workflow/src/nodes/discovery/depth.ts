@@ -7,7 +7,7 @@ const SECURITY_SURFACE = /(?:auth(?:entication|orization)?|tenant|permission|sec
 
 export function allocateDiscoveryScopes(depth: AuditDepth, auditorIds: readonly string[], modules: readonly DiscoveryModule[], hotspots: readonly DiscoveryHotspot[]): readonly AuditorScope[] {
   if (auditorIds.length === 0 || new Set(auditorIds).size !== auditorIds.length) throw new Error("INVALID_DISCOVERY_AUDITORS");
-  const ordered = [...modules].sort((a, b) => a.id.localeCompare(b.id));
+  const ordered = [...modules].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   const hotspotPaths = new Set([...hotspots].sort((a, b) => a.rank - b.rank || b.score - a.score).slice(0, Math.max(1, Math.ceil(hotspots.length / 4))).map(({ path }) => path));
   const security = ordered.filter((module) => SECURITY_SURFACE.test(module.id) || module.files.some((path) => SECURITY_SURFACE.test(path)));
   const hotspot = ordered.filter((module) => module.files.some((path) => hotspotPaths.has(path)));

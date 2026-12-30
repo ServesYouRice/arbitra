@@ -89,7 +89,7 @@ export class WorkflowGraphStore {
       if (text === null) continue;
       records.push(Object.freeze(summaryOf(parseStored(text, graphId, version))));
     }
-    return Object.freeze(records.sort((a, b) => a.savedAt.localeCompare(b.savedAt) || a.version.localeCompare(b.version)));
+    return Object.freeze(records.sort((a, b) => (a.savedAt < b.savedAt ? -1 : a.savedAt > b.savedAt ? 1 : 0) || (a.version < b.version ? -1 : a.version > b.version ? 1 : 0)));
   }
 
   async list(): Promise<readonly WorkflowGraphSummary[]> {

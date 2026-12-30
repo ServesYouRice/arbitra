@@ -30,10 +30,10 @@ export function renderImplementation(manifest: ImplementationManifest, options: 
   emit("context/architecture.md", renderArchitectureContext(manifest));
   emit("context/invariants.md", renderInvariantContext(manifest));
   emit("context/requirements.md", renderRequirements(manifest));
-  for (const issue of [...(manifest.issues ?? [])].sort((left, right) => left.id.localeCompare(right.id))) emit(`issues/${issue.id}.md`, renderIssue(issue));
+  for (const issue of [...(manifest.issues ?? [])].sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0)) emit(`issues/${issue.id}.md`, renderIssue(issue));
   emit("issues/README.md", manifest.issues?.length ? "# Canonical issues\n\nSee the ID-named issue files in this directory.\n" : "# Canonical issues\n\nNo canonical issues were recorded.\n");
   emit("tasks/INDEX.md", renderTaskIndex(manifest));
-  for (const task of [...manifest.tasks].sort((left, right) => left.id.localeCompare(right.id))) {
+  for (const task of [...manifest.tasks].sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0)) {
     const scope = scopes.get(task.id) ?? { write: [], read: [] };
     emit(`tasks/${task.id}/task.md`, renderTask(task, scope.write, scope.read));
   }
@@ -41,12 +41,12 @@ export function renderImplementation(manifest: ImplementationManifest, options: 
   emit("execution/README.md", renderExecutionReadme(manifest));
   emit("progress.schema.json", `${stableJson(manifest.progressSchema)}\n`);
   emit("progress.jsonl", "");
-  return Object.freeze(Object.fromEntries(entries.sort(([left], [right]) => left.localeCompare(right))));
+  return Object.freeze(Object.fromEntries(entries.sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)));
 }
 
 export function writeImplementation(tree: RenderedTree, directory: string): void {
   const root = resolve(directory);
-  for (const [relative, content] of Object.entries(tree).sort(([left], [right]) => left.localeCompare(right))) {
+  for (const [relative, content] of Object.entries(tree).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)) {
     if (!safeRelative(relative)) throw new Error(`UNSAFE_RENDER_PATH:${relative}`);
     const target = resolve(root, relative);
     if (target !== root && !target.startsWith(`${root}${sep}`)) throw new Error(`RENDER_PATH_OUTSIDE_ROOT:${relative}`);
@@ -56,7 +56,7 @@ export function writeImplementation(tree: RenderedTree, directory: string): void
 }
 
 function selectTask(manifest: ImplementationManifest, selected?: string): ManifestTask {
-  const task = selected === undefined ? [...manifest.tasks].sort((left, right) => left.id.localeCompare(right.id))[0] : manifest.tasks.find(({ id }) => id === selected);
+  const task = selected === undefined ? [...manifest.tasks].sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0)[0] : manifest.tasks.find(({ id }) => id === selected);
   if (task === undefined) throw new Error(`UNKNOWN_SELECTED_TASK:${selected ?? "none"}`);
   return task;
 }
@@ -79,7 +79,7 @@ function matches(pattern: string, path: string): boolean {
 function safeRelative(path: string): boolean { const value = normalize(path); return value.length > 0 && !value.startsWith("/") && !/^[A-Za-z]:\//u.test(value) && !value.split("/").includes(".."); }
 function normalize(path: string): string { return path.replaceAll("\\", "/").replace(/^\.\//u, "").replace(/\/{2,}/gu, "/"); }
 function unique(values: readonly string[]): string[] { return [...new Set(values.map(normalize))].sort(); }
-function stableJson(value: unknown): string { if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`; if (typeof value === "object" && value !== null) return `{${Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, child]) => `${JSON.stringify(key)}:${stableJson(child)}`).join(",")}}`; return JSON.stringify(value); }
+function stableJson(value: unknown): string { if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`; if (typeof value === "object" && value !== null) return `{${Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, child]) => `${JSON.stringify(key)}:${stableJson(child)}`).join(",")}}`; return JSON.stringify(value); }
 
 export * from "./execution-state.js";
 export * from "./manifest.js";

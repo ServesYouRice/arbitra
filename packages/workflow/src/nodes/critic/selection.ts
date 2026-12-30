@@ -34,7 +34,7 @@ export function selectCritic(
   const eligible = pool.filter((candidate) => candidate.id !== planner.id && candidate.available && rank[candidate.capability] >= rank[planner.capability]).sort((left, right) => {
     const leftIndependent = left.independenceGroup === planner.independenceGroup ? 1 : 0;
     const rightIndependent = right.independenceGroup === planner.independenceGroup ? 1 : 0;
-    return leftIndependent - rightIndependent || rank[left.capability] - rank[right.capability] || left.id.localeCompare(right.id);
+    return leftIndependent - rightIndependent || rank[left.capability] - rank[right.capability] || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
   });
   const critic = eligible[0];
   if (critic === undefined) return Object.freeze({ kind: "skipped", reason: "no_available_critic_at_or_above_planner_capability", degradedReviewCoverage: true, rejectedAlternatives: Object.freeze(rejected) });

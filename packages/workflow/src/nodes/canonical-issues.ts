@@ -48,7 +48,7 @@ export function canonicaliseIssues(board: CanonicalisationBoard, verification: r
   for (const [id, candidate] of Object.entries(board.candidates)) if (id !== candidate.candidateId) throw new Error(`CANONICAL_CANDIDATE_ID_MISMATCH:${id}`);
   for (const id of consensusById.keys()) if (!Object.hasOwn(board.candidates, id)) throw new Error(`ORPHAN_CANONICAL_CONSENSUS:${id}`);
   const singleSource = board.consensus.auditorCount === 1;
-  const issues = Object.values(board.candidates).sort((a, b) => a.candidateId.localeCompare(b.candidateId)).map((candidate): CanonicalIssue => {
+  const issues = Object.values(board.candidates).sort((a, b) => a.candidateId < b.candidateId ? -1 : a.candidateId > b.candidateId ? 1 : 0).map((candidate): CanonicalIssue => {
     if (candidate.sourceFindingIds.length === 0) throw new Error(`CANONICAL_ISSUE_REQUIRES_SOURCE_FINDING:${candidate.candidateId}`);
     const consensus = consensusById.get(candidate.candidateId); if (consensus === undefined) throw new Error(`MISSING_CANONICAL_CONSENSUS:${candidate.candidateId}`);
     if (consensus.reviewDenominator !== board.consensus.auditorCount) throw new Error(`CANONICAL_REVIEW_DENOMINATOR_MISMATCH:${candidate.candidateId}`);

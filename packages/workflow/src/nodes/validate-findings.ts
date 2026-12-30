@@ -40,7 +40,7 @@ export async function validateFindings(findings: readonly FindingSubmission[], s
       rejected.push(Object.freeze({ ...withoutRef, rejectionRef }));
     }
   }
-  const summaries = [...quality].sort(([a], [b]) => a.localeCompare(b)).map(([auditorId, value]) => Object.freeze({ auditorId, total: value.total, accepted: value.accepted, rejected: value.rejected, repaired: value.repaired, invalidLocationCount: value.invalidLocations, invalidLocationRate: rate(value.invalidLocations, value.total), invalidEvidenceCount: value.invalidEvidence, invalidEvidenceRate: rate(value.invalidEvidence, value.total) }));
+  const summaries = [...quality].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([auditorId, value]) => Object.freeze({ auditorId, total: value.total, accepted: value.accepted, rejected: value.rejected, repaired: value.repaired, invalidLocationCount: value.invalidLocations, invalidLocationRate: rate(value.invalidLocations, value.total), invalidEvidenceCount: value.invalidEvidence, invalidEvidenceRate: rate(value.invalidEvidence, value.total) }));
   return Object.freeze({ accepted: Object.freeze(accepted), rejected: Object.freeze(rejected), repairs: Object.freeze(repairs), summaries: Object.freeze(summaries) });
 }
 

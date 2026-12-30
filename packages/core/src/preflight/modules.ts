@@ -15,7 +15,7 @@ export function approximateModules(files: readonly ModuleSourceFile[]): readonly
   const sourceFiles = files
     .filter(({ path }) => isSourceFile(path))
     .map(({ path, content }) => ({ path: normalize(path), content: content ?? "" }))
-    .sort((left, right) => left.path.localeCompare(right.path));
+    .sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
   const paths = new Set(sourceFiles.map(({ path }) => path));
   const parents = new Map(sourceFiles.map(({ path }) => [path, path]));
   const evidence = new Map<string, Set<string>>();
@@ -47,7 +47,7 @@ export function approximateModules(files: readonly ModuleSourceFile[]): readonly
       files: Object.freeze(sorted),
       evidence: Object.freeze([...new Set(sorted.flatMap((path) => [...(evidence.get(path) ?? [])]))].sort()),
     });
-  }).sort((left, right) => left.id.localeCompare(right.id)));
+  }).sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
 }
 
 /**

@@ -12,7 +12,7 @@ export interface PeerReviewRoundResult { readonly operations: readonly PeerIssue
 export async function peerReviewRound(board: ConsensusBoard, policy: ConsensusPolicy, round: number, dependencies: { readonly auditors: readonly ConsensusAuditor[]; readonly rng: ReviewRng; readonly runtime: PeerReviewRuntime }): Promise<PeerReviewRoundResult> {
   if (!Number.isSafeInteger(round) || round < 1 || round > 3) throw new Error("PEER_REVIEW_ROUND_OUT_OF_RANGE");
   if (dependencies.auditors.length <= 1) return Object.freeze({ operations: Object.freeze([]), dispatches: Object.freeze([]) });
-  const allCandidates = Object.values(board.candidates).filter(({ status }) => status !== "merged" && status !== "split").sort((a, b) => a.candidateId.localeCompare(b.candidateId)); const operations: PeerIssueOperation[] = []; const dispatches: RoundDispatchRecord[] = [];
+  const allCandidates = Object.values(board.candidates).filter(({ status }) => status !== "merged" && status !== "split").sort((a, b) => a.candidateId < b.candidateId ? -1 : a.candidateId > b.candidateId ? 1 : 0); const operations: PeerIssueOperation[] = []; const dispatches: RoundDispatchRecord[] = [];
   const createdIds = new Set<string>();
   const reviewerOrder = dependencies.rng.forActivity(`peer-review:${round}:reviewers`).shuffle([...dependencies.auditors]);
   const prepared = reviewerOrder.map((reviewer, reviewerIndex) => {

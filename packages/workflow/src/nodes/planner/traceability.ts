@@ -93,7 +93,7 @@ export function validateSharedWriteOrder(tasks: readonly WriteScopedTask[], edge
   const diagnostics: TraceabilityDiagnostic[] = []; const seen = new Set<string>(); let omitted = 0;
   for (const [position, left] of writers.entries()) for (const right of writers.slice(position + 1)) {
     if (left.task.id === right.task.id) continue;
-    const [first, second] = left.task.id.localeCompare(right.task.id) <= 0 ? [left, right] : [right, left];
+    const [first, second] = left.task.id <= right.task.id ? [left, right] : [right, left];
     const key = JSON.stringify([first.task.id, second.task.id]); if (seen.has(key)) continue; seen.add(key);
     const shared = sharedWrites(first, second);
     if (shared.length === 0 || reachable(first.task.id).has(second.task.id) || reachable(second.task.id).has(first.task.id)) continue;
@@ -245,7 +245,7 @@ export function withSharedWritesOrdered<TPlan extends { readonly mode: Traceable
     for (let next = stack.pop(); next !== undefined; next = stack.pop()) { if (next === to) return true; if (!found.has(next)) { found.add(next); stack.push(...(edges.get(next) ?? [])); } }
     return false;
   };
-  const writers = writeScopes(plan.tasks).sort((left, right) => left.task.id.localeCompare(right.task.id));
+  const writers = writeScopes(plan.tasks).sort((left, right) => left.task.id < right.task.id ? -1 : left.task.id > right.task.id ? 1 : 0);
   const added: { from: string; to: string; paths: readonly string[] }[] = [];
   for (const [position, second] of writers.entries()) {
     if (second.task.dependencies === undefined) continue;

@@ -12,6 +12,9 @@ const tester = new RuleTester({
 
 tester.run("no-workflow-nondeterminism", rule, {
   valid: [
+    "a.localeCompare(b, 'cs')",
+    "new Intl.Collator(['en'])",
+    "Intl.Collator('fr')",
     runtime + "runtime.activity('clock', async () => Date.now())",
     runtime + "runtime.activity('rng', async () => Math.random())",
     runtime + "runtime.activity('network', async () => fetch('https://example.invalid'))",
@@ -29,6 +32,14 @@ tester.run("no-workflow-nondeterminism", rule, {
     "// arbitra-determinism: allow -- adapter boundary\nDate.now()",
   ],
   invalid: [
+    ...[
+      "edges.sort((a, b) => a.id.localeCompare(b.id))",
+      "a.localeCompare(b, undefined, options)",
+      "a['localeCompare'](b)",
+      "new Intl.Collator()",
+      "Intl.Collator(undefined)",
+      runtime + "runtime.activity(id, () => a.localeCompare(b))",
+    ].map((code) => ({ code, errors: [{ messageId: "implicitLocale" }] })),
     { code: "const activity = fn => fn(); activity(() => Date.now())", errors: outside },
     { code: "runtime.activity(id, () => Date.now())", errors: outside },
     { code: "const r = {}; r.activity(id, () => Date.now())", errors: outside },

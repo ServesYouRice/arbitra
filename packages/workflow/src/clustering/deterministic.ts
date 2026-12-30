@@ -43,7 +43,7 @@ const ISOLATED_CATEGORIES: ReadonlySet<string> = new Set(["PROMPT_INJECTION"]);
  * check rejected that title and the defect was lost. On the labelled corpora the rule takes false merges from
  * 11 to 2 (authored) and from 22 to 19 (P06 real models) and loses no true merge. */
 export function deterministicCluster(inputs: readonly ValidatedClusterInput[], options: { readonly proposeStructural?: boolean } = {}): StrategyResult {
-  const findings = [...inputs].sort((a, b) => a.finding.sourceFindingId.localeCompare(b.finding.sourceFindingId));
+  const findings = [...inputs].sort((a, b) => a.finding.sourceFindingId < b.finding.sourceFindingId ? -1 : a.finding.sourceFindingId > b.finding.sourceFindingId ? 1 : 0);
   if (findings.some(({ validation }) => validation !== "accepted")) throw new Error("CLUSTERING_REQUIRES_VALIDATED_FINDINGS");
   const ids = findings.map(({ finding }) => finding.sourceFindingId); if (new Set(ids).size !== ids.length) throw new Error("DUPLICATE_CLUSTER_SOURCE_FINDING");
   const parent = new Map(ids.map((id) => [id, id])); const ambiguous: CandidatePair[] = []; const operations: ClusterOperation[] = []; let deterministicPairsResolved = 0;
@@ -103,7 +103,7 @@ function comparable(input: ValidatedClusterInput): ComparedFinding {
 }
 function isolated({ finding: a }: ComparedFinding, { finding: b }: ComparedFinding): boolean { return a.category !== b.category && (ISOLATED_CATEGORIES.has(a.category) || ISOLATED_CATEGORIES.has(b.category)); }
 function pairKey(left: number, right: number): string { return left < right ? `${left}:${right}` : `${right}:${left}`; }
-function byIds(x: CandidatePair, y: CandidatePair): number { return x.a.id.localeCompare(y.a.id) || x.b.id.localeCompare(y.b.id); }
+function byIds(x: CandidatePair, y: CandidatePair): number { return (x.a.id < y.a.id ? -1 : x.a.id > y.a.id ? 1 : 0) || (x.b.id < y.b.id ? -1 : x.b.id > y.b.id ? 1 : 0); }
 
 /** The findings of other answers that read most like one finding: at most `SIMILAR_TEXT.partners`, most alike first. */
 function nearest(compared: readonly ComparedFinding[], index: number, similarity: Float64Array): readonly number[] {
@@ -152,7 +152,7 @@ function sharedLines(a: ValidatedClusterInput["finding"], b: ValidatedClusterInp
 
 export function clustersFrom(parent: Map<string, string>): readonly FindingCluster[] {
   const groups = new Map<string, string[]>(); for (const id of [...parent.keys()].sort()) { const root = find(parent, id); const values = groups.get(root) ?? []; values.push(id); groups.set(root, values); }
-  return Object.freeze([...groups.values()].map((sourceFindingIds) => Object.freeze({ clusterId: clusterId(sourceFindingIds), sourceFindingIds: Object.freeze(sourceFindingIds) })).sort((a, b) => a.clusterId.localeCompare(b.clusterId)));
+  return Object.freeze([...groups.values()].map((sourceFindingIds) => Object.freeze({ clusterId: clusterId(sourceFindingIds), sourceFindingIds: Object.freeze(sourceFindingIds) })).sort((a, b) => a.clusterId < b.clusterId ? -1 : a.clusterId > b.clusterId ? 1 : 0));
 }
 export function mergeParent(parent: Map<string, string>, left: string, right: string): void { union(parent, left, right); }
 export function parentFrom(clusters: readonly FindingCluster[]): Map<string, string> {
@@ -188,7 +188,11 @@ function signals(left: ComparedFinding, right: ComparedFinding): { score: number
 }
 function keywords(text: string): string[] { return ["race", "authorization", "authentication", "injection", "overflow", "timeout", "deadlock", "leak", "traversal", "validation"].filter((word) => text.toLocaleLowerCase("en-US").includes(word)); }
 function normalize(value: string): string { return value.toLocaleLowerCase("en-US").replace(/[^a-z0-9]+/gu, " ").trim(); }
-function fingerprint(finding: ValidatedClusterInput["finding"]): string { return JSON.stringify({ category: finding.category, title: normalize(finding.title), problem: normalize(finding.problem), locations: [...finding.locations].map(({ path, startLine, endLine, symbol }) => ({ path, startLine, endLine, symbol: symbol ?? null })).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))), recommendedFix: normalize(finding.recommendedFix) }); }
+function fingerprint(finding: ValidatedClusterInput["finding"]): string { return JSON.stringify({ category: finding.category, title: normalize(finding.title), problem: normalize(finding.problem), locations: [...finding.locations].map(({ path, startLine, endLine, symbol }) => ({ path, startLine, endLine, symbol: symbol ?? null })).sort((a, b) => {
+      const first = JSON.stringify(a);
+      const second = JSON.stringify(b);
+      return first < second ? -1 : first > second ? 1 : 0;
+    }), recommendedFix: normalize(finding.recommendedFix) }); }
 function find(parent: Map<string, string>, id: string): string { const value = parent.get(id); if (value === undefined) throw new Error(`UNKNOWN_CLUSTER_FINDING:${id}`); if (value === id) return id; const root = find(parent, value); parent.set(id, root); return root; }
 function union(parent: Map<string, string>, left: string, right: string): void { const a = find(parent, left); const b = find(parent, right); if (a !== b) parent.set(a < b ? b : a, a < b ? a : b); }
 function clusterId(ids: readonly string[]): string { return `C-${createHash("sha256").update(JSON.stringify([...ids].sort())).digest("hex").slice(0, 12)}`; }

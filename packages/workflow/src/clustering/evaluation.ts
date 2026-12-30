@@ -73,7 +73,7 @@ export function embeddingPairResolver(vectors: ReadonlyMap<string, Float32Array>
 /** `E2`: single-linkage over every pair with cosine ≥ threshold, ignoring structure. Descriptive only. */
 export function embeddingThresholdStrategy(vectors: ReadonlyMap<string, Float32Array>, threshold: number): ClusteringStrategy {
   return Object.freeze({ id: `embedding-threshold-${threshold}`, cluster(inputs: readonly ValidatedClusterInput[]): StrategyResult {
-    const findings = [...inputs].sort((a, b) => a.finding.sourceFindingId.localeCompare(b.finding.sourceFindingId)); const ids = findings.map(({ finding }) => finding.sourceFindingId);
+    const findings = [...inputs].sort((a, b) => a.finding.sourceFindingId < b.finding.sourceFindingId ? -1 : a.finding.sourceFindingId > b.finding.sourceFindingId ? 1 : 0); const ids = findings.map(({ finding }) => finding.sourceFindingId);
     const parent = new Map(ids.map((id) => [id, id])); const operations: { readonly type: "merge"; readonly sourceFindingIds: readonly string[]; readonly reason: "semantic" }[] = [];
     for (let left = 0; left < ids.length; left += 1) for (let right = left + 1; right < ids.length; right += 1) { const a = ids[left] as string; const b = ids[right] as string; if (similarity(vectors, a, b) >= threshold) { link(parent, a, b); operations.push(Object.freeze({ type: "merge", sourceFindingIds: Object.freeze([a, b]), reason: "semantic" })); } }
     return Object.freeze({ findings: Object.freeze(findings), clusters: clustersFrom(parent), ambiguousPairs: Object.freeze([]), operations: Object.freeze(operations), deterministicPairsResolved: 0 });

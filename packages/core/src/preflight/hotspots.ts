@@ -50,7 +50,7 @@ export function rankHotspots(gitLog: string): readonly Hotspot[] {
 
   const recencyOrder = [...facts.entries()]
     .sort((left, right) => compareNullableDate(right[1].lastChangedAt, left[1].lastChangedAt)
-      || left[0].localeCompare(right[0]));
+      || (left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0));
   const recencyRanks = new Map(recencyOrder.map(([path], index) => [path, index + 1]));
   const maximumChurn = Math.max(1, ...[...facts.values()].map(({ churn }) => churn));
   const maximumAuthors = Math.max(1, ...[...facts.values()].map(({ authors }) => authors.size));
@@ -75,7 +75,7 @@ export function rankHotspots(gitLog: string): readonly Hotspot[] {
       recencyRank,
       score,
     };
-  }).sort((left, right) => right.score - left.score || left.path.localeCompare(right.path));
+  }).sort((left, right) => right.score - left.score || (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
 
   return Object.freeze(ranked.map((hotspot, index) => Object.freeze({
     ...hotspot,
@@ -104,7 +104,7 @@ function compareNullableDate(left: string | null, right: string | null): number 
   if (left === right) return 0;
   if (left === null) return -1;
   if (right === null) return 1;
-  return left.localeCompare(right);
+  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 function round(value: number): number {

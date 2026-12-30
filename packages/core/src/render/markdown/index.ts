@@ -95,7 +95,7 @@ export function renderTask(task: ManifestTask, writeScope: readonly string[], re
 }
 
 export function renderTaskIndex(manifest: ImplementationManifest): string {
-  return markdownFile(["# Task index", ...[...manifest.tasks].sort((left, right) => left.id.localeCompare(right.id)).map((task) => `- ${inlineCode(task.id)} · phase ${inlineCode(task.phase)} · [contract](${task.id}/task.md)`) ]);
+  return markdownFile(["# Task index", ...[...manifest.tasks].sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0).map((task) => `- ${inlineCode(task.id)} · phase ${inlineCode(task.phase)} · [contract](${task.id}/task.md)`) ]);
 }
 
 export function renderValidation(manifest: ImplementationManifest): string {

@@ -13,6 +13,7 @@ module.exports = {
     },
     schema: [],
     messages: {
+      implicitLocale: "Use code-unit ordering or specify a locale. Default collation varies between machines.",
       outsideActivity:
         "{{operation}} is workflow-relevant nondeterminism in {{layer}}. " +
         "Invoke it inside an activity() callback so replay remains deterministic.",
@@ -121,6 +122,22 @@ module.exports = {
       );
     }
 
+    // Even activity results may carry the chosen order into persisted data.
+    function checkLocale(node) {
+      const member = node.callee;
+      if (member.type !== "MemberExpression") return;
+      const name = member.computed ? member.property.value : member.property.name;
+      let locale;
+      if (name === "localeCompare") locale = node.arguments[1];
+      else if (name === "Collator" && member.object.type === "Identifier" && member.object.name === "Intl") {
+        locale = node.arguments[0];
+      } else return;
+      if (!locale || (locale.type === "Identifier" && locale.name === "undefined")
+        || (locale.type === "UnaryExpression" && locale.operator === "void")) {
+        context.report({ node, messageId: "implicitLocale" });
+      }
+    }
+
     function report(node, operation) {
       if (isInsideActivityCallback(node) || hasEscapeMarker(node)) return;
       context.report({
@@ -171,11 +188,13 @@ module.exports = {
       ImportDeclaration: rememberChildProcessImport,
       VariableDeclarator: rememberChildProcessRequire,
       NewExpression(node) {
+        checkLocale(node);
         if (node.callee.type === "Identifier" && node.callee.name === "Date" && node.arguments.length === 0) {
           report(node, "new Date()");
         }
       },
       CallExpression(node) {
+        checkLocale(node);
         if (
           node.callee.type === "MemberExpression" && !node.callee.computed
           && node.callee.object.type === "Identifier" && node.callee.object.name === "Date"

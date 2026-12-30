@@ -27,10 +27,10 @@ export function projectBoard(operations: readonly IssueOperation[]): IssueBoard 
       case "split": { const source = requireCandidate(candidates, operation.candidateId); source.status = "split"; for (const seed of operation.candidates) { const target = add(candidates, seed, operation.round, [source.candidateId], []); inheritContext(target, [source]); source.childCandidateIds.push(seed.candidateId); } changed(source, operation.round); break; }
     }
   }
-  return Object.freeze({ candidates: Object.freeze(Object.fromEntries([...candidates].sort(([a], [b]) => a.localeCompare(b)).map(([id, candidate]) => [id, freezeCandidate(candidate)]))), operationIds: Object.freeze([...operationIds]) });
+  return Object.freeze({ candidates: Object.freeze(Object.fromEntries([...candidates].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([id, candidate]) => [id, freezeCandidate(candidate)]))), operationIds: Object.freeze([...operationIds]) });
 }
 
-export function boardDelta(board: IssueBoard, sinceRound: number): readonly IssueCandidate[] { if (!Number.isSafeInteger(sinceRound) || sinceRound < -1) throw new Error("INVALID_DELTA_ROUND"); return Object.freeze(Object.values(board.candidates).filter(({ lastChangedRound }) => lastChangedRound > sinceRound).sort((a, b) => a.candidateId.localeCompare(b.candidateId))); }
+export function boardDelta(board: IssueBoard, sinceRound: number): readonly IssueCandidate[] { if (!Number.isSafeInteger(sinceRound) || sinceRound < -1) throw new Error("INVALID_DELTA_ROUND"); return Object.freeze(Object.values(board.candidates).filter(({ lastChangedRound }) => lastChangedRound > sinceRound).sort((a, b) => a.candidateId < b.candidateId ? -1 : a.candidateId > b.candidateId ? 1 : 0)); }
 export interface IssueOperationSink { append(operation: IssueOperation): Promise<void> }
 export class IssueBoardController {
   readonly #operations: IssueOperation[];

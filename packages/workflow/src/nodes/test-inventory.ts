@@ -40,7 +40,7 @@ export async function prioritiseGaps(report: TestSystemReport, risk: readonly Ri
   const selected = await runtime.select(Object.freeze({ capability: "frontier" as const, report, candidates: Object.freeze(candidates), forbiddenMetrics: Object.freeze(["raw_test_count", "coverage_percentage"] as const) }));
   if (new Set(selected).size !== selected.length || selected.some((id) => !candidates.some((candidate) => candidate.id === id))) throw new Error("INVALID_TEST_GAP_SELECTION");
   const selectedIds = new Set(selected);
-  return Object.freeze(candidates.filter(({ id }) => selectedIds.has(id)).sort((a, b) => priority(b.priority) - priority(a.priority) || a.id.localeCompare(b.id)));
+  return Object.freeze(candidates.filter(({ id }) => selectedIds.has(id)).sort((a, b) => priority(b.priority) - priority(a.priority) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)));
 }
 
 export function testTasks(gaps: readonly TestGap[], repositoryTestCommand: string): readonly TestTaskIR[] {

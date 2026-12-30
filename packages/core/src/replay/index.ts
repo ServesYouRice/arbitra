@@ -174,7 +174,7 @@ export function applySampledFindings(primary: readonly DiffFastFinding[], sample
     const existing = byId.get(finding.id);
     if (existing === undefined || severityRank(finding.severity) > severityRank(existing.severity)) byId.set(finding.id, finding);
   }
-  const findings = [...byId.values()].sort((left, right) => left.id.localeCompare(right.id));
+  const findings = [...byId.values()].sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
   const materialFindingIds = findings.filter(({ severity }) => severity === "critical" || severity === "high").map(({ id }) => id);
   return Object.freeze({ findings: Object.freeze(findings), materialFindingIds: Object.freeze(materialFindingIds), gatePassed: materialFindingIds.length === 0 });
 }
@@ -221,7 +221,7 @@ function frame(value: string): string { return `${Buffer.byteLength(value)}:${va
 function fingerprint(value: unknown): string { return createHash("sha256").update(stableJson(value)).digest("hex"); }
 function stableJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
-  if (typeof value === "object" && value !== null) return `{${Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, child]) => `${JSON.stringify(key)}:${stableJson(child)}`).join(",")}}`;
+  if (typeof value === "object" && value !== null) return `{${Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, child]) => `${JSON.stringify(key)}:${stableJson(child)}`).join(",")}}`;
   return JSON.stringify(value);
 }
 function round(value: number): number { return Math.round(value * 1_000_000) / 1_000_000; }

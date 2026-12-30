@@ -176,7 +176,7 @@ function languageInventory(files: readonly SnapshotFile[]): Record<string, { fil
     current.loc += file.content === undefined ? 0 : file.content.split(/\r?\n/u).filter((line) => line.trim()).length;
     result[language] = current;
   }
-  return Object.fromEntries(Object.entries(result).sort(([left], [right]) => left.localeCompare(right)));
+  return Object.fromEntries(Object.entries(result).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0));
 }
 
 const extensionLanguages: Readonly<Record<string, string>> = {
@@ -242,7 +242,7 @@ function directoryRecency(files: readonly SnapshotFile[]): Record<string, string
     const directory = posix.dirname(file.path);
     if (result[directory] === undefined || file.modifiedAt > result[directory]) result[directory] = file.modifiedAt;
   }
-  return Object.fromEntries(Object.entries(result).sort(([left], [right]) => left.localeCompare(right)));
+  return Object.fromEntries(Object.entries(result).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0));
 }
 
 function uniqueSorted(values: readonly string[]): string[] { return [...new Set(values)].sort(); }
