@@ -97,10 +97,10 @@ function testedStem(path: string): string {
 }
 
 /** Repository-internal imports of each file: relative JavaScript and TypeScript imports, and Python and Dart imports. */
-export function importsOf(snapshot: RepositorySnapshot): ReadonlyMap<string, readonly string[]> {
+export function importsOf(snapshot: RepositorySnapshot, additionalTargets: ReadonlySet<string> = new Set()): ReadonlyMap<string, readonly string[]> {
   const contents = snapshot.files.map(({ path, lines }) => ({ path, content: lines.join("\n") }));
-  const result = new Map(resolvedImports(contents));
-  const paths = new Set(snapshot.files.map(({ path }) => path));
+  const result = new Map(resolvedImports(contents, additionalTargets));
+  const paths = new Set([...snapshot.files.map(({ path }) => path), ...additionalTargets]);
   const dart = dartImports(contents.filter(({ path }) => path.endsWith(".dart")), paths);
   for (const { path, content } of contents) {
     const targets = path.endsWith(".py") ? pythonImports(path, content, paths) : dart.get(path) ?? [];

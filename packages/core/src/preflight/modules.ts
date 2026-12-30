@@ -54,12 +54,15 @@ export function approximateModules(files: readonly ModuleSourceFile[]): readonly
  * Each source file's repository-internal imports, resolved with the same rules the module
  * approximation uses. Unresolvable and package imports are omitted.
  */
-export function resolvedImports(files: readonly ModuleSourceFile[]): ReadonlyMap<string, readonly string[]> {
+export function resolvedImports(files: readonly ModuleSourceFile[], additionalTargets: ReadonlySet<string> = new Set()): ReadonlyMap<string, readonly string[]> {
   const sourceFiles = files.filter(({ path }) => isSourceFile(path)).map(({ path, content }) => ({ path: normalize(path), content: content ?? "" }));
   const paths = new Set(sourceFiles.map(({ path }) => path));
+  // A removed target can have a surviving fallback. Keep both edges but only current importers.
+  const known = additionalTargets.size === 0 ? paths : new Set([...paths, ...[...additionalTargets].filter(isSourceFile).map(normalize)]);
   return new Map(sourceFiles.map((file) => [file.path, Object.freeze([...new Set(extractEdges(file.content).flatMap((specifier) => {
     const target = resolveSpecifier(file.path, specifier, paths);
-    return target === null || target === file.path ? [] : [target];
+    const prior = known === paths ? null : resolveSpecifier(file.path, specifier, known);
+    return [target, prior].filter((path): path is string => path !== null && path !== file.path);
   }))].sort())]));
 }
 

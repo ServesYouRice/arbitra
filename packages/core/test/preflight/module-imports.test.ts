@@ -49,3 +49,10 @@ it("groups literal dynamic imports without inferring packages or computed paths"
   expect(resolvedImports(files).get("main.ts")).toEqual(["x.ts", "y.tsx"]);
   expect(approximateModules(files).find(({ files }) => files.includes("main.ts"))?.files).toEqual(["main.ts", "x.ts", "y.tsx"]);
 });
+
+it("retains a surviving fallback alongside a removed import target", () => {
+  const files = [{ path: "main.ts", content: 'import "./x";' }, { path: "x.js" }];
+  const imports = resolvedImports(files, new Set(["x.ts"]));
+  expect(imports.get("main.ts")).toEqual(["x.js", "x.ts"]);
+  expect(imports.has("x.ts")).toBe(false);
+});

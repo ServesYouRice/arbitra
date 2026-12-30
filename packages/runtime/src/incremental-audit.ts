@@ -388,7 +388,7 @@ export async function planIncrementalAudit(input: IncrementalPlanInput): Promise
     try { gitChangedPaths = (await input.git.run(input.snapshot.root, ["diff", "--name-only", "-z", baseIdentity.gitHead, "--"])).split("\0").filter((path) => path !== "").sort(); } catch { gitChangedPaths = null; }
   }
   const changed = [...changedPaths.added, ...changedPaths.removed, ...changedPaths.modified, ...changedManifests.added, ...changedManifests.removed, ...changedManifests.modified];
-  const affectedSurfaces = expandImpactedSurfaces(changed, impactedModules(input.snapshot, identity));
+  const affectedSurfaces = expandImpactedSurfaces(changed, impactedModules(input.snapshot, identity, changedPaths.removed, changedManifests.removed));
   let hotspots: { path: string; rank: number; score: number }[] | null = null;
   if (identity.gitHead !== null) {
     try {
@@ -413,15 +413,17 @@ export async function planIncrementalAudit(input: IncrementalPlanInput): Promise
     changedPaths, changedManifests, gitChangedPaths, affectedSurfaces, hotspots, stages: Object.freeze(stages), baseFindingLineage: lineage });
 }
 
-function impactedModules(snapshot: RepositorySnapshot, identity: SnapshotIdentity): readonly ImpactedModule[] {
+function impactedModules(snapshot: RepositorySnapshot, identity: SnapshotIdentity, removedPaths: readonly string[], removedManifests: readonly string[]): readonly ImpactedModule[] {
   const files = snapshot.files.map(({ path, lines }) => ({ path, content: lines.join("\n") }));
-  const imports = resolvedImports(files);
+  // Keep the existing report for edits and additions. Only removed files need extra targets.
+  const imports = removedPaths.length === 0 ? resolvedImports(files) : importsOf(snapshot, new Set(removedPaths));
+  const manifests = [...Object.keys(identity.manifests), ...removedManifests.filter((path) => MANIFEST_FILE_NAMES.includes(posix.basename(path)))];
   const modules = approximateModules(files);
   const grouped = new Set(modules.flatMap(({ files: paths }) => paths));
   const all = [...modules.map(({ id, files: paths }) => ({ id, files: paths })), ...snapshot.files.filter(({ path }) => !grouped.has(path)).map(({ path }) => ({ id: path, files: [path] }))];
   return all.map(({ id, files: paths }) => ({ id, files: paths, relations: [
     ...paths.flatMap((from) => (imports.get(from) ?? []).map((to) => ({ from, to, kind: "import" as const }))),
-    ...Object.keys(identity.manifests).flatMap((manifest) => {
+    ...manifests.flatMap((manifest) => {
       const directory = posix.dirname(manifest) === "." ? "" : posix.dirname(manifest);
       return paths.filter((path) => directory === "" || path.startsWith(`${directory}/`)).map((to) => ({ from: manifest, to, kind: "manifest" as const }));
     }),

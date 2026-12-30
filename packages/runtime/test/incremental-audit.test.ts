@@ -430,3 +430,23 @@ describe("incremental and repeat audits", () => {
     await expect(http.runs.start({ configurationId: saved.id, incremental: { baseRunId: "../escape" } })).rejects.toMatchObject({ statusCode: 400 });
   });
 });
+
+it.each([
+  ["src/beta-util.ts", "src/beta.ts", "import"],
+  ["pkg/package.json", "pkg/gamma.ts", "manifest"],
+])("reports affected surfaces for deletion of %s", async (removed, survivor, kind) => {
+  const probe = await invalidationProbe();
+  const { report } = await probe({ [removed]: null });
+  expect(report.affectedSurfaces).toEqual({ changedPaths: [removed], surfaces: [{
+    surfaceId: survivor.slice(0, -3), paths: [survivor], reasons: [`${kind}:${removed}->${survivor}`],
+  }] });
+});
+
+it("reports affected surfaces for additions and edits without removals", async () => {
+  const probe = await invalidationProbe();
+  const { report } = await probe({ "src/beta-util.ts": "export const betaUtil = 2;", "extra.ts": "export const extra = 1;" });
+  expect(report.affectedSurfaces.surfaces).toEqual([
+    { surfaceId: "extra", paths: ["extra.ts"], reasons: ["changed_file:extra.ts", "manifest:extra.ts->package.json"] },
+    { surfaceId: "src", paths: ["src/beta-util.ts", "src/beta.ts"], reasons: ["changed_file:src/beta-util.ts", "import:src/beta-util.ts->src/beta.ts", "manifest:src/beta-util.ts->package.json"] },
+  ]);
+});
