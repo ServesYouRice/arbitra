@@ -1,3 +1,4 @@
+import { testingBinding } from "./testing-binding.js";
 import { createHash, randomUUID } from "node:crypto";
 import { fileContent } from "./repository.js";
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -123,11 +124,11 @@ export async function nativeTestingWriter(store: RunStore, config: RunConfig, ac
   if (!support.modelProviders.includes(profile.provider)) throw new Error(`NATIVE_HARNESS_MODEL_INCOMPATIBLE:${options.modelProfileId}`);
   const identity = hash({ taskId: task.id, attemptId: attempt.id });
   const activityId = `testing/native-writer/${identity}`;
-  const binding = hash({ config, task, attempt, lease, modelProfileId: options.modelProfileId, harness: support.harnessId, translation: support.translation });
+  const { fingerprint: binding, matches } = testingBinding(config, { task, attempt, lease, modelProfileId: options.modelProfileId, harness: support.harnessId, translation: support.translation });
   const journalKind = `native-writer-run-${identity}`;
   const save = async (journal: NativeRunJournal) => { await store.publish(journalKind, journal, "testing-execution"); return journal; };
   const existing = await readJournal(store, journalKind);
-  if (existing !== null && existing.binding !== binding) throw new Error("NATIVE_WRITER_INPUT_CHANGED");
+  if (existing !== null && !matches(existing.binding)) throw new Error("NATIVE_WRITER_INPUT_CHANGED");
   if (existing?.state === "finished" && existing.result !== undefined) return existing.result;
   const traceBase = { store, activityId, profile, support, tools, settings };
   if (existing?.state === "dispatched") {
@@ -149,7 +150,7 @@ export async function nativeTestingWriter(store: RunStore, config: RunConfig, ac
   if (credential !== null && secret.length === 0) throw new Error(`NATIVE_HARNESS_CREDENTIAL_MISSING:${credential.variable}`);
   // The host login is found only through the host home; refused here, before any spend.
   if (credential === null) claudeCodeHostHome(host);
-  const pinned = await pinInput(store, `native-writer-input-${identity}`, binding, workspace, options.feedback);
+  const pinned = await pinInput(store, `native-writer-input-${identity}`, binding, matches, workspace, options.feedback);
   const version = await probeNativeVersion(executable, host, processes, options.signal);
   assertNativeHarnessSupported(support.harnessId, version, NATIVE_TESTING_WRITER_STAGE, settings.credentialKind);
   if (options.signal.aborted) throw new Error("NATIVE_WRITER_CANCELLED");
@@ -244,7 +245,7 @@ async function readJournal(store: RunStore, kind: string): Promise<NativeRunJour
   return descriptor === undefined ? null : store.artifacts.get<NativeRunJournal>(descriptor.ref);
 }
 
-async function pinInput(store: RunStore, kind: string, binding: string, workspace: TestingWorkspace, feedback: unknown): Promise<PinnedNativeInput & { ref: string }> {
+async function pinInput(store: RunStore, kind: string, binding: string, matches: (saved: string) => boolean, workspace: TestingWorkspace, feedback: unknown): Promise<PinnedNativeInput & { ref: string }> {
   let descriptor = (await store.listArtifacts()).find((entry) => entry.kind === kind);
   if (descriptor === undefined) {
     const current = await workspace.snapshot();
@@ -255,7 +256,7 @@ async function pinInput(store: RunStore, kind: string, binding: string, workspac
     descriptor = await store.publish(kind, { binding, files, feedback } satisfies PinnedNativeInput, "testing-execution");
   }
   const pinned = await store.artifacts.get<PinnedNativeInput>(descriptor.ref);
-  if (pinned.binding !== binding) throw new Error("NATIVE_WRITER_INPUT_CHANGED");
+  if (!matches(pinned.binding)) throw new Error("NATIVE_WRITER_INPUT_CHANGED");
   return { ...pinned, ref: descriptor.ref.relativePath };
 }
 

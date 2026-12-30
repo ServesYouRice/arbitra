@@ -1,3 +1,4 @@
+import { testingBinding } from "./testing-binding.js";
 import { createHash } from "node:crypto";
 import { canonicalJson } from "@arbitra/core/config/config-store.js";
 import { runConfigSchema, type RunConfig } from "@arbitra/schemas/config.js";
@@ -73,7 +74,7 @@ export class TestingPlanExecutor {
   finalize(signal: AbortSignal): Promise<{ artifactId: string; changes: TestingChangeSet }> {
     const pending = this.#pending.then(async () => {
       if (signal.aborted) throw new Error("TESTING_EXECUTION_CANCELLED");
-      const fingerprint = hash({ config: this.#config, options: this.#options, baseline: verificationSnapshotFingerprint(this.#snapshot) });
+      const { fingerprint, matches } = testingBinding(this.#config, { options: this.#options, baseline: verificationSnapshotFingerprint(this.#snapshot) });
       const prior = (await this.store.listArtifacts()).find(({ kind }) => kind === "testing-execution-completion");
       let result: { artifactId: string; changes: TestingChangeSet };
       if (prior === undefined) {
@@ -81,7 +82,7 @@ export class TestingPlanExecutor {
         await this.store.publish("testing-execution-completion", { fingerprint, artifactId: result.artifactId, changeSetHash: hash(result.changes) }, "testing-execution");
       } else {
         const completion = await this.store.artifacts.get<{ fingerprint: string; artifactId: string; changeSetHash: string }>(prior.ref);
-        if (completion.fingerprint !== fingerprint) throw new Error("TESTING_EXECUTION_CONFIGURATION_CHANGED");
+        if (!matches(completion.fingerprint)) throw new Error("TESTING_EXECUTION_CONFIGURATION_CHANGED");
         const changes = JSON.parse((await this.store.readArtifact(completion.artifactId)).content) as TestingChangeSet;
         const plan = planIRSchema.parse(await readStage(this.store, "plan-ir"));
         if (hash(changes) !== completion.changeSetHash || hash(plan) !== changes.planFingerprint) throw new Error("TESTING_COMPLETED_HANDOFF_CHANGED");
@@ -129,13 +130,14 @@ export class TestingPlanExecutor {
       const profile = Object.hasOwn(this.#config.models, id) ? this.#config.models[id] : undefined;
       if (profile === undefined || !profile.supports.tools || ranks[profile.capabilityTier] < ranks[capability]) throw new Error("TESTING_TASK_MODEL_CONFIGURATION_INVALID");
     }
-    const fingerprint = hash({ config: this.#config, options: this.#options, schedule, snapshot: verificationSnapshotFingerprint(this.#snapshot) });
+    const { fingerprint, matches } = testingBinding(this.#config, { options: this.#options, schedule, snapshot: verificationSnapshotFingerprint(this.#snapshot) });
     const binding = (await this.store.listArtifacts()).find(({ kind }) => kind === "testing-execution-binding");
-    if (binding === undefined) await this.store.publish("testing-execution-binding", { fingerprint }, "testing-execution");
-    else if ((await this.store.artifacts.get<{ fingerprint: string }>(binding.ref)).fingerprint !== fingerprint) throw new Error("TESTING_EXECUTION_CONFIGURATION_CHANGED");
+    const saved = binding === undefined ? undefined : await this.store.artifacts.get<{ fingerprint: string }>(binding.ref);
+    if (saved === undefined) await this.store.publish("testing-execution-binding", { fingerprint }, "testing-execution");
+    else if (!matches(saved.fingerprint)) throw new Error("TESTING_EXECUTION_CONFIGURATION_CHANGED");
     await this.#verifier.recover(signal);
     await this.#workspace.prepare(this.#snapshot, signal);
-    const lineage = new TestingRepairLineage(this.store, fingerprint, this.#options.maximumRepairRounds ?? DEFAULT_TESTING_REPAIR_ROUNDS);
+    const lineage = new TestingRepairLineage(this.store, saved?.fingerprint ?? fingerprint, this.#options.maximumRepairRounds ?? DEFAULT_TESTING_REPAIR_ROUNDS);
     // Each pass runs the whole schedule through the shared writer/lease/check path.
     // Completed tasks are no-ops; reopened tasks receive one new bounded attempt in
     // dependency order. Restart therefore resumes an interrupted repair unchanged.

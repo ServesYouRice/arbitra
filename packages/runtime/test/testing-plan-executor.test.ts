@@ -1,3 +1,4 @@
+import { testingBinding } from "../src/testing-binding.js";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -83,8 +84,8 @@ async function fixture(scenario = "pass") {
     const failed = scenario === "blocked" || scenario === "invalidated" && check.id === "001" && paths.includes("tests/002.ts");
     return { driver: "docker", image: execution.image, checkId: check.id, isolation: "read_only_snapshot_no_network", status: "exited", stopped: null, cleanupCompleted: true, exitCode: failed ? 1 : 0, stdout: "assertion result", stderr: "" };
   } };
-  const executor = () => new TestingPlanExecutor(store, config, snapshot, new ModelActivities(store, config, provider), options, sandbox);
-  return { root, store, plan, options, savePlan, executor, checks, calls: () => calls };
+  const executor = (current = config) => new TestingPlanExecutor(store, current, snapshot, new ModelActivities(store, current, provider), options, sandbox);
+  return { root, store, config, plan, options, savePlan, executor, checks, calls: () => calls };
 }
 
 it.each(["pass", "invalidated", "budget", "blocked"])("coordinates whole-plan execution and replays %s", async (scenario) => {
@@ -177,4 +178,42 @@ it.each(["gate", "fingerprint", "scope", "command"])("rejects %s before any work
   await expect(f.executor().run(signal())).rejects.toThrow(scenario === "scope" ? "WRITE_SCOPE_REQUIRES_APPROVAL" : scenario === "command" ? "TESTING_COMMAND_NOT_AUTHORIZED" : "TESTING_PASSED_PLAN_REQUIRED");
   expect(f.calls()).toBe(0); expect(f.checks).toEqual([]);
   expect((await f.store.listArtifacts()).some(({ kind }) => kind === "testing-workspace")).toBe(false);
+});
+
+it.each([
+  ["tokens", {}],
+  ["dollar cap", { maximumCostUsd: { planner: 100 } }],
+  ["fallback", { fallbacks: { planner: "critic" } }],
+  ["fallback wait", { fallbackWaitMs: 50 }],
+] as const)("resumes a reserved writer through the plan executor with a changed %s", async (_name, changes) => {
+  const f = await fixture();
+  const config = (execution: Record<string, unknown>) => runConfigSchema.parse({ ...f.config, models: { ...f.config.models, planner: { ...f.config.models["planner"], modelId: "claude-opus-5-5" } }, workflow: {
+    ...f.config.workflow, modelExecution: { ...f.config.workflow["modelExecution"] as object, ...execution },
+  } });
+  if (_name === "dollar cap") await expect(f.executor(config({ maximumCostUsd: { planner: 0.000001 } })).run(signal())).rejects.toThrow(/MODEL_COST_CAP/u);
+  else await expect(f.executor(config({ maximumTokens: 2000 })).run(signal())).rejects.toThrow(/token budget/iu);
+  expect(f.calls()).toBe(0);
+  const pinned = (await f.store.listArtifacts()).find(({ kind }) => kind.startsWith("testing-writer-input-"));
+  expect(pinned).toBeDefined();
+  const changed = runConfigSchema.parse({ ...f.config, models: { ...f.config.models, planner: { ...f.config.models["planner"], modelId: "different" } } });
+  await expect(f.executor(changed).run(signal())).rejects.toThrow("TESTING_EXECUTION_CONFIGURATION_CHANGED");
+  await expect(f.executor(config({ timeoutMs: 31_000 })).run(signal())).rejects.toThrow("TESTING_EXECUTION_CONFIGURATION_CHANGED");
+  const result = await f.executor(config(changes)).run(signal());
+  expect(result.passed).toBe(true);
+  expect(f.calls()).toBe(4);
+  expect((await f.store.listArtifacts()).filter(({ kind }) => kind.startsWith("testing-writer-input-"))).toContainEqual(pinned);
+});
+
+it("recognizes legacy Testing bindings only with their original configuration", async () => {
+  const { config, options } = await fixture();
+  const legacy = hash({ config, options });
+  const binding = testingBinding(config, { options });
+  expect(binding.matches(legacy)).toBe(true);
+  expect(hash({ config, options })).toBe(legacy);
+  const raised = runConfigSchema.parse({ ...config, workflow: { ...config.workflow,
+    modelExecution: { ...config.workflow["modelExecution"] as object, maximumTokens: 2_000_000 },
+  } });
+  const next = testingBinding(raised, { options });
+  expect(next.matches(legacy)).toBe(false);
+  expect(next.matches(binding.fingerprint)).toBe(true);
 });

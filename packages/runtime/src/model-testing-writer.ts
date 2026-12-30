@@ -1,3 +1,4 @@
+import { testingBinding } from "./testing-binding.js";
 import { createHash } from "node:crypto";
 import { canonicalJson } from "@arbitra/core/config/config-store.js";
 import { planTaskIRSchema } from "@arbitra/schemas/plan.js";
@@ -34,7 +35,7 @@ export async function modelTestingWriter(store: RunStore, config: RunConfig, act
   const tier = { fast: 0, balanced: 1, frontier: 2 };
   if (tier[profile.capabilityTier] < tier[attempt.capability]) throw new Error("TESTING_WRITER_CAPABILITY_INSUFFICIENT");
   const protocol = await new ModelProtocols(store, config.protocols).resolve("testing-writer");
-  const binding = hash({ config, task, attempt, lease, modelProfileId: options.modelProfileId, protocol: protocol.protocolHash, ...(options.advisors === undefined ? {} : { advisors: options.advisors }) });
+  const { fingerprint: binding, matches } = testingBinding(config, { task, attempt, lease, modelProfileId: options.modelProfileId, protocol: protocol.protocolHash, ...(options.advisors === undefined ? {} : { advisors: options.advisors }) });
   const kind = `testing-writer-input-${hash({ taskId: task.id, attemptId: attempt.id })}`;
   let descriptor = (await store.listArtifacts()).find((entry) => entry.kind === kind);
   if (descriptor === undefined) {
@@ -45,7 +46,7 @@ export async function modelTestingWriter(store: RunStore, config: RunConfig, act
   // Always use the saved representation, including on first dispatch. A resumed
   // attempt may already have written files; those bytes cannot replace its prompt.
   const pinned = await store.artifacts.get<PinnedInput>(descriptor.ref);
-  if (pinned.binding !== binding) throw new Error("TESTING_WRITER_INPUT_CHANGED");
+  if (!matches(pinned.binding)) throw new Error("TESTING_WRITER_INPUT_CHANGED");
   const snapshot = normalizeSnapshot(pinned.snapshot);
   const harness = new ModelHarness(activities, config, snapshot, store, testingToolExtension(store, workspace, partitions, lease));
   const execution = providerExecutionSchema.parse(config.workflow["modelExecution"]);

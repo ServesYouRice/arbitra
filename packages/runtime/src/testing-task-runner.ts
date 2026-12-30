@@ -1,5 +1,5 @@
+import { testingBinding } from "./testing-binding.js";
 import { createHash } from "node:crypto";
-import { canonicalJson } from "@arbitra/core/config/config-store.js";
 import type { RunConfig } from "@arbitra/schemas/config.js";
 import type { TaskIR } from "@arbitra/schemas/task-ir.js";
 import type { TestingVerificationPolicy } from "@arbitra/schemas/testing-verification.js";
@@ -54,10 +54,10 @@ async function prepareTask(input: TestingTaskRunInput) {
   const maximumAttempts = input.maximumAttempts ?? 4;
   const identity = createHash("sha256").update(task.id).digest("hex");
   const kind = `testing-task-runner-${identity}`;
-  const fingerprint = createHash("sha256").update(canonicalJson({ config, task, policy, request, models, maximumAttempts, ...(input.advisors === undefined ? {} : { advisors: input.advisors }) })).digest("hex");
+  const { fingerprint, matches } = testingBinding(config, { task, policy, request, models, maximumAttempts, ...(input.advisors === undefined ? {} : { advisors: input.advisors }) });
   const prior = (await store.listArtifacts()).find((entry) => entry.kind === kind);
   if (prior === undefined) await store.publish(kind, { fingerprint }, "testing-execution");
-  else if ((await store.artifacts.get<{ fingerprint: string }>(prior.ref)).fingerprint !== fingerprint) throw new Error("TESTING_TASK_RUNNER_CONFIGURATION_CHANGED");
+  else if (!matches((await store.artifacts.get<{ fingerprint: string }>(prior.ref)).fingerprint)) throw new Error("TESTING_TASK_RUNNER_CONFIGURATION_CHANGED");
   return new TestingTaskAttempts(store, task, policy, maximumAttempts);
 }
 
