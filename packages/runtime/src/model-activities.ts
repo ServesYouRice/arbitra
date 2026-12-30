@@ -335,17 +335,17 @@ export class ModelActivities {
       // The fingerprint binds the run's whole execution settings; the replay identity binds only what the call meant
       // (its request, model and endpoint). An answer of the same meaning is kept when a resume gave another stage's
       // role to a new profile, which changes those settings and nothing this call sent.
-      if (existing.fingerprint !== fingerprint && existing.fingerprint !== legacy && existing.replayIdentity !== replayIdentity) throw await this.#inputChanged(input.activityId);
+      if (!matchesRequest(existing, fingerprint, legacy, replayIdentity)) throw await this.#inputChanged(input.activityId);
       return input.schema.parse(existing.value);
     }
     // A paid answer is saved, then its trace, then the mapping above. When the mapping write fails, or the process
     // stops before it, the answer is on disk but unmapped, and asking the provider again pays for it twice.
     // The trace names the saved answer, so it is taken from there, and only from a trace of this exact request that
-    // validated its output, with the output intact under its content address and bound to the same fingerprint.
+    // validated its output, with the output intact under its content address and bound to the same request.
     // Writing the mapping first instead would not cover a failed mapping write, and a process stopping after it
     // would leave a completed activity without its trace.
     const prior = await this.read(`${key}-trace`) as ActivityTraceArtifact | null;
-    const recovered = await this.#validatedOutput(prior, fingerprint, legacy);
+    const recovered = await this.#validatedOutput(prior, input.activityId, fingerprint, legacy, replayIdentity);
     if (recovered !== null) {
       const value = input.schema.parse(recovered.value);
       await this.store.publish(key, { fingerprint, value, replayIdentity, ...provenance(prior) }, input.activityId);
@@ -354,7 +354,7 @@ export class ModelActivities {
     // A stop before the trace publication leaves only the validated answer receipt.
     const receipt = await this.read(`recovery-${key}`) as AnswerReceipt | null;
     if (receipt !== null && receipt.terminal.activityId === input.activityId && receipt.terminal.runId === this.store.runId) {
-      const saved = await this.#validatedOutput(receipt, fingerprint, legacy);
+      const saved = await this.#validatedOutput(receipt, input.activityId, fingerprint, legacy, replayIdentity);
       if (saved !== null) {
         const value = input.schema.parse(saved.value);
         const terminal = await this.store.recoverModelTrace(receipt.terminal);
@@ -490,7 +490,7 @@ export class ModelActivities {
       // so artifact serialization cannot change later model-history fingerprints.
       value = input.schema.parse(JSON.parse(canonicalJson(safe)));
       outputValidated = true;
-      outputArtifactRef = (await this.store.artifacts.put({ fingerprint, value }, "json", { durability: "expensive" })).relativePath;
+      outputArtifactRef = (await this.store.artifacts.put({ activityId: input.activityId, fingerprint, replayIdentity, value }, "json", { durability: "expensive" })).relativePath;
     } catch (error) {
       failed = true;
       failure = error;
@@ -533,7 +533,7 @@ export class ModelActivities {
         advisorTokens: input.advisor === undefined || usage?.inputTokens == null || usage.outputTokens == null ? null : usage.inputTokens + usage.outputTokens,
       };
       const receipt = {
-        activityId: input.activityId, protocol: input.protocol, fingerprint,
+        activityId: input.activityId, protocol: input.protocol, fingerprint, replayIdentity,
         protocolIdentity: input.protocolIdentity ?? null,
         modelProfileId: input.modelProfileId,
         // The fallback that answered, when the profile asked for had run out.
@@ -680,13 +680,15 @@ export class ModelActivities {
   }
 
   /** The answer a trace of this request recorded as validated, when its saved copy is intact and of the same request. */
-  async #validatedOutput(trace: ActivityTraceArtifact | null, fingerprint: string, legacy: string): Promise<{ readonly value: unknown } | null> {
+  async #validatedOutput(trace: ActivityTraceArtifact | null, activityId: string, fingerprint: string, legacy: string, replayIdentity: string): Promise<{ readonly value: unknown } | null> {
     const ref = trace?.terminal?.outputArtifactRef;
-    if (trace?.outputValidated !== true || trace.fingerprint !== fingerprint && trace.fingerprint !== legacy || typeof ref !== "string") return null;
+    if (trace?.outputValidated !== true || typeof ref !== "string" || !matchesRequest(trace, fingerprint, legacy, replayIdentity)
+      || trace.activityId !== undefined && trace.activityId !== activityId) return null;
     try {
       // Read by content address: a file whose bytes do not hash to its name is refused.
-      const output = await this.store.artifacts.getByRelativePath<{ fingerprint?: unknown; value?: unknown }>(ref);
-      return (output.fingerprint === fingerprint || output.fingerprint === legacy) && Object.hasOwn(output, "value") ? { value: output.value } : null;
+      const output = await this.store.artifacts.getByRelativePath<RequestIdentity & { activityId?: unknown; value?: unknown }>(ref);
+      if (output.activityId !== undefined && output.activityId !== activityId) return null;
+      return matchesRequest(output, fingerprint, legacy, replayIdentity) && Object.hasOwn(output, "value") ? { value: output.value } : null;
     } catch { return null; }
   }
 
@@ -731,8 +733,15 @@ class NoRoomForTryError extends Error {
 /** The waits one call made for a usage limit to reset: how many, the resets they waited for, and how long they took. */
 interface Waited { count: number; resetsMs: number; ms: number }
 
+interface RequestIdentity { readonly fingerprint?: unknown; readonly replayIdentity?: unknown }
+
+/** Older outputs have no replay identity and still require an exact fingerprint. */
+function matchesRequest(saved: RequestIdentity, fingerprint: string, legacy: string, replayIdentity: string): boolean {
+  return saved.fingerprint === fingerprint || saved.fingerprint === legacy || saved.replayIdentity === replayIdentity;
+}
+
 /** The `-trace` artifact of an activity, as far as a later call of it reads it. */
-interface ActivityTraceArtifact extends AnswerProvenance { readonly attempts?: InvocationTrace[]; readonly executions?: number; readonly fingerprint?: unknown; readonly outputValidated?: unknown; readonly terminal?: { readonly outputArtifactRef?: unknown } }
+interface ActivityTraceArtifact extends AnswerProvenance, RequestIdentity { readonly activityId?: unknown; readonly attempts?: InvocationTrace[]; readonly executions?: number; readonly outputValidated?: unknown; readonly terminal?: { readonly outputArtifactRef?: unknown } }
 
 interface AnswerReceipt extends ActivityTraceArtifact { readonly terminal: Omit<ModelActivityTraceRecord, "attempt"> }
 

@@ -373,3 +373,41 @@ it("keeps the first recoverable document after bracketed prose and unmatched quo
   const prose = '[notes "unfinished\n'.repeat(12);
   expect(parsePromptJson(prose + '[\n{"answer":"ok"}\n]]')).toEqual([{ answer: "ok" }]);
 });
+
+it.each(["trace", "mapping"])("recovers an unmapped answer after adding an unrelated endpoint at %s failure", async step => {
+  const { create, store, root, config, client, send } = await fixture();
+  const publish = store.publish.bind(store);
+  vi.spyOn(store, "publish").mockImplementation(async (kind, value, nodeId) => {
+    if (step === "trace" ? kind.endsWith("-trace") : /^model-activity-[0-9a-f]{64}$/u.test(kind)) throw new Error("interrupted");
+    return publish(kind, value, nodeId);
+  });
+  await expect(create().invoke(request())).rejects.toThrow("interrupted");
+  const execution = config.workflow["modelExecution"] as { endpoints: Record<string, unknown>[] };
+  const primary = execution.endpoints[0];
+  const other = { ...primary, id: "extra", endpoint: "https://other.example/v1" };
+  const resume = (endpoints: unknown[]) => new ModelActivities(new RunStore(root, store.runId), runConfigSchema.parse({
+    ...config, workflow: { ...config.workflow, modelExecution: { ...execution, endpoints } },
+  }), client);
+  await expect(resume([{ ...primary, endpoint: other.endpoint }]).invoke({ ...request(), replayOnly: true })).rejects.toThrow("MODEL_ACTIVITY_NOT_COMPLETED");
+  const restarted = resume([primary, other]);
+  await expect(restarted.invoke({ ...request(), schema: { parse: () => { throw new Error("schema changed"); } }, replayOnly: true })).rejects.toThrow("schema changed");
+  expect(await restarted.invoke(request())).toEqual({ answer: "ok" });
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(await loadActivityTraces(root, store.runId)).toHaveLength(1);
+});
+
+it("keeps fingerprint-only recovery for legacy trace and output artifacts", async () => {
+  const { create, store, root, config, client, send } = await fixture();
+  await create().invoke(request());
+  const trace = (await store.listArtifacts()).find(item => item.kind.endsWith("-trace"));
+  if (!trace) throw new Error("TRACE_ABSENT");
+  const { fingerprint } = await store.artifacts.get<{ fingerprint: string }>(trace.ref);
+  const legacy = new RunStore(root, "legacy");
+  const output = await legacy.artifacts.put({ fingerprint, value: { answer: "old" } }, "json", { durability: "expensive" });
+  await legacy.publish(trace.kind, { fingerprint, outputValidated: true, terminal: { outputArtifactRef: output.relativePath } });
+  const execution = config.workflow["modelExecution"] as Record<string, unknown>;
+  const changed = runConfigSchema.parse({ ...config, workflow: { modelExecution: { ...execution, maximumRetries: 1 } } });
+  await expect(new ModelActivities(legacy, changed, client).invoke({ ...request(), replayOnly: true })).rejects.toThrow("MODEL_ACTIVITY_NOT_COMPLETED");
+  expect(await new ModelActivities(legacy, config, client).invoke(request())).toEqual({ answer: "old" });
+  expect(send).toHaveBeenCalledTimes(1);
+});
