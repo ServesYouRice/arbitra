@@ -299,3 +299,28 @@ describe("P06 scoring rules", () => {
     expect(pairedBootstrap([], 1000, 3, 0.95).interval).toBeNull();
   });
 });
+
+it("collects split validation details once without mixing auditors with shared prefixes", async () => {
+  const ids = ["auditor-a", "auditor-a-extra"];
+  const detail = (count: number) => ({ quoteRejections: Array<string>(count).fill("quote"), summaries: [{ repaired: count + 1 }] });
+  const artifacts: Record<string, unknown> = {
+    "snapshot-identity": { repositoryDigest: "digest", gitHead: null }, "findings-auditor-a": [], "findings-auditor-a-extra": [],
+    "discovery-validation-auditor-a": { truncated: true, rejectedCount: 7 },
+    "discovery-validation-auditor-a-scope-aaaaaaaaaaaaaaaaaaaaaaaa": detail(1),
+    "discovery-validation-auditor-a-window-bbbbbbbbbbbbbbbbbbbbbbbb": detail(2),
+    "discovery-validation-auditor-a-injection-cccccccccccccccccccccccc": detail(3),
+    "discovery-validation-auditor-a-extra": { ...detail(4), truncated: false },
+    "discovery-validation-auditor-a-extra-injection-cccccccccccccccccccccccc": detail(4),
+    "discovery-rejection-auditor-a-window-bbbbbbbbbbbbbbbbbbbbbbbb-0": { finding: { sourceFindingId: "auditor-a/f" } },
+    "discovery-rejection-auditor-a-extra-0": { finding: { sourceFindingId: "auditor-a-extra/f" } },
+  };
+  const reader = { artifacts: async () => Object.keys(artifacts).map(kind => ({ artifactId: kind, kind })),
+    artifact: async (_runId: string, id: string) => ({ content: JSON.stringify(artifacts[id]) }), status: async () => ({ state: "COMPLETED" }),
+    modelTraces: async () => ids.map(nodeId => ({ nodeId, activityId: nodeId + "/discovery", outcome: "success", harnessPolicyHash: "policy", tokenUsage: null, durationMs: 1 })) as never };
+  const profiles = Object.fromEntries(ids.map(id => [id, { modelId: id, transport: "fixture", independenceGroup: id }]));
+  const run = await collectRun(reader, "run", profiles, ids);
+  expect(run.auditors).toMatchObject([
+    { quoteRejectedCount: 6, repairedCount: 9, truncated: true, rejectedFindings: [{ sourceFindingId: "auditor-a/f" }] },
+    { quoteRejectedCount: 4, repairedCount: 5, truncated: false, rejectedFindings: [{ sourceFindingId: "auditor-a-extra/f" }] },
+  ]);
+});

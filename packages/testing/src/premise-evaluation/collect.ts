@@ -83,10 +83,16 @@ export interface RecordedRun {
 
 /** The subset of the public Orchestrator the collector reads. */
 export interface RunReader {
-  artifacts(runId: string): Promise<readonly { readonly artifactId: string; readonly kind: string }[]>;
+  artifacts(runId: string): Promise<readonly { readonly artifactId: string; readonly kind: string; readonly nodeId?: string | null }[]>;
   artifact(runId: string, artifactId: string): Promise<unknown>;
   modelTraces(runId: string): Promise<readonly ModelActivityTraceRecord[]>;
   status(runId: string): Promise<{ readonly state: string }>;
+}
+
+interface ValidationDetails {
+  readonly truncated?: boolean;
+  readonly quoteRejections?: readonly string[];
+  readonly summaries?: readonly { readonly repaired: number }[];
 }
 
 interface ModelProfileLike { readonly modelId: string; readonly independenceGroup: string; readonly transport: string }
@@ -107,12 +113,31 @@ export async function collectRun(reader: RunReader, runId: string, profiles: Rea
     if (profile === undefined) throw new Error(`P06_AUDITOR_PROFILE_ABSENT:${auditorId}`);
     const findings = await read<readonly RawFinding[]>(`findings-${auditorId}`);
     if (findings === null) throw new Error(`P06_DISCOVERY_ABSENT:${runId}:${auditorId}`);
-    const validation = await read<{ readonly truncated: boolean; readonly quoteRejections?: readonly string[]; readonly summaries?: readonly { readonly repaired: number }[] }>(`discovery-validation-${auditorId}`);
-    const rejectedKinds = descriptors.filter(({ kind }) => kind.startsWith(`discovery-rejection-${auditorId}-`)).map(({ kind }) => kind);
+    const validation = await read<ValidationDetails>(`discovery-validation-${auditorId}`);
+    // A whole-file summary already includes follow-ups. Partitioned summaries leave
+    // those details on the individual scopes, windows and injection follow-ups.
+    const scopeKinds: string[] = [];
+    const rejectedKinds: string[] = [];
+    const validationPrefix = `discovery-validation-${auditorId}-`;
+    const rejectionPrefix = `discovery-rejection-${auditorId}-`;
+    const isScope = (suffix: string) => /^(?:scope|window|injection)-[a-f0-9]+$/u.test(suffix)
+      && !auditorIds.includes(`${auditorId}-${suffix}`);
+    for (const { kind, nodeId } of descriptors) {
+      if (nodeId != null && nodeId !== auditorId) continue;
+      if (kind.startsWith(validationPrefix) && isScope(kind.slice(validationPrefix.length))) scopeKinds.push(kind);
+      if (!kind.startsWith(rejectionPrefix)) continue;
+      const suffix = kind.slice(rejectionPrefix.length);
+      const index = suffix.lastIndexOf("-");
+      if (/^[0-9]+$/u.test(suffix.slice(index + 1)) && (index < 0 || isScope(suffix.slice(0, index)))) rejectedKinds.push(kind);
+    }
+    const scopes = validation?.quoteRejections !== undefined && validation.summaries !== undefined ? []
+      : await Promise.all(scopeKinds.map(kind => read<ValidationDetails>(kind)));
+    const quotes = validation?.quoteRejections ?? scopes.flatMap(scope => scope?.quoteRejections ?? []);
+    const summaries = validation?.summaries ?? scopes.flatMap(scope => scope?.summaries ?? []);
     const rejected = (await Promise.all(rejectedKinds.map(async (kind) => (await read<{ readonly finding: RawFinding }>(kind))?.finding))).filter((value): value is RawFinding => value !== undefined);
     return Object.freeze({ auditorId, modelId: profile.modelId, independenceGroup: profile.independenceGroup, transport: profile.transport,
       findings: Object.freeze(findings.map((finding) => recorded(finding, auditorId))), rejectedFindings: Object.freeze(rejected.map((finding) => recorded(finding, auditorId))),
-      quoteRejectedCount: validation?.quoteRejections?.length ?? 0, repairedCount: (validation?.summaries ?? []).reduce((sum, { repaired }) => sum + repaired, 0), truncated: validation?.truncated ?? false,
+      quoteRejectedCount: quotes.length, repairedCount: summaries.reduce((sum, { repaired }) => sum + repaired, 0), truncated: validation?.truncated ?? false,
       usage: summarise(traces.filter(({ nodeId }) => nodeId === auditorId)) });
   }));
   const sources = await read<readonly RawFinding[]>("source-findings") ?? [];
