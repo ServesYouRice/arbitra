@@ -1,3 +1,4 @@
+import * as redaction from "@arbitra/security/redaction";
 import { describe, expect, it, vi } from "vitest";
 import { peerReviewRound } from "@arbitra/workflow/nodes/peer-review/round.js";
 import { SeededRng } from "@arbitra/core/services/rng.js";
@@ -62,6 +63,28 @@ describe("model board operations", () => {
     // Evidence another candidate's operation adds in the same reply is foreign as well; an ID that names nothing is still refused.
     expect(translate(response([{ ...operation, candidateId: "C2" }, { ...base, operationId: "new:vote", type: "accept", reason: "Claim", citedEvidenceIds: ["C1/source-1/evidence-1", "new:ev"] }], [location])).operations[1]?.citedEvidenceIds).toHaveLength(1);
     expect(() => translate(response([{ ...base, type: "accept", reason: "Claim", citedEvidenceIds: ["C1/source-1/evidence-1", "C9/source-1/evidence-1"] }]))).toThrow("UNKNOWN_PEER_EVIDENCE");
+  });
+
+  it("masks each distinct range once per reply while recovering refusals in order", () => {
+    const source = { root: "fixture", files: [{ path: "a.ts", lines: ["first", "second"], byteLength: 12, lineStartBytes: [0, 6] }] };
+    const locations = [1, 2].map(line => ({ id: "new:loc" + line, path: "a.ts", startLine: line, endLine: line }));
+    const ops = Array.from({ length: 20 }, (_, i) => ({
+      ...base, operationId: "new:op" + i, type: "add_evidence", citedEvidenceIds: ["new:ev" + i],
+      evidence: { id: "new:ev" + i, text: i >= 10 ? "invented" : i % 2 ? "second" : "first", locationIds: ["new:loc" + (1 + i % 2)] },
+    }));
+    const expected = translatePeerOperations(response(ops.slice(0, 10), locations), view, source, "reviewer", 1);
+    const spy = vi.spyOn(redaction, "redactSecrets");
+    try {
+      for (const count of [1, 10]) {
+        spy.mockClear();
+        const { batch, refused } = translateValidPeerOperations(response(ops.slice(0, 10 + count), locations), view, source, "reviewer", 1);
+        expect(batch).toEqual(expected);
+        expect(refused).toEqual(ops.slice(10, 10 + count).map(({ operationId, type, candidateId }) => ({
+          operationId, type, candidateId, reason: "UNGROUNDED_PEER_EVIDENCE: evidence text must be copied exactly from the lines of the locations it cites, and cite at least one location",
+        })));
+        expect.soft(spy).toHaveBeenCalledTimes(2);
+      }
+    } finally { spy.mockRestore(); }
   });
 
   it("leaves out an operation that fails its own validation and keeps the rest of the reply", () => {

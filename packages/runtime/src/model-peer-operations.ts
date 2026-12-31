@@ -30,6 +30,7 @@ export interface RefusedPeerOperation { readonly operationId: string; readonly t
 export function translateValidPeerOperations(value: unknown, view: View, snapshot: RepositorySnapshot, reviewerId: string, round: number, scopeId?: string,
   alsoRefuse: (batch: PeerOperationBatch) => readonly { readonly index: number; readonly reason: string }[] = () => []): { readonly batch: PeerOperationBatch; readonly refused: readonly RefusedPeerOperation[] } {
   const { reply: original, malformed, total } = wellFormedPeerReply(value, view.evidenceIds);
+  const maskedRanges = new Map<string, string>();
   let parsed = original;
   const refused: RefusedPeerOperation[] = [...malformed];
   const leaveOut = (index: number, reason: string, error: unknown): void => {
@@ -44,7 +45,7 @@ export function translateValidPeerOperations(value: unknown, view: View, snapsho
   };
   for (;;) {
     let batch: PeerOperationBatch;
-    try { batch = translatePeerOperations(parsed, view, snapshot, reviewerId, round, scopeId); }
+    try { batch = translateReply(parsed, view, snapshot, reviewerId, round, scopeId, maskedRanges); }
     catch (error) {
       if (!(error instanceof PeerOperationRefusal)) throw error;
       leaveOut(error.operationIndex, error.message, error);
@@ -107,6 +108,10 @@ function withdrawEvidence(reply: PeerOperationsResult, withdrawn: readonly strin
 
 /** Validate model additions against immutable source and bind all local provenance. */
 export function translatePeerOperations(value: unknown, view: View, snapshot: RepositorySnapshot, reviewerId: string, round: number, scopeId?: string): PeerOperationBatch {
+  return translateReply(value, view, snapshot, reviewerId, round, scopeId, new Map());
+}
+
+function translateReply(value: unknown, view: View, snapshot: RepositorySnapshot, reviewerId: string, round: number, scopeId: string | undefined, maskedRanges: Map<string, string>): PeerOperationBatch {
   const parsed = peerOperationsResultSchema.parse(value);
   if (scopeId !== undefined && !/^[a-z0-9-]+$/u.test(scopeId)) throw new Error("INVALID_PEER_SCOPE_ID");
   const prefix = `${reviewerId}/review-${round}/${scopeId === undefined ? "" : `${scopeId}/`}`;
@@ -137,7 +142,16 @@ export function translatePeerOperations(value: unknown, view: View, snapshot: Re
       const location = locations.get(locationId);
       if (location === undefined) throw new Error("UNKNOWN_PEER_LOCATION: evidence and findings may only cite location IDs declared in locations or in the same finding");
       const file = snapshot.files.find(({ path }) => path === location.path);
-      const quoted = (start: number) => file !== undefined && redactSecrets(file.lines.slice(start - 1, start - 1 + location.endLine - location.startLine + 1).join("\n")).text.includes(entry.text);
+      const quoted = (start: number, end = start + location.endLine - location.startLine) => {
+        if (file === undefined) return false;
+        const key = JSON.stringify([file.path, start, end]);
+        let text = maskedRanges.get(key);
+        if (text === undefined) {
+          text = redactSecrets(file.lines.slice(start - 1, end).join("\n")).text;
+          maskedRanges.set(key, text);
+        }
+        return text.includes(entry.text);
+      };
       if (file !== undefined && !quoted(location.startLine) && !settled.has(locationId)) {
         // The reviewer's own new location, miscounted by a line or two (observed live): move it
         // to the one nearby range of the same length that holds the exact quotation.
@@ -145,7 +159,7 @@ export function translatePeerOperations(value: unknown, view: View, snapshot: Re
         if (nearby.length === 1 && nearby[0] !== undefined && entry.text.trim() !== "") locations.set(locationId, { ...location, startLine: nearby[0], endLine: nearby[0] + location.endLine - location.startLine });
       }
       const anchored = locations.get(locationId) ?? location;
-      if (file === undefined || !redactSecrets(file.lines.slice(anchored.startLine - 1, anchored.endLine).join("\n")).text.includes(entry.text)) throw new Error("UNGROUNDED_PEER_EVIDENCE: evidence text must be copied exactly from the lines of the locations it cites, and cite at least one location");
+      if (!quoted(anchored.startLine, anchored.endLine)) throw new Error("UNGROUNDED_PEER_EVIDENCE: evidence text must be copied exactly from the lines of the locations it cites, and cite at least one location");
       settled.add(locationId);
       return location.id;
     });
