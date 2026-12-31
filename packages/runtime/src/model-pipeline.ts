@@ -521,9 +521,15 @@ export class ModelAuditPipeline {
       const answered = await sideBySide(together, parallel, async (conflict) => {
         const id = conflictId(conflict);
         const reviewers = this.#reviewers();
-        const votes = await sideBySide(reviewers, reviewers.length, async ({ auditorId }): Promise<ConflictResolutionVote | null> => {
-          const view = peerReviewView(conflict.candidateIds, state.candidateFindings, auditorId, new SeededRng(this.context.store.runId).forActivity(`conflict:${id}:${round}:${auditorId}`), state.candidates);
-          if (conflict.candidateIds.some((candidateId) => !Object.hasOwn(view.candidates, candidateId))) return null;
+        // Resolution requires every run auditor. Prepare exactly the views that would be sent before asking anyone.
+        if (reviewers.length !== this.context.auditors.length) return { votes: [], skipped: "finder_left_out" };
+        const prepared = reviewers.map(({ auditorId }) => ({
+          auditorId,
+          view: peerReviewView(conflict.candidateIds, state.candidateFindings, auditorId, new SeededRng(this.context.store.runId).forActivity(`conflict:${id}:${round}:${auditorId}`), state.candidates),
+        }));
+        if (prepared.some(({ view }) => conflict.candidateIds.some(candidateId => !Object.hasOwn(view.candidates, candidateId)))) return { votes: [], skipped: "candidate_hidden" };
+        const votes = await sideBySide(prepared, prepared.length, async ({ auditorId, view }): Promise<ConflictResolutionVote | null> => {
+          if (this.#leftOut.has(auditorId)) return null;
           const presented = conflictResolutionView(conflict, view, previousVotes.get(`${id}/${auditorId}`));
           const activityId = `peer-conflict/${round}/${id}/${auditorId}`;
           let response: unknown;
@@ -536,15 +542,16 @@ export class ModelAuditPipeline {
           // An auditor whose provider declines the question, or whose answer stays invalid after its repairs or stops
           // at the output ceiling, casts no vote, so the conflict stays unresolved; the gap is durable, as in peer review.
           catch (error) {
+            if (error instanceof ProviderInvocationFailure && error.transportCode === FINDER_LEFT_OUT) return null;
             if (!(error instanceof ModelRefusalError) && !(error instanceof ModelOutputLimitError) && !isModelOutputRejection(error)) throw error;
             await this.context.store.publish(`peer-conflict-unanswered-${createHash("sha256").update(activityId).digest("hex").slice(0, 24)}`, { round, conflictId: id, auditorId, activityId, reason: (error as Error).message.slice(0, 1_000) });
             return null;
           }
           return { ...presented.parse(response), reviewerId: auditorId };
         });
-        return votes.filter((vote): vote is ConflictResolutionVote => vote !== null);
+        return { votes: votes.filter((vote): vote is ConflictResolutionVote => vote !== null) };
       });
-      for (const [index, votes] of answered.entries()) {
+      for (const [index, { votes, skipped }] of answered.entries()) {
         const conflict = together[index];
         if (conflict === undefined) throw new Error("PEER_CONFLICT_ABSENT");
         const id = conflictId(conflict);
@@ -552,7 +559,7 @@ export class ModelAuditPipeline {
         const agreed = agreedConflictResolution(votes, this.context.auditors, this.context.policy);
         const selection = agreed !== null && board.blocksStructuralChoice(conflict, agreed) ? null : agreed;
         if (selection !== null) board.resolve(conflict, selection, round, votes);
-        await this.context.store.publish(`peer-conflict-${round}-${id}`, { conflict, votes, selection, round });
+        await this.context.store.publish(`peer-conflict-${round}-${id}`, { conflict, votes, selection, round, ...(skipped === undefined ? {} : { skipped }) });
       }
       pending = [...waiting];
     }

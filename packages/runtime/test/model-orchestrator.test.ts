@@ -32,7 +32,7 @@ const SUGGESTED_QUESTIONS = [
 ] as const;
 afterEach(async () => { await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
 
-async function fixture(options: { secondFile?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; planQuestion?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" } = {}) {
+async function fixture(options: { secondFile?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; planQuestion?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "arbitra-model-run-")); directories.push(directory);
   const manyIssues = options.largePeerContext === true || options.largePlannerContext === true;
   // A cited line that names a function another file defines: the question is handed that definition.
@@ -152,6 +152,7 @@ async function fixture(options: { secondFile?: boolean; revision?: "resolved" | 
         const original = envelope.findings[0];
         envelope.findings = Array.from({ length: 4 }, (_, index) => ({ ...original, severity: options.severities?.[index] ?? original?.["severity"], sourceFindingId: `${auditorId}/${index + 1}`, title: `Null claim ${index}`, recommendedFix: `${index}: ` + "Check guard. ".repeat(options.packedPeerContext === true ? 600 : options.largePeerContext === true ? 750 : 1), locations: [{ id: `${auditorId}-L${index}`, path: "a.ts", startLine: index + 1, endLine: index + 1 }], evidence: [{ id: `${auditorId}-E${index}`, text: "const value = null;", locationIds: [`${auditorId}-L${index}`] }] }));
       }
+      if (options.soleFinder !== undefined && options.soleFinder !== auditorId) (output as { findings: unknown[] }).findings = [];
     } else if (system.startsWith("Compare the supplied candidate pair")) {
       requests.push({ stage: "merge-check", url: request.url });
       expect(user).not.toMatch(/auditor-[abc]/u);
@@ -1271,6 +1272,26 @@ describe("composed model audits", () => {
     const merges = (JSON.parse((await core.artifact(result.runId, operations.artifactId) as { content: string }).content) as { type: string; authorId: string; sourceCandidateIds?: string[] }[]).filter(({ type }) => type === "merge");
     expect(merges).toHaveLength(1);
     expect(merges[0]).toMatchObject({ authorId: "auditor-a", sourceCandidateIds: [...merged] });
+  });
+
+  it.each(["finder_left_out", "candidate_hidden"] as const)("skips conflict calls without a possible unanimous decision (%s)", async reason => {
+    const { create, config, requests, quotaDiscovery, verificationInputs } = await fixture({ conflictingReview: true, ...(reason === "candidate_hidden" ? { soleFinder: "auditor-c" } : {}) });
+    if (reason === "finder_left_out") {
+      const execution = config.workflow["modelExecution"] as { roles: Record<string, string> };
+      execution.roles = { ...execution.roles, critic: "auditor-a" };
+      quotaDiscovery("auditor-c");
+    }
+    const core = create();
+    const result = await core.run(config);
+    expect(result.state).toBe("COMPLETED");
+    expect(requests.filter(request => request.stage === "conflict")).toHaveLength(0);
+    expect(verificationInputs[0]?.unresolvedPeerOperations).toHaveLength(1);
+    const decisions = (await core.artifacts(result.runId)).filter(({ kind }) => /^peer-conflict-[23]-/u.test(kind));
+    expect(decisions.length).toBeGreaterThan(0);
+    for (const decision of decisions) {
+      const value = JSON.parse((await core.artifact(result.runId, decision.artifactId) as { content: string }).content);
+      expect(value).toMatchObject({ selection: null, votes: [], skipped: reason });
+    }
   });
 
   it.each([["retain_original", 1], ["proposal-1", 1], ["proposal-1", 4]] as const)("resolves deferred peer operations with evidence-backed agreement: %s, %i calls at a time", async (conflictResolution, parallel) => {
