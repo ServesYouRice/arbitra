@@ -23,8 +23,20 @@ export function projectBoard(operations: readonly IssueOperation[]): IssueBoard 
       case "change_severity": { const candidate = requireCandidate(candidates, operation.candidateId); candidate.severity = operation.severity; changed(candidate, operation.round); break; }
       case "change_blocker": { const candidate = requireCandidate(candidates, operation.candidateId); candidate.blocker = operation.blocker; changed(candidate, operation.round); break; }
       case "supplement_remediation": case "supplement_verification": { const candidate = requireCandidate(candidates, operation.candidateId); (operation.type === "supplement_remediation" ? candidate.remediationSupplements : candidate.verificationSupplements).push(operation.text); changed(candidate, operation.round); break; }
-      case "merge": { const sources = operation.sourceCandidateIds.map((id) => requireCandidate(candidates, id)); const target = add(candidates, operation.candidate, operation.round, operation.sourceCandidateIds, []); inheritContext(target, sources); for (const source of sources) { source.status = "merged"; source.childCandidateIds.push(target.candidateId); changed(source, operation.round); } break; }
-      case "split": { const source = requireCandidate(candidates, operation.candidateId); source.status = "split"; for (const seed of operation.candidates) { const target = add(candidates, seed, operation.round, [source.candidateId], []); inheritContext(target, [source]); source.childCandidateIds.push(seed.candidateId); } changed(source, operation.round); break; }
+      case "merge": { const sources = operation.sourceCandidateIds.map((id) => requireCandidate(candidates, id)); const target = add(candidates, operation.candidate, operation.round, operation.sourceCandidateIds, []); inheritContext(target, sources, sources.flatMap(source => source.sourceFindingIds)); for (const source of sources) { source.status = "merged"; source.childCandidateIds.push(target.candidateId); changed(source, operation.round); } break; }
+      case "split": {
+        const source = requireCandidate(candidates, operation.candidateId);
+        const assigned = new Set(operation.candidates.flatMap(seed => seed.sourceFindingIds));
+        const unassigned = source.sourceFindingIds.filter(id => !assigned.has(id));
+        source.status = "split";
+        for (const seed of operation.candidates) {
+          const target = add(candidates, seed, operation.round, [source.candidateId], []);
+          inheritContext(target, [source], unassigned);
+          source.childCandidateIds.push(seed.candidateId);
+        }
+        changed(source, operation.round);
+        break;
+      }
     }
   }
   return Object.freeze({ candidates: Object.freeze(Object.fromEntries([...candidates].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([id, candidate]) => [id, freezeCandidate(candidate)]))), operationIds: Object.freeze([...operationIds]) });
@@ -47,12 +59,11 @@ export class IssueBoardController {
 }
 function add(candidates: Map<string, MutableCandidate>, seed: CandidateSeed, round: number, parents: readonly string[], children: readonly string[]): MutableCandidate { if (candidates.has(seed.candidateId)) throw new Error(`DUPLICATE_ISSUE_CANDIDATE:${seed.candidateId}`); const value: MutableCandidate = { candidateId: seed.candidateId, claim: { title: seed.title, description: seed.description }, sourceFindingIds: [...seed.sourceFindingIds], evidence: [], counterEvidence: [], severity: seed.severity, blocker: seed.blocker, votes: [], remediationSupplements: [], verificationSupplements: [], parentCandidateIds: [...parents], childCandidateIds: [...children], firstSeenRound: round, lastChangedRound: round, status: "open" }; candidates.set(seed.candidateId, value); return value; }
 function requireCandidate(candidates: Map<string, MutableCandidate>, id: string): MutableCandidate { const value = candidates.get(id); if (value === undefined) throw new Error(`UNKNOWN_ISSUE_CANDIDATE:${id}`); if (value.status === "merged" || value.status === "split") throw new Error(`RETIRED_ISSUE_CANDIDATE:${id}`); return value; }
-/** A structural edit changes the claim, not the repository record supporting it.
- * Preserve context and dissenting evidence; old votes stay on the parent claim and
- * must not count as independent acceptance of a newly merged or split claim.
+/** Merges inherit all parent findings. Split children share only unassigned findings.
+ * Both retain supporting and dissenting evidence and supplements. Votes stay on the original claim.
  */
-function inheritContext(target: MutableCandidate, sources: readonly MutableCandidate[]): void {
-  target.sourceFindingIds = [...new Set([...target.sourceFindingIds, ...sources.flatMap(({ sourceFindingIds }) => sourceFindingIds)])];
+function inheritContext(target: MutableCandidate, sources: readonly MutableCandidate[], findings: readonly string[]): void {
+  target.sourceFindingIds = [...new Set([...target.sourceFindingIds, ...findings])];
   for (const field of ["evidence", "counterEvidence"] as const) {
     const entries = new Map<string, IssueEvidence>();
     for (const entry of sources.flatMap((source) => source[field])) {

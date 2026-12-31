@@ -35,6 +35,27 @@ describe("Issue Board projection", () => {
     expect(board.candidates["C-4"]).toMatchObject({ status: "needs_verification", parentCandidateIds: ["C-3"], firstSeenRound: 3, lastChangedRound: 3 });
   });
 
+  it.each([{ leftovers: [] }, { leftovers: ["D", "C"] }])("keeps assigned findings separate and shares only unassigned findings (%j)", ({ leftovers }) => {
+    const log = completeLog().slice(0, 9);
+    log[0] = { ...base("op-1", "C-1", 0), type: "add_candidate", candidate: seed("C-1", ["A", ...leftovers, "B"]) };
+    const { candidates } = projectBoard([...log, {
+      ...base("split", "C-1", 2), type: "split", candidates: [seed("left", ["A"]), seed("right", ["B"])], reason: "Separate causes",
+    }]);
+    for (const [id, finding] of [["left", "A"], ["right", "B"]] as const) {
+      const child = candidates[id];
+      expect.soft(child?.sourceFindingIds).toEqual([finding, ...leftovers]);
+      expect(Object.isFrozen(child?.sourceFindingIds)).toBe(true);
+      expect(child?.votes).toEqual([]);
+      for (const key of ["evidence", "counterEvidence", "remediationSupplements", "verificationSupplements"] as const) {
+        expect(child?.[key]).toEqual(candidates["C-1"]?.[key]);
+      }
+    }
+  });
+
+  it("keeps the merged seed order and adds all missing source findings", () => {
+    expect(projectBoard(completeLog()).candidates["C-3"]?.sourceFindingIds).toEqual(["auditor-a/C-1", "auditor-b/C-2", "auditor-a/C-2"]);
+  });
+
   it("selects only candidates changed after a round", () => { expect(boardDelta(projectBoard(completeLog()), 2).map(({ candidateId }) => candidateId)).toEqual(["C-3", "C-4", "C-5", "C-6"]); });
 
   it("retains evidence, counter-evidence and supplements through merge and split without transferring votes", () => {
