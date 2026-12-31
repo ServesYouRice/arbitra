@@ -772,12 +772,15 @@ export class ModelAuditPipeline {
           });
         } }, jsonSchema: modelVerificationGroupResultSchema.toJSONSchema() };
     };
+    class FollowUpContextLimit extends Error {}
+    const exceedsContext = (error: unknown): error is Error => error instanceof Error && !(error instanceof ModelOutputLimitError) && isCapacityError(error);
     const unanswered = async (request: ModelVerificationRequest, activityId: string, error: unknown) => {
       // A question its provider declines, or whose reply stays invalid or stops at the output ceiling, leaves its
       // candidate unverified. The run goes on and reports it.
-      if (!(error instanceof ModelRefusalError) && !(error instanceof ModelOutputLimitError) && !isModelOutputRejection(error)) throw error;
+      const limited = error instanceof FollowUpContextLimit;
+      if (!limited && !(error instanceof ModelRefusalError) && !(error instanceof ModelOutputLimitError) && !isModelOutputRejection(error)) throw error;
       await context.store.publish(`verification-unanswered-${createHash("sha256").update(`${activityId}/${request.candidateId}`).digest("hex").slice(0, 24)}`, { candidateId: request.candidateId, activityId, reason: (error as Error).message.slice(0, 1_000) });
-      return { outcome: "STILL_NEEDS_VERIFICATION" as const, evidenceIds: [], artifactRefs: [], activityId, confidence: 0 };
+      return { outcome: "STILL_NEEDS_VERIFICATION" as const, evidenceIds: [], artifactRefs: [], activityId, confidence: 0, ...(limited ? { reason: error.message } : {}) };
     };
     // A bound on questions (`maxModelQuestionsPerRound`) holds for every question verification asks: the re-asks of
     // a rejected merge's places, a second opinion and a failed group's questions asked one at a time come out of what
@@ -798,7 +801,11 @@ export class ModelAuditPipeline {
         // The second attempt is a question like the first and comes out of the same limit; without room it stays unanswered.
         if (!allowed(candidateId, again.activityId)) throw error;
         await context.store.publish(`verification-ceiling-raised-${createHash("sha256").update(stage.activityId).digest("hex").slice(0, 24)}`, { activityId: stage.activityId, askedAgainAs: again.activityId, from: stage.maximumOutputTokens, to: raised });
-        return { ...await this.call(again), activityId: again.activityId, artifactRefs: [] };
+        try { return { ...await this.call(again), activityId: again.activityId, artifactRefs: [] }; }
+        catch (retryError) {
+          if (!exceedsContext(retryError)) throw retryError;
+          throw new FollowUpContextLimit(`${error.message}. Higher ceiling exceeds the context limit: ${retryError.message}`, { cause: retryError });
+        }
       }
     };
     // A call that carried a window and was refused a read because its tool turns or its bytes of source were spent
@@ -884,7 +891,12 @@ export class ModelAuditPipeline {
           try {
             let answer: ModelVerificationResponse;
             try { answer = await askOne(stage, request.candidateId); }
-            catch (error) { answer = await unanswered(request, stage.activityId, error); }
+            catch (error) {
+              const failure = exceedsContext(error)
+                ? new FollowUpContextLimit(`Second opinion exceeds the context limit: ${error.message}`, { cause: error })
+                : error;
+              answer = await unanswered(request, stage.activityId, failure);
+            }
             await context.store.publish(kind, { candidateId: request.candidateId, modelProfileId: profile, ...(profile === asked ? {} : { askedFor: asked }), ...(limited.length === 0 ? {} : { limited }),
               first, second: { activityId: answer.activityId, outcome: answer.outcome, confidence: answer.confidence } });
             return { answer };

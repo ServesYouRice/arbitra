@@ -1,3 +1,4 @@
+import { ModelHarness } from "../src/model-harness.js";
 import { cp, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -2440,6 +2441,47 @@ describe("composed model audits", () => {
     const events = []; for await (const event of core.events(result.runId)) events.push(event);
     expect(result.state, JSON.stringify(events.at(-1))).toBe("COMPLETED");
     expect(verificationInputs.map(({ sourcePaths }) => sourcePaths)).toEqual([["a.ts"]]);
+  });
+
+  it.each(["higher-ceiling", "second-opinion", "unexpected"] as const)("isolates only context capacity failures during verification follow-ups (%s)", async mode => {
+    const retry = mode === "higher-ceiling";
+    const { create, config } = await fixture({ placeBesideMerge: true, ...(retry ? { verificationOutputLimit: "first" } : { severeRejection: "REJECTED" }) });
+    (config.workflow["modelExecution"] as { maximumOutputTokens: number }).maximumOutputTokens = 64_000;
+    let affected: string | undefined;
+    for (const method of ["estimateInitialTokens", "estimateRequiredTokens"] as const) {
+      const estimate = ModelHarness.prototype[method];
+      const spy = vi.spyOn(ModelHarness.prototype, method).mockImplementation(function (this: ModelHarness, input: ModelActivityRequest<unknown>, ratio?: number) {
+        if (input.activityId.startsWith("verification/") && input.activityId.endsWith(retry ? "/higher-ceiling" : "/second-opinion")) {
+          affected ??= input.activityId;
+          if (affected === input.activityId) {
+            if (mode === "unexpected") throw new Error("UNEXPECTED_ESTIMATE_FAILURE");
+            return Number.MAX_SAFE_INTEGER;
+          }
+        }
+        return estimate.call(this, input, ratio);
+      });
+      onTestFinished(() => { spy.mockRestore(); });
+    }
+    const core = create();
+    const result = await core.run({ ...config, verification: { ...config.verification, secondOpinion: "severe_rejections" } });
+    expect(affected).toBeDefined();
+    if (mode === "unexpected") {
+      expect(result.state).toBe("FAILED");
+      expect((await core.overview(result.runId)).reason).toContain("UNEXPECTED_ESTIMATE_FAILURE");
+      return;
+    }
+    expect(result.state, (await core.overview(result.runId)).reason ?? undefined).toBe("COMPLETED");
+    const artifacts = await core.artifacts(result.runId);
+    const unanswered = artifacts.filter(({ kind }) => kind.startsWith("verification-unanswered-"));
+    expect(unanswered).toHaveLength(1);
+    const read = async (id: string) => JSON.parse((await core.artifact(result.runId, id) as { content: string }).content);
+    const record = await read(unanswered[0]?.artifactId ?? "") as { candidateId: string; reason: string };
+    expect(record.reason).toContain("MODEL_REQUIRED_CONTEXT_LIMIT_EXCEEDED");
+    if (retry) expect(record.reason).toContain("MODEL_OUTPUT_LIMIT_REACHED");
+    const { issues } = await read(artifacts.find(({ kind }) => kind === "canonical-issues")?.artifactId ?? "") as { issues: { candidateId: string; verificationOutcome: string }[] };
+    expect(issues).toHaveLength(2);
+    expect(issues.find(issue => issue.candidateId === record.candidateId)?.verificationOutcome).toBe("STILL_NEEDS_VERIFICATION");
+    expect(issues.find(issue => issue.candidateId !== record.candidateId)?.verificationOutcome).toBe(retry ? "CONFIRMED" : "REJECTED");
   });
 
   it("sends a verification question that stops at its output ceiling once more at twice the ceiling, and records it", async () => {
