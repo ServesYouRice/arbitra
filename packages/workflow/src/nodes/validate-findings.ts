@@ -25,13 +25,17 @@ export async function validateFindings(findings: readonly FindingSubmission[], s
   for (const submission of findings) {
     const metric = quality.get(submission.auditorId) ?? { total: 0, accepted: 0, rejected: 0, repaired: 0, invalidLocations: 0, invalidEvidence: 0 }; metric.total += 1; quality.set(submission.auditorId, metric);
     const footprint = Object.hasOwn(footprints, submission.auditorId) ? footprints[submission.auditorId] : undefined;
-    let candidate = submission.finding; let reasons = validateOne(submission.auditorId, candidate, snapshot, footprint); let repaired = false;
+    let candidate = submission.finding; let { reasons, exposed } = validateOne(submission.auditorId, candidate, snapshot, footprint); let repaired = false;
     if (reasons.length > 0 && submission.repairCount === 0 && dependencies.repair !== undefined) {
       const replacement = await dependencies.repair.repair(submission, reasons);
-      if (replacement !== null) { candidate = replacement; reasons = validateOne(submission.auditorId, candidate, snapshot, footprint); repaired = reasons.length === 0; }
+      if (replacement !== null) { candidate = replacement; ({ reasons, exposed } = validateOne(submission.auditorId, candidate, snapshot, footprint)); repaired = reasons.length === 0; }
       repairs.push(Object.freeze({ sourceFindingId: submission.finding.sourceFindingId, attempted: true as const, outcome: replacement === null ? "unavailable" as const : repaired ? "accepted" as const : "rejected" as const }));
     }
     if (reasons.length === 0) {
+      if (exposed.length !== candidate.locations.length) {
+        metric.invalidLocations += 1;
+        candidate = { ...candidate, locations: exposed };
+      }
       accepted.push(Object.freeze({ validation: "accepted", finding: candidate, auditorId: submission.auditorId, repaired })); metric.accepted += 1; if (repaired) metric.repaired += 1;
     } else {
       if (hasLocationFailure(reasons)) metric.invalidLocations += 1; if (hasEvidenceFailure(reasons)) metric.invalidEvidence += 1; metric.rejected += 1;
@@ -44,7 +48,9 @@ export async function validateFindings(findings: readonly FindingSubmission[], s
   return Object.freeze({ accepted: Object.freeze(accepted), rejected: Object.freeze(rejected), repairs: Object.freeze(repairs), summaries: Object.freeze(summaries) });
 }
 
-function validateOne(auditorId: string, finding: ValidatableFinding, snapshot: ValidationSnapshot, footprint: AuditorFootprint | undefined): ValidationReason[] {
+function validateOne(auditorId: string, finding: ValidatableFinding, snapshot: ValidationSnapshot, footprint: AuditorFootprint | undefined) {
+  const exposed: FindingLocation[] = [];
+  const unread = new Set<string>();
   const reasons: ValidationReason[] = []; const ids = new Set<string>(); const locations = new Map<string, FindingLocation>();
   if (!finding.sourceFindingId.startsWith(`${auditorId}/`)) reasons.push(reason("auditor_namespace_mismatch", "/sourceFindingId", "source finding id is not namespaced to its auditor"));
   for (const [index, location] of finding.locations.entries()) {
@@ -54,6 +60,10 @@ function validateOne(auditorId: string, finding: ValidatableFinding, snapshot: V
     const file = Object.hasOwn(snapshot.files, location.path) ? snapshot.files[location.path] : undefined;
     if (file === undefined) reasons.push(reason("path_not_in_snapshot", `${pointer}/path`, `${location.path} is absent from the snapshot`));
     else if (location.endLine > file.lineCount) reasons.push(reason("line_out_of_range", `${pointer}/endLine`, `line ${location.endLine} exceeds ${file.lineCount}`));
+    if (file !== undefined && validLineRange(location, file)) {
+      if (covered(location, file, footprint?.ranges ?? [])) exposed.push(location);
+      else unread.add(location.id);
+    }
     if (!Number.isSafeInteger(location.startLine) || !Number.isSafeInteger(location.endLine) || location.startLine < 1 || location.endLine < 1 || location.startLine > location.endLine) reasons.push(reason("invalid_line_range", pointer, "location line range is invalid"));
   }
   if (finding.productionBlocker && finding.severity !== "critical" && finding.severity !== "high") reasons.push(reason("invalid_blocker_severity", "/productionBlocker", `${finding.severity} cannot be a production blocker`));
@@ -63,11 +73,11 @@ function validateOne(auditorId: string, finding: ValidatableFinding, snapshot: V
     for (const [referenceIndex, locationId] of evidence.locationIds.entries()) {
       const pointer = `/evidence/${evidenceIndex}/locationIds/${referenceIndex}`; const location = locations.get(locationId);
       if (location === undefined) { reasons.push(reason("unknown_location_id", pointer, `location id ${locationId} does not resolve`)); continue; }
-      const file = Object.hasOwn(snapshot.files, location.path) ? snapshot.files[location.path] : undefined;
-      if (file !== undefined && validLineRange(location, file) && !covered(location, file, footprint?.ranges ?? [])) reasons.push(reason("evidence_outside_exposure", pointer, `location ${locationId} lies outside ${auditorId}'s exposure footprint`));
+      if (unread.has(locationId)) reasons.push(reason("evidence_outside_exposure", pointer, `location ${locationId} lies outside ${auditorId}'s exposure footprint`));
     }
   }
-  return reasons;
+  if (reasons.length === 0 && exposed.length === 0) reasons.push(reason("evidence_outside_exposure", "/locations", "no location is within the auditor's exposure footprint"));
+  return { reasons, exposed };
 }
 function reason(code: ValidationReasonCode, pointer: string, message: string): ValidationReason { return Object.freeze({ code, pointer, message }); }
 function relativePath(path: string): boolean { return !path.startsWith("/") && !path.startsWith("\\") && !/^[A-Za-z]:/u.test(path) && !path.includes("\\") && path.split("/").every((part) => part !== "" && part !== "." && part !== ".."); }

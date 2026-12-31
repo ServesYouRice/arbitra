@@ -256,7 +256,7 @@ describe("a run whose discovery was pinned before production-audit 2.0.0", () =>
   });
 });
 
-it.each(["unseen", "read", "widen", "boundaries", "whole"])("grounds same-file evidence against actual window exposure: %s", async mode => {
+it.each(["unseen", "read", "widen", "boundaries", "whole", "extra"])("grounds same-file evidence against actual window exposure: %s", async mode => {
   const path = "a.ts";
   const repeated = "return duplicated;";
   const lines = ["// 日本語", "first();", repeated, "last();", "outside();", repeated];
@@ -266,6 +266,10 @@ it.each(["unseen", "read", "widen", "boundaries", "whole"])("grounds same-file e
     if (mode !== "whole" && unit.files[0]?.lineWindow?.startLine !== 3) return answer([]);
     if (mode === "read" && toolOutputs.length === 0) return read(path);
     const cite = (line: number, text: string) => ({ id: "L" + line, path, line, text });
+    if (mode === "extra") {
+      const claim = finding(namespace, [cite(3, repeated), cite(4, "last();"), cite(6, repeated)]);
+      return answer([{ ...claim, evidence: claim.evidence.slice(0, 1) }]);
+    }
     return answer([finding(namespace, mode === "boundaries" ? [cite(3, repeated), cite(4, "last();")]
       : mode === "widen" ? [cite(4, "outside();")] : [cite(6, repeated)])]);
   }, source);
@@ -276,6 +280,7 @@ it.each(["unseen", "read", "widen", "boundaries", "whole"])("grounds same-file e
   const result = await discoverWithModel({ auditorId: "auditor-a", modelProfileId: "auditor-a", snapshot: source, activities, store,
     signal: new AbortController().signal, maximumInputTokens: mode === "whole" ? 10000 : 2000 });
   expect(result).toHaveLength(mode === "unseen" || mode === "widen" ? 0 : 1);
+  if (mode === "extra") expect(result[0]?.locations.map(location => location.startLine)).toEqual([3, 4]);
   if (mode === "unseen") {
     const rejection = (await store.listArtifacts()).find(item => item.kind.startsWith("discovery-rejection-"));
     expect(await artifact(store, rejection?.kind ?? "")).toMatchObject({ reasons: [expect.objectContaining({ code: "evidence_outside_exposure" })] });

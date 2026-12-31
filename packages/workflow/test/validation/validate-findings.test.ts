@@ -33,6 +33,19 @@ describe("deterministic finding validation", () => {
     expect(rejected.reasons.map((reason) => reason.code)).toContain(code as ValidationReasonCode); expect(rejected.rejectionRef).toBe("rejections/1.json"); expect(requiredAt(persisted, 0).reasons.map(({ code: persistedCode }) => persistedCode)).toContain(code);
   });
 
+  it("drops only unread unreferenced locations and rejects a finding left with none", async () => {
+    const read = { id: "extra", path: "src/auth.ts", startLine: 3, endLine: 3 };
+    const unseen = { ...read, id: "unseen", startLine: 4, endLine: 4 };
+    const original = finding({ locations: [...finding().locations, read, unseen] });
+    const partial = { "auditor-a": { nodeId: "auditor-a", ranges: [{ path: read.path, start: 0, end: 12 }] } };
+    const result = await validateFindings([submission(original), submission(finding({ evidence: [], locations: [unseen] })),
+      submission({ ...original, evidence: [{ id: "ev", text: "four", locationIds: ["unseen"] }] })], snapshot, partial, dependencies());
+    expect.soft(result.accepted.map(item => item.finding.locations)).toEqual([[...finding().locations, read]]);
+    expect(original.locations).toHaveLength(3);
+    expect(result.rejected).toHaveLength(2);
+    expect(result.rejected[1]?.reasons).toMatchObject([{ code: "evidence_outside_exposure", pointer: "/evidence/0/locationIds/0" }]);
+  });
+
   it("rejects evidence outside exposure and reports per-auditor quality rates", async () => {
     const result = await validateFindings([submission()], snapshot, { "auditor-a": { nodeId: "auditor-a", ranges: [{ path: "src/auth.ts", start: 8, end: 20 }] } }, dependencies());
     expect(requiredAt(result.rejected, 0).reasons).toMatchObject([{ code: "evidence_outside_exposure" }]);

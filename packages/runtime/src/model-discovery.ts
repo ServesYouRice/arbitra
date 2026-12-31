@@ -278,13 +278,13 @@ export async function groundFindings<F extends SourceFinding>(options: { readonl
   }, {
     [actorId]: { nodeId: actorId, ranges: [...whole.files.filter(({ path }) => window === undefined && unitPaths.has(path)).map((file) => ({ path: file.path, start: 0, end: file.byteLength })), ...readRanges] },
   }, { rejectionStore: { persistRejection: options.persistRejection } });
-  const acceptedIds = new Set(validation.accepted.map(({ finding }) => finding.sourceFindingId));
   const accepted: F[] = [];
   const quoteRejections: string[] = [];
   const widenedLocations: { sourceFindingId: string; locationId: string; from: [number, number]; to: [number, number] }[] = [];
   const quoteBlocksRemoved: string[] = [];
-  for (const finding of findings) {
-    if (!acceptedIds.has(finding.sourceFindingId)) continue;
+  // No repair callback is supplied here. Validation preserves the full submission and filters its locations.
+  for (const validated of validation.accepted) {
+    const finding = validated.finding as F;
     const locations = finding.locations.map((location) => ({ ...location }));
     const quotes = (location: (typeof locations)[number], text: string): boolean => {
       const file = byPath.get(location.path);
