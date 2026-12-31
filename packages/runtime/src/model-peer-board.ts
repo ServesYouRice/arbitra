@@ -1,5 +1,5 @@
 import { projectBoard, type IssueBoard } from "@arbitra/core/issue-board/projection.js";
-import type { IssueOperation } from "@arbitra/core/issue-board/operations.js";
+import type { CandidateSeed, IssueOperation } from "@arbitra/core/issue-board/operations.js";
 import { isHighRiskCategory, type ConsensusCandidate } from "@arbitra/workflow/consensus/engine.js";
 import type { ConvergenceResult } from "./pipeline.js";
 import type { AuditFinding } from "./auditors.js";
@@ -13,6 +13,7 @@ export class ModelPeerBoard {
   readonly conflicts: PeerOperationConflict[] = [];
   readonly resolvedConflicts: { conflict: PeerOperationConflict; selection: string; round: number; votes: readonly ConflictResolutionVote[] }[] = [];
   private readonly findings = new Map<string, AuditFinding>();
+  private readonly evidenceOrigins = new Map<string, string>();
   private readonly additions = new Map<string, AuditFinding[]>();
 
   constructor(initial: ConvergenceResult) {
@@ -42,6 +43,7 @@ export class ModelPeerBoard {
         const source = this.view().candidateFindings[operation.candidateId]?.[0];
         if (source === undefined) throw new Error("BOARD_SOURCE_FINDING_ABSENT");
         const finding: AuditFinding = { ...source, sourceFindingId: `${operation.operationId}/evidence`, locations: batch.locations.filter(({ id }) => operation.evidence.locationIds.includes(id)), evidence: [operation.evidence] };
+        this.evidenceOrigins.set(finding.sourceFindingId, source.sourceFindingId);
         const entries = this.additions.get(operation.candidateId) ?? [];
         entries.push(finding); this.additions.set(operation.candidateId, entries);
       }
@@ -67,7 +69,15 @@ export class ModelPeerBoard {
   }
 
   view(): { board: IssueBoard; candidates: Record<string, ConsensusCandidate>; candidateFindings: Record<string, readonly AuditFinding[]> } {
-    const board = projectBoard(this.operations);
+    // Resolve a copied finding before assigning split leftovers. Preserve the recorded operations for replay.
+    const original = (seed: CandidateSeed): CandidateSeed => ({
+      ...seed, sourceFindingIds: seed.sourceFindingIds.map(id => this.evidenceOrigins.get(id) ?? id),
+    });
+    const board = projectBoard(this.operations.map(operation => {
+      if (operation.type === "merge") return { ...operation, candidate: original(operation.candidate) };
+      if (operation.type === "split") return { ...operation, candidates: operation.candidates.map(original) };
+      return operation;
+    }));
     const candidateFindings: Record<string, readonly AuditFinding[]> = {};
     const candidates: Record<string, ConsensusCandidate> = {};
     const extras = (id: string): AuditFinding[] => [...(this.additions.get(id) ?? []), ...(board.candidates[id]?.parentCandidateIds ?? []).flatMap(extras)];
@@ -80,7 +90,7 @@ export class ModelPeerBoard {
       // Prefer any high-risk category, breaking ties independently of merge order.
       const category = uniqueMembers.map(member => member.category).filter(isHighRiskCategory).sort()[0] ?? uniqueMembers[0]?.category;
       const latestVotes = [...new Map(candidate.votes.map((vote) => [vote.authorId, vote])).values()];
-      candidates[candidate.candidateId] = { ...candidate, sourceFindingIds: uniqueMembers.map(({ sourceFindingId }) => sourceFindingId), ...(category === undefined ? {} : { category }),
+      candidates[candidate.candidateId] = { ...candidate, claimFindingIds: candidate.sourceFindingIds, sourceFindingIds: uniqueMembers.map(({ sourceFindingId }) => sourceFindingId), ...(category === undefined ? {} : { category }),
         unresolvedOperationIds: this.conflicts.filter(({ candidateIds }) => candidateIds.some((id) => lineage(candidate.candidateId).includes(id))).flatMap(({ operationIds }) => operationIds),
         votes: latestVotes, objections: latestVotes.filter(({ disposition }) => disposition === "reject").map(({ authorId, reason, citedEvidenceIds }) => ({ authorId, reason, citesLocation: citedEvidenceIds.length > 0, evidenceType: "repository", resolvedBy: null })) };
     }

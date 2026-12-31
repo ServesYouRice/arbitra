@@ -4,6 +4,8 @@ export interface ConsensusVote { readonly authorId: string; readonly disposition
 export interface ConsensusObjection { readonly authorId: string; readonly reason: string; readonly citesLocation: boolean; readonly evidenceType: "repository" | "test" | "specification" | "inference" | "speculation"; readonly resolvedBy: string | null }
 export interface ConsensusCandidate {
   readonly candidateId: string; readonly claim: { readonly title: string; readonly description: string }; readonly sourceFindingIds: readonly string[];
+  /** Original claims only, excluding copies carrying peer evidence. */
+  readonly claimFindingIds?: readonly string[];
   readonly severity: "critical" | "high" | "medium" | "low" | "informational"; readonly blocker: boolean; readonly status: string;
   readonly votes: readonly ConsensusVote[]; readonly objections?: readonly ConsensusObjection[]; readonly evidence: readonly unknown[]; readonly counterEvidence: readonly unknown[];
   readonly firstSeenRound: number; readonly lastChangedRound: number; readonly category?: string; readonly highBlastRadius?: boolean; readonly lowConfidence?: boolean;
@@ -15,6 +17,10 @@ export interface ConsensusPolicy { readonly name: ConsensusPolicyName; readonly 
 export const DEFAULT_CONSENSUS_POLICY: ConsensusPolicy = Object.freeze({ name: "risk_weighted", quorum: 2, minimumIndependentGroupsForHighRisk: 2 });
 export interface CandidateConsensus { readonly candidateId: string; readonly outcome: ConsensusOutcome; readonly supportCount: number; readonly reviewDenominator: number; readonly independentGroupsRepresented: number; readonly dissent: readonly ConsensusVote[]; readonly counterEvidence: readonly unknown[]; readonly coverage: { readonly reviewedBy: readonly string[]; readonly missingReviewers: readonly string[] }; readonly escalateToVerification: boolean; readonly reason: string }
 export interface ConsensusState { readonly policy: ConsensusPolicyName; readonly auditorCount: number; readonly round: number; readonly exhausted: boolean; readonly candidates: readonly CandidateConsensus[] }
+
+export function peerClaims(candidate: Pick<ConsensusCandidate, "claimFindingIds" | "sourceFindingIds">, reviewerId: string): readonly string[] {
+  return (candidate.claimFindingIds ?? candidate.sourceFindingIds).filter(id => id.split("/", 1)[0] !== reviewerId);
+}
 
 export function computeConsensus(board: ConsensusBoard, policy: ConsensusPolicy = DEFAULT_CONSENSUS_POLICY, context: { readonly auditors: readonly ConsensusAuditor[]; readonly round: number; readonly maximumRounds?: number }): ConsensusState {
   const maximumRounds = context.maximumRounds ?? 3; if (!Number.isSafeInteger(maximumRounds) || maximumRounds < 0 || maximumRounds > 3) throw new Error("INVALID_PEER_REVIEW_MAXIMUM_ROUNDS");
@@ -30,15 +36,16 @@ export function isHighRiskCategory(category: string): boolean { return /(?:secur
 export function isHighRisk(candidate: ConsensusCandidate): boolean { return candidate.severity === "critical" || candidate.severity === "high" || candidate.blocker || isHighRiskCategory(candidate.category ?? "") || candidate.highBlastRadius === true; }
 
 function decide(candidate: ConsensusCandidate, policy: ConsensusPolicy, auditors: readonly ConsensusAuditor[], groups: ReadonlyMap<string, string>, exhausted: boolean, unreviewed: boolean): CandidateConsensus {
-  const latest = latestVotes(candidate.votes, new Set(auditors.map(({ auditorId }) => auditorId))); const reviewedBy = [...latest.keys()].sort();
+  const eligible = new Set(auditors.map(({ auditorId }) => auditorId).filter(id => peerClaims(candidate, id).length > 0));
+  const latest = latestVotes(candidate.votes, eligible); const reviewedBy = [...latest.keys()].sort();
   // Peer review never shows an auditor its own findings, so the sole author of a candidate is not a missing reviewer.
   // With no round allowed nobody was asked, so nobody is missing. Observed live (nextra, October 23): every one of 415
   // candidates listed its other auditors as missing, and the run's coverage read incomplete for that alone.
-  const missing = unreviewed ? [] : auditors.map(({ auditorId }) => auditorId).filter((id) => !latest.has(id) && candidate.sourceFindingIds.some((source) => source.split("/", 1)[0] !== id));
+  const missing = unreviewed ? [] : auditors.map(({ auditorId }) => auditorId).filter((id) => !latest.has(id) && eligible.has(id));
   const accepts = [...latest.values()].filter(({ disposition }) => disposition === "accept"); const rejects = [...latest.values()].filter(({ disposition }) => disposition === "reject"); const verification = [...latest.values()].filter(({ disposition }) => disposition === "needs_verification");
   const evidenceBackedAccept = accepts.filter(({ citedEvidenceIds }) => citedEvidenceIds.length > 0); const evidenceBackedReject = rejects.filter(({ citedEvidenceIds }) => citedEvidenceIds.length > 0);
   const representedGroups = new Set(evidenceBackedAccept.map(({ authorId }) => groups.get(authorId)).filter((value): value is string => value !== undefined));
-  const blockingObjection = isHighRisk(candidate) && (candidate.objections ?? []).some((objection) => objection.citesLocation && objection.evidenceType !== "speculation" && objection.resolvedBy === null);
+  const blockingObjection = isHighRisk(candidate) && (candidate.objections ?? []).some((objection) => peerClaims(candidate, objection.authorId).length > 0 && objection.citesLocation && objection.evidenceType !== "speculation" && objection.resolvedBy === null);
   let outcome: ConsensusOutcome; let reason: string;
   if (auditors.length === 1) { outcome = "single_source"; reason = "One auditor: consensus stage is skipped."; }
   else if ((candidate.unresolvedOperationIds?.length ?? 0) > 0) { outcome = "needs_verification"; reason = "Conflicting peer operations require targeted verification; original claims remain active."; }

@@ -1,6 +1,6 @@
 import type { ReviewRng } from "@arbitra/workflow/nodes/peer-review/round.js";
 import type { AuditFinding } from "./auditors.js";
-import type { ConsensusCandidate } from "@arbitra/workflow/consensus/engine.js";
+import { peerClaims, type ConsensusCandidate } from "@arbitra/workflow/consensus/engine.js";
 
 type Stance = "support" | "counter";
 
@@ -19,6 +19,7 @@ export function peerReviewView(candidateIds: readonly string[], findings: Readon
   const labels = new Map(authors.map((author, index) => [author, `Peer ${index + 1}`]));
   const views = candidateIds.flatMap((candidateId) => {
     const current = board?.[candidateId];
+    if (current !== undefined && peerClaims(current, reviewerId).length === 0) return [];
     const stances = new Map<string, Set<Stance>>();
     evidenceStances.set(candidateId, stances);
     const byPayload = new Map<string, Stance[]>();

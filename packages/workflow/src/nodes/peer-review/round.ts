@@ -1,4 +1,4 @@
-import { computeConsensus, DEFAULT_CONSENSUS_POLICY, isHighRisk, type ConsensusAuditor, type ConsensusBoard, type ConsensusCandidate, type ConsensusPolicy, type ConsensusState } from "../../consensus/engine.js";
+import { computeConsensus, DEFAULT_CONSENSUS_POLICY, isHighRisk, peerClaims, type ConsensusAuditor, type ConsensusBoard, type ConsensusCandidate, type ConsensusPolicy, type ConsensusState } from "../../consensus/engine.js";
 
 export interface ReviewRng { forActivity(activityId: string): ReviewRng; shuffle<T>(items: T[]): T[] }
 export interface PeerIssueOperation { readonly operationId: string; readonly candidateId: string; readonly authorId: string; readonly round: number; readonly type: string; readonly citedEvidenceIds: readonly string[]; readonly [key: string]: unknown }
@@ -63,15 +63,13 @@ function selectionReason(candidate: ConsensusCandidate, policy: ConsensusPolicy,
   if (round === 3 && !unresolved) return null;
   if (round > 1) return disputed ? "disputed" : "changed_or_unresolved";
   if (policy.name === "full") return "full_policy";
-  if (policy.name === "minimal") return disputed || isHighRisk(candidate) || candidate.sourceFindingIds.length === 1 || candidate.lowConfidence === true ? "minimal_risk_or_dispute" : null;
+  if (policy.name === "minimal") return disputed || isHighRisk(candidate) || (candidate.claimFindingIds ?? candidate.sourceFindingIds).length === 1 || candidate.lowConfidence === true ? "minimal_risk_or_dispute" : null;
   if (isHighRisk(candidate)) return "risk_weighted_all_auditors";
   return reviewerIndex < Math.min(policy.quorum, auditorCount) ? "risk_weighted_quorum" : null;
 }
 function view(candidate: ConsensusCandidate, reviewerId: string, rng: ReviewRng): ReviewCandidateView {
-  const peerIds = [...new Set(candidate.sourceFindingIds.flatMap((id) => {
-    const author = id.split("/", 1)[0];
-    return author === undefined || author === reviewerId ? [] : [author];
-  }))];
+  const claims = peerClaims(candidate, reviewerId);
+  const peerIds = [...new Set(claims.map(id => id.split("/", 1)[0] ?? ""))];
   const labelPool = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map((letter) => `Auditor ${letter}`);
   if (peerIds.length > labelPool.length) throw new Error("PEER_REVIEW_LABEL_CAPACITY_EXCEEDED");
   const labels = rng.shuffle(labelPool.slice(0, peerIds.length));
@@ -80,9 +78,9 @@ function view(candidate: ConsensusCandidate, reviewerId: string, rng: ReviewRng)
     if (label === undefined) throw new Error(`PEER_REVIEW_LABEL_MISSING:${index}`);
     return [peer, label] as const;
   }));
-  const sources = candidate.sourceFindingIds.flatMap((id) => {
+  const sources = claims.flatMap((id) => {
     const [author, ...rest] = id.split("/");
-    if (author === undefined || author === reviewerId) return [];
+    if (author === undefined) return [];
     const label = labelByPeer.get(author);
     return label === undefined ? [] : [{ label, findingRef: `${label}/${rest.join("/")}` }];
   });

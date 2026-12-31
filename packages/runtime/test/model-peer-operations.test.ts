@@ -188,6 +188,43 @@ describe("model board operations", () => {
     expect(result.candidates[0]?.outcome).toBe(risky ? "non_consensus" : "accepted");
   });
 
+  it("separates claim authors from peer evidence across rounds and structural edits", async () => {
+    const auditors = ["peer", "helper", "third"].map(auditorId => ({ auditorId, independenceGroup: auditorId }));
+    const other = { ...finding, sourceFindingId: "helper/f2" };
+    const candidate = (candidateId: string, member: AuditFinding) => ({ candidateId, claim: { title: member.title, description: member.problem }, sourceFindingIds: [member.sourceFindingId], severity: "high" as const, blocker: true, status: "open", votes: [], evidence: member.evidence, counterEvidence: [], firstSeenRound: 0, lastChangedRound: 0 });
+    const board = { candidates: { C1: candidate("C1", finding), C2: candidate("C2", other) } };
+    const model = new ModelPeerBoard({ board, candidateFindings: { C1: [finding], C2: [other] }, rejectedCount: 0, consensus: computeConsensus(board, DEFAULT_CONSENSUS_POLICY, { auditors, round: 0 }) });
+    const evidence = { id: "helper/ev", text: "return null;", locationIds: ["helper/loc"] };
+    model.apply([{ findings: [], locations: [{ id: "helper/loc", path: "a.ts", startLine: 1, endLine: 1 }], operations: [
+      { ...base, authorId: "helper", operationId: "helper/review-1/add", type: "add_evidence", evidence, citedEvidenceIds: [evidence.id] },
+    ] }]);
+    const state = model.view();
+    const copy = "helper/review-1/add/evidence";
+    expect(state.candidateFindings["C1"]).toContainEqual(expect.objectContaining({ sourceFindingId: copy, evidence: [evidence] }));
+    const round = await peerReviewRound(state, DEFAULT_CONSENSUS_POLICY, 2, { auditors, rng: new SeededRng("round"), runtime: { review: async () => [] } });
+    expect.soft(round.dispatches.filter(d => d.candidateIds.includes("C1")).map(d => d.reviewerId).sort()).toEqual(["helper", "third"]);
+    const presented = (id: string, reviewer: string) => {
+      const current = model.view();
+      return peerReviewView([id], current.candidateFindings, reviewer, new SeededRng("view"), current.candidates).candidates[id];
+    };
+    expect.soft(presented("C1", "peer")).toBeUndefined();
+    expect(presented("C1", "helper")).toBeDefined();
+    const claim = state.candidates["C1"];
+    if (!claim) throw new Error("missing claim");
+    const votes = ["peer", "helper"].map(authorId => ({ authorId, disposition: "accept" as const, citedEvidenceIds: [evidence.id], reason: "Read" }));
+    expect.soft(computeConsensus({ candidates: { C1: { ...claim, votes } } }, DEFAULT_CONSENSUS_POLICY, { auditors, round: 2 }).candidates[0]).toMatchObject({
+      supportCount: 1, independentGroupsRepresented: 1, coverage: { reviewedBy: ["helper"], missingReviewers: ["third"] },
+    });
+    const edit = (candidateId: string, id: string) => ({ ...seed(candidateId), severity: "high" as const, sourceFindingIds: [id] });
+    model.apply([{ findings: [], locations: [], operations: [{ ...base, operationId: "merge", candidateId: "M", type: "merge", round: 2, sourceCandidateIds: ["C1", "C2"], candidate: edit("M", copy) }] }]);
+    expect(presented("M", "peer")).toBeDefined();
+    expect(presented("M", "helper")).toBeDefined();
+    model.apply([{ findings: [], locations: [], operations: [{ ...base, operationId: "split", candidateId: "M", type: "split", round: 3, reason: "Separate", candidates: [edit("left", copy), edit("right", other.sourceFindingId)] }] }]);
+    expect.soft(presented("left", "peer")).toBeUndefined();
+    expect.soft(presented("right", "helper")).toBeUndefined();
+    expect(presented("right", "peer")).toBeDefined();
+  });
+
   it("keeps reused discovery evidence IDs distinct when candidates merge", () => {
     const other = { ...finding, sourceFindingId: "other/f1", evidence: [{ ...finding.evidence[0], id: "e1", text: "different source", locationIds: ["l1"] }] };
     const candidate = (candidateId: string, member: AuditFinding) => ({ candidateId, claim: { title: member.title, description: member.problem }, sourceFindingIds: [member.sourceFindingId], severity: "high" as const, blocker: true, status: "open", votes: [], evidence: member.evidence, counterEvidence: [], firstSeenRound: 0, lastChangedRound: 0 });
