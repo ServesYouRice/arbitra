@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { peerReviewRound } from "@arbitra/workflow/nodes/peer-review/round.js";
 import { SeededRng } from "@arbitra/core/services/rng.js";
 import { translatePeerOperations, translateValidPeerOperations, wellFormedPeerReply, type PeerOperationBatch } from "../src/model-peer-operations.js";
@@ -186,6 +186,28 @@ describe("model board operations", () => {
     const votes = auditors.slice(0, 2).map(({ auditorId }) => ({ authorId: auditorId, disposition: "accept" as const, reason: "Supported", citedEvidenceIds: ["a/f1/evidence/e1"] }));
     const result = computeConsensus({ candidates: { M: { ...merged, votes } } }, DEFAULT_CONSENSUS_POLICY, { auditors, round: 3 });
     expect(result.candidates[0]?.outcome).toBe(risky ? "non_consensus" : "accepted");
+  });
+
+  it("projects committed history once per evidence batch and never reuses stale views", () => {
+    const candidate = { candidateId: "C1", claim: { title: finding.title, description: finding.problem }, sourceFindingIds: [finding.sourceFindingId], severity: "high" as const, blocker: true, status: "open", votes: [], evidence: finding.evidence, counterEvidence: [], firstSeenRound: 0, lastChangedRound: 0 };
+    const board = { candidates: { C1: candidate } };
+    const create = () => new ModelPeerBoard({ board, candidateFindings: { C1: [finding] }, rejectedCount: 0, consensus: computeConsensus(board, DEFAULT_CONSENSUS_POLICY, { auditors: [{ auditorId: "reviewer", independenceGroup: "one" }], round: 0 }) });
+    const batches = Array.from({ length: 12 }, (_, i): PeerOperationBatch => ({
+      findings: [], locations: [], operations: [{ ...base, type: i % 2 ? "add_evidence" : "add_counter_evidence", operationId: "add-" + i, citedEvidenceIds: ["ev-" + i], evidence: { id: "ev-" + i, text: "quote", locationIds: ["l1"] } }],
+    }));
+    const together = create();
+    const separate = create();
+    const calls = vi.spyOn(together, "view");
+    together.apply([]);
+    expect(calls).not.toHaveBeenCalled();
+    together.apply(batches.slice(0, 1));
+    expect(calls).toHaveBeenCalledTimes(1);
+    calls.mockClear();
+    together.apply(batches.slice(1));
+    expect.soft(calls).toHaveBeenCalledTimes(1);
+    for (const batch of batches) separate.apply([batch]);
+    expect(together.view()).toEqual(separate.view());
+    expect(together.view().candidateFindings["C1"]).toHaveLength(13);
   });
 
   it("separates claim authors from peer evidence across rounds and structural edits", async () => {

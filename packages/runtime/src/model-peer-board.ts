@@ -33,6 +33,8 @@ export class ModelPeerBoard {
     // votes before retiring a source via a structural operation from another review.
     const ordered = [...incoming.filter(({ type }) => type !== "merge" && type !== "split"), ...incoming.filter(({ type }) => type === "merge" || type === "split")];
     projectBoard([...this.operations, ...ordered]);
+    const hasEvidence = batches.some(batch => batch.operations.some(({ type }) => type === "add_evidence" || type === "add_counter_evidence"));
+    const committed = hasEvidence ? this.view().candidateFindings : undefined;
     for (const batch of batches) {
       for (const finding of batch.findings) {
         if (this.findings.has(finding.sourceFindingId)) throw new Error("DUPLICATE_BOARD_SOURCE_FINDING");
@@ -40,7 +42,7 @@ export class ModelPeerBoard {
       }
       for (const operation of batch.operations) {
         if (operation.type !== "add_evidence" && operation.type !== "add_counter_evidence") continue;
-        const source = this.view().candidateFindings[operation.candidateId]?.[0];
+        const source = committed?.[operation.candidateId]?.[0];
         if (source === undefined) throw new Error("BOARD_SOURCE_FINDING_ABSENT");
         const finding: AuditFinding = { ...source, sourceFindingId: `${operation.operationId}/evidence`, locations: batch.locations.filter(({ id }) => operation.evidence.locationIds.includes(id)), evidence: [operation.evidence] };
         this.evidenceOrigins.set(finding.sourceFindingId, source.sourceFindingId);
