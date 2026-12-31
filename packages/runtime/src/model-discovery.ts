@@ -169,6 +169,7 @@ interface ScopeOptions extends DiscoveryOptions {
   readonly window?: { readonly startLine: number; readonly endLine: number };
   /** Set for a follow-up: the text an earlier pass of this audit reported as prompt injection. */
   readonly reportedInstructionShapedText?: readonly LineRange[];
+  readonly omittedReportedLocations?: number;
   /** Holds the unit's model call to the allowance its audit shares. */
   readonly limited?: <R>(call: () => Promise<R>) => Promise<R>;
   /** Set when the unit can be split: a call of it that runs past the time limit is split, not sent again whole. */
@@ -656,6 +657,7 @@ function unitsToolUse(validations: readonly ScopeValidation[], prior?: UnitsTool
 export const INJECTION_FOLLOW_UP_CONTEXT_LINES = { before: 10, after: 40 } as const;
 /** Windows one auditor may follow up, each counted once however many calls it takes; later windows are recorded as unexamined. */
 export const MAXIMUM_INJECTION_FOLLOW_UPS = 3;
+const MAXIMUM_REPORTED_LOCATIONS_PER_PIECE = 4;
 
 interface ScopeValidation { readonly rejectedCount: number; readonly truncated: boolean; readonly unexaminedDueToBudget: readonly string[]; readonly limitations: readonly string[];
   readonly summaries?: readonly unknown[]; readonly quoteRejections?: readonly string[]; readonly widenedLocations?: readonly unknown[];
@@ -695,7 +697,15 @@ async function followInjections(options: DiscoveryOptions, primary: readonly Sou
       entries.push({ ...window, startLine: range.startLine, endLine: range.endLine, scopeId: injectionScopeId(window.path, range), status, sourceFindingIds: found.map(({ sourceFindingId }) => sourceFindingId) });
     };
     if (followed >= MAXIMUM_INJECTION_FOLLOW_UPS) { note(window, "over_cap"); followUps.push(...entries); continue; }
-    const scoped = (range: { readonly startLine: number; readonly endLine: number }): ScopeOptions & { scopeId: string } => ({ ...options, snapshot: { ...options.snapshot, files: [file] }, scopeId: injectionScopeId(window.path, range), window: range, reportedInstructionShapedText: window.reported });
+    const scoped = (range: { readonly startLine: number; readonly endLine: number }): ScopeOptions & { scopeId: string } => {
+      const reported: LineRange[] = [];
+      for (const site of window.reported) {
+        if (site.startLine <= range.endLine && site.endLine >= range.startLine) reported.push(site);
+        if (reported.length === MAXIMUM_REPORTED_LOCATIONS_PER_PIECE) break;
+      }
+      return { ...options, snapshot: { ...options.snapshot, files: [file] }, scopeId: injectionScopeId(window.path, range), window: range,
+        reportedInstructionShapedText: reported, omittedReportedLocations: window.reported.length - reported.length };
+    };
     const fits = (startLine: number, endLine: number) => maximum === undefined || Buffer.byteLength(file.lines.slice(startLine - 1, endLine).join("\n")) <= maximum
       && (options.activities.estimateInitialTokens?.(discoveryRequest(scoped({ startLine, endLine }))) ?? Number.POSITIVE_INFINITY) <= maximum;
     // Instruction-shaped text planted every 50 lines or less runs its windows together into one over the whole
@@ -706,8 +716,10 @@ async function followInjections(options: DiscoveryOptions, primary: readonly Sou
     // The primary pass already audited these lines, so a follow-up that stops at the output ceiling is halved like a
     // primary unit, and one line that still stops there, or a follow-up declined or failed at the provider as a
     // primary unit's call fails, is recorded and the audit goes on.
+    let dispatched = false;
     const follow = (range: { readonly startLine: number; readonly endLine: number }): Promise<void> => schedule(injectionScopeId(window.path, range), async () => {
       const selected = scoped(range);
+      if (!dispatched) { followed += 1; dispatched = true; }
       try {
         const found = await discoverScopeWithModel(selected);
         options.failures.answered();
@@ -733,7 +745,6 @@ async function followInjections(options: DiscoveryOptions, primary: readonly Sou
       if (run !== undefined && run.endLine + 1 === line) run.endLine = line; else tooLarge.push({ startLine: line, endLine: line });
     }
     for (const run of tooLarge) note(run, "exceeds_context_budget");
-    if (entries.some(({ status }) => status === "examined")) followed += 1;
     followUps.push(...entries.sort((a, b) => a.startLine - b.startLine || a.endLine - b.endLine));
   }
   const skipped = followUps.filter(({ status }) => status !== "examined");
@@ -872,7 +883,9 @@ function discoveryRequest(options: ScopeOptions): ModelActivityRequest<ReturnTyp
         JSON.stringify(modelDiscoveryResultSchema.toJSONSchema()),
       ].join("\n") },
       // The index comes before the unit's files: it is the same for every unit, so their prompts share it as a prefix.
-      { role: "user", content: JSON.stringify({ ...shared, files, ...(reported === undefined ? {} : { reportedInstructionShapedText: reported }) }) },
+      { role: "user", content: JSON.stringify({ ...shared, files, ...(reported === undefined ? {} : { reportedInstructionShapedText: reported,
+        ...(options.omittedReportedLocations ? { omittedReportedLocations: options.omittedReportedLocations } : {}),
+        ...(reported.length === 0 && window !== undefined && window.startLine <= window.endLine ? { reportedElsewhereInWindow: true } : {}) }) }) },
     ],
     // Through the index, without the brace that closes it there: the harness marks the prompt's cache at its end.
     sharedInput: JSON.stringify(shared).length - 1,

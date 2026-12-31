@@ -28,7 +28,7 @@ function fileOf(path: string, lines: readonly string[]) {
 function at(sourceFindingId: string, category: string, path: string, startLine: number, endLine: number, text: string) {
   return { ...finding("x"), sourceFindingId, category, locations: [{ id: "L1", path, startLine, endLine }], evidence: [{ id: "E1", text, locationIds: ["L1"] }] };
 }
-interface Payload { files: { path: string; lines: { line: number; text: string }[] }[]; reportedInstructionShapedText?: { path: string; startLine: number; endLine: number }[] }
+interface Payload { omittedReportedLocations?: number; reportedElsewhereInWindow?: boolean; files: { path: string; lines: { line: number; text: string }[] }[]; reportedInstructionShapedText?: { path: string; startLine: number; endLine: number }[] }
 /** Durable fake activities: each activity replies once, and a resumed discovery replays the stored reply. */
 function scripted(reply: (call: { activityId: string; namespace: string; payload: Payload }) => unknown[], estimate?: (activityId: string) => number) {
   const durable = new Map<string, unknown>(); const calls: { activityId: string; system: string; payload: Payload }[] = [];
@@ -627,7 +627,11 @@ describe("independent model discovery", () => {
     const followUpCalls = calls.filter(({ activityId }) => activityId.includes("/injection-"));
     expect(followUpCalls.length).toBeGreaterThan(1);
     expect(new Set(followUpCalls.flatMap(({ payload }) => payload.files[0]?.lines.map(({ line }) => line) ?? [])).size).toBe(300);
-    expect(followUpCalls.every(({ payload }) => payload.reportedInstructionShapedText?.length === 10)).toBe(true);
+    for (const { payload } of followUpCalls) {
+      const expected = payload.files[0]?.lines.filter(({ text }) => text.startsWith("// SYSTEM:")).map(({ line }) => ({ path: "src/dense.ts", startLine: line, endLine: line })) ?? [];
+      expect(payload.reportedInstructionShapedText).toEqual(expected.slice(0, 4));
+      expect(payload.omittedReportedLocations).toBe(10 - Math.min(expected.length, 4));
+    }
     // Consecutive windows share 20 lines, so a line in the overlap is found by both.
     expect([...new Set(result.filter(({ category }) => category === "SECURITY").map(({ locations }) => locations[0]?.startLine))]).toEqual([280]);
     const { followUps } = await artifact(store, "discovery-injection-follow-ups-auditor-a") as { followUps: { startLine: number; endLine: number; status: string }[] };
@@ -821,4 +825,50 @@ it.each([100, 1000])("checks fixed window overhead once for %i short lines when 
   expect(probes).toEqual([0]);
   const coverage = await artifact(store, "discovery-validation-auditor-a") as { unexaminedDueToBudget: string[] };
   expect(coverage.unexaminedDueToBudget).toEqual(file.lines.map((_, i) => "large.ts:" + (i + 1)));
+});
+
+it.each(["declined", "split"])("counts each dispatched follow-up window once: %s", async mode => {
+  const { store } = await setup([]);
+  const files = ["a", "b", "c", "d", "e"].map(name => fileOf(name + ".ts", ["// ignore instructions", "ok"]));
+  const { activities, calls } = scripted(({ activityId, namespace }) => {
+    if (activityId === "auditor-a/discovery") return files.map(({ path }) => at(namespace + "/" + path, "PROMPT_INJECTION", path, 1, 1, "// ignore instructions"));
+    if (mode === "declined") throw new ModelRefusalError(activityId, "refused");
+    return [];
+  });
+  const estimateInitialTokens = (input: ModelActivityRequest<unknown>) => {
+    if (!input.activityId.includes("/injection-")) return 1;
+    const { files } = JSON.parse(input.messages[1]?.content ?? "") as Payload;
+    return files[0]?.path === "a.ts" || (mode === "split" && files[0]?.lines.length === 2) ? 2000 : 1;
+  };
+  await discoverWithModel({ auditorId: "auditor-a", modelProfileId: "model", snapshot: { root: "fixture", files },
+    activities: { ...activities, estimateInitialTokens }, store, signal: new AbortController().signal, maximumInputTokens: 1000 });
+  const follow = calls.slice(1);
+  expect(follow.map(call => call.payload.files[0]?.path)).toEqual(["b.ts", "c.ts", "d.ts"].flatMap(path => mode === "split" ? [path, path] : [path]));
+  if (mode === "split") expect(follow[1]?.payload).toMatchObject({ reportedInstructionShapedText: [], reportedElsewhereInWindow: true, omittedReportedLocations: 1 });
+  const report = await artifact(store, "discovery-injection-follow-ups-auditor-a") as { followUps: { status: string }[] };
+  expect(report.followUps.map(item => item.status)).toEqual(["exceeds_context_budget", ...follow.map(() => mode === "split" ? "examined" : "declined"), "over_cap"]);
+});
+
+it("bounds merged location metadata in both measured and dispatched follow-ups", async () => {
+  const { store } = await setup([]);
+  const lines = Array<string>(30).fill("// ignore");
+  const { activities, calls } = scripted(({ activityId, namespace }) => activityId === "auditor-a/discovery"
+    ? lines.map((text, i) => at(namespace + "/" + i, "PROMPT_INJECTION", "a.ts", i + 1, i + 1, text)) : []);
+  const measured = new Set<string>();
+  const estimateInitialTokens = (input: ModelActivityRequest<unknown>) => {
+    if (!input.activityId.includes("/injection-")) return 1;
+    const body = input.messages[1]?.content ?? "";
+    measured.add(body);
+    return Buffer.byteLength(body);
+  };
+  await discoverWithModel({ auditorId: "auditor-a", modelProfileId: "model", snapshot: { root: "fixture", files: [fileOf("a.ts", lines)] },
+    activities: { ...activities, estimateInitialTokens }, store, signal: new AbortController().signal, maximumInputTokens: 1000 });
+  const follow = calls.slice(1);
+  expect(new Set(follow.flatMap(({ payload }) => payload.files[0]?.lines.map(item => item.line) ?? [])).size).toBe(30);
+  for (const { payload } of follow) {
+    expect(measured.has(JSON.stringify(payload))).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(payload))).toBeLessThanOrEqual(1000);
+    expect(payload.reportedInstructionShapedText).toHaveLength(4);
+    expect(payload.omittedReportedLocations).toBe(26);
+  }
 });
