@@ -25,7 +25,9 @@ export function computeConsensus(board: ConsensusBoard, policy: ConsensusPolicy 
   return Object.freeze({ policy: policy.name, auditorCount: auditors.length, round: context.round, exhausted, candidates: Object.freeze(candidates) });
 }
 
-export function isHighRisk(candidate: ConsensusCandidate): boolean { return candidate.severity === "critical" || candidate.severity === "high" || candidate.blocker || /(?:security|authorization|data_integrity|architecture|migration)/iu.test(candidate.category ?? "") || candidate.highBlastRadius === true; }
+export function isHighRiskCategory(category: string): boolean { return /(?:security|authorization|data_integrity|architecture|migration)/iu.test(category); }
+
+export function isHighRisk(candidate: ConsensusCandidate): boolean { return candidate.severity === "critical" || candidate.severity === "high" || candidate.blocker || isHighRiskCategory(candidate.category ?? "") || candidate.highBlastRadius === true; }
 
 function decide(candidate: ConsensusCandidate, policy: ConsensusPolicy, auditors: readonly ConsensusAuditor[], groups: ReadonlyMap<string, string>, exhausted: boolean, unreviewed: boolean): CandidateConsensus {
   const latest = latestVotes(candidate.votes, new Set(auditors.map(({ auditorId }) => auditorId))); const reviewedBy = [...latest.keys()].sort();

@@ -161,6 +161,33 @@ describe("model board operations", () => {
     expect(() => translate(response([{ ...base, operationId: "C1-vote", type: "accept", reason: "Grounded" }]))).toThrow('INVALID_PEER_LOCAL_ID: "C1-vote" is used where a new identifier is required');
   });
 
+  it.each([
+    ["CORRECTNESS", "SECURITY", "SECURITY"],
+    ["SECURITY", "CORRECTNESS", "SECURITY"],
+    ["SECURITY", "ARCHITECTURE", "ARCHITECTURE"],
+    ["ARCHITECTURE", "SECURITY", "ARCHITECTURE"],
+    ["CORRECTNESS", "CORRECTNESS", "CORRECTNESS"],
+  ] as const)("applies merged risk to consensus and dispatch for %s and %s", async (first, second, expected) => {
+    const auditors = ["one", "two", "three"].map(auditorId => ({ auditorId, independenceGroup: "same" }));
+    const member = (category: AuditFinding["category"], sourceFindingId: string): AuditFinding => ({ ...finding, category, sourceFindingId, severity: "medium", productionBlocker: false });
+    const a = member(first, "a/f1");
+    const b = member(second, "b/f1");
+    const candidate = (candidateId: string, source: AuditFinding) => ({ candidateId, claim: { title: source.title, description: source.problem }, sourceFindingIds: [source.sourceFindingId], severity: "medium" as const, blocker: false, status: "open", votes: [], evidence: source.evidence, counterEvidence: [], firstSeenRound: 0, lastChangedRound: 0 });
+    const board = { candidates: { A: candidate("A", a), B: candidate("B", b) } };
+    const model = new ModelPeerBoard({ board, candidateFindings: { A: [a], B: [b] }, rejectedCount: 0, consensus: computeConsensus(board, DEFAULT_CONSENSUS_POLICY, { auditors, round: 0 }) });
+    model.apply([{ operations: [{ ...base, candidateId: "M", type: "merge", sourceCandidateIds: ["A", "B"], candidate: { ...seed("M"), severity: "medium", blocker: false, sourceFindingIds: [a.sourceFindingId, b.sourceFindingId] } }], findings: [], locations: [] }]);
+    const projected = model.view();
+    const merged = projected.candidates["M"];
+    if (!merged) throw new Error("missing merge");
+    const risky = expected !== "CORRECTNESS";
+    expect.soft(merged.category).toBe(expected);
+    const round = await peerReviewRound(projected, DEFAULT_CONSENSUS_POLICY, 1, { auditors, rng: new SeededRng("risk"), runtime: { review: async () => [] } });
+    expect.soft(round.dispatches.filter(d => d.candidateIds.includes("M"))).toHaveLength(risky ? 3 : 2);
+    const votes = auditors.slice(0, 2).map(({ auditorId }) => ({ authorId: auditorId, disposition: "accept" as const, reason: "Supported", citedEvidenceIds: ["a/f1/evidence/e1"] }));
+    const result = computeConsensus({ candidates: { M: { ...merged, votes } } }, DEFAULT_CONSENSUS_POLICY, { auditors, round: 3 });
+    expect(result.candidates[0]?.outcome).toBe(risky ? "non_consensus" : "accepted");
+  });
+
   it("keeps reused discovery evidence IDs distinct when candidates merge", () => {
     const other = { ...finding, sourceFindingId: "other/f1", evidence: [{ ...finding.evidence[0], id: "e1", text: "different source", locationIds: ["l1"] }] };
     const candidate = (candidateId: string, member: AuditFinding) => ({ candidateId, claim: { title: member.title, description: member.problem }, sourceFindingIds: [member.sourceFindingId], severity: "high" as const, blocker: true, status: "open", votes: [], evidence: member.evidence, counterEvidence: [], firstSeenRound: 0, lastChangedRound: 0 });

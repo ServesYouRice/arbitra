@@ -1,6 +1,6 @@
 import { projectBoard, type IssueBoard } from "@arbitra/core/issue-board/projection.js";
 import type { IssueOperation } from "@arbitra/core/issue-board/operations.js";
-import type { ConsensusCandidate } from "@arbitra/workflow/consensus/engine.js";
+import { isHighRiskCategory, type ConsensusCandidate } from "@arbitra/workflow/consensus/engine.js";
 import type { ConvergenceResult } from "./pipeline.js";
 import type { AuditFinding } from "./auditors.js";
 import type { PeerOperationBatch } from "./model-peer-operations.js";
@@ -77,8 +77,10 @@ export class ModelPeerBoard {
       const members = [...candidate.sourceFindingIds.flatMap((id) => { const finding = this.findings.get(id); return finding === undefined ? [] : [finding]; }), ...extras(candidate.candidateId)];
       const uniqueMembers = [...new Map(members.map((finding) => [finding.sourceFindingId, finding])).values()];
       candidateFindings[candidate.candidateId] = uniqueMembers;
+      // Prefer any high-risk category, breaking ties independently of merge order.
+      const category = uniqueMembers.map(member => member.category).filter(isHighRiskCategory).sort()[0] ?? uniqueMembers[0]?.category;
       const latestVotes = [...new Map(candidate.votes.map((vote) => [vote.authorId, vote])).values()];
-      candidates[candidate.candidateId] = { ...candidate, sourceFindingIds: uniqueMembers.map(({ sourceFindingId }) => sourceFindingId), ...(members[0] === undefined ? {} : { category: members[0].category }),
+      candidates[candidate.candidateId] = { ...candidate, sourceFindingIds: uniqueMembers.map(({ sourceFindingId }) => sourceFindingId), ...(category === undefined ? {} : { category }),
         unresolvedOperationIds: this.conflicts.filter(({ candidateIds }) => candidateIds.some((id) => lineage(candidate.candidateId).includes(id))).flatMap(({ operationIds }) => operationIds),
         votes: latestVotes, objections: latestVotes.filter(({ disposition }) => disposition === "reject").map(({ authorId, reason, citedEvidenceIds }) => ({ authorId, reason, citesLocation: citedEvidenceIds.length > 0, evidenceType: "repository", resolvedBy: null })) };
     }
