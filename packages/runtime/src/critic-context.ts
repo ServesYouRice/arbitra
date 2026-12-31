@@ -24,12 +24,18 @@ export function criticPartIdentity(part: CriticContextPart): string {
   return JSON.stringify(part.segment === undefined ? [part.kind, part.recordIds] : [part.kind, part.recordIds, part.segment]);
 }
 
-/** Keep global relationships intact and cover every complete record and record pair.
- * A partial plan is explicitly labelled; it is never presented as the entire plan. */
 /** Mode-specific complete records reviewed alongside the plan, e.g. Feature
  * requirements and grounded exploration surfaces. Each is a first-class record. */
 export type CriticSupplementalRecords = Readonly<Record<string, readonly { readonly id: string }[]>>;
 
+export function criticRecordIds(plan: PlanIR, issues: CanonicalIssueSet["issues"], revisionContext: CriticRevisionContext | null, supplemental: CriticSupplementalRecords): string[] {
+  return [...plan.tasks.map(({ id }) => `task:${id}`), ...issues.map(({ candidateId }) => `issue:${candidateId}`), ...plan.validationContract.validation.map(({ id }) => `validation:${id}`),
+    ...(revisionContext === null ? [] : ["revision-summary", ...revisionContext.priorCritique.items.map(({ id }) => `revision:${id}`)]),
+    ...Object.entries(supplemental).flatMap(([key, entries]) => entries.map(({ id }) => `${key}:${id}`))];
+}
+
+/** Keep global relationships intact and cover every complete record and record pair.
+ * A partial plan is explicitly labelled; it is never presented as the entire plan. */
 export async function criticContextParts(plan: PlanIR, issues: CanonicalIssueSet["issues"], necessaryContext: unknown, fits: (part: CriticContextPart) => Promise<boolean>, revisionContext: CriticRevisionContext | null = null, maximumRecords = 20, supplemental: CriticSupplementalRecords = {}, admits?: (part: CriticContextPart) => Promise<boolean>, pairChecks = true): Promise<readonly CriticContextPart[]> {
   if (revisionContext !== null) {
     const ids = revisionContext.priorCritique.items.map(({ id }) => id);
@@ -37,9 +43,7 @@ export async function criticContextParts(plan: PlanIR, issues: CanonicalIssueSet
     const blockingIds = revisionContext.priorCritique.items.filter(({ blocking }) => blocking).map(({ id }) => id);
     if (new Set(ids).size !== ids.length || new Set(resolutions).size !== resolutions.length || resolutions.some((id) => !blockingIds.includes(id)) || blockingIds.some((id) => !resolutions.includes(id))) throw new Error("INVALID_CRITIC_REVISION_CONTEXT");
   }
-  const records = [...plan.tasks.map(({ id }) => `task:${id}`), ...issues.map(({ candidateId }) => `issue:${candidateId}`), ...plan.validationContract.validation.map(({ id }) => `validation:${id}`),
-    ...(revisionContext === null ? [] : ["revision-summary", ...revisionContext.priorCritique.items.map(({ id }) => `revision:${id}`)]),
-    ...Object.entries(supplemental).flatMap(([key, entries]) => entries.map(({ id }) => `${key}:${id}`))];
+  const records = criticRecordIds(plan, issues, revisionContext, supplemental);
   if (new Set(records).size !== records.length) throw new Error("DUPLICATE_CRITIC_RECORD");
   const full: CriticContextPart = { kind: "full", recordIds: records, input: { plan, validationContract: plan.validationContract, canonicalIssues: issues, necessaryContext, ...(revisionContext === null ? {} : { revisionContext }), ...supplemental } };
   if (records.length <= maximumRecords && await fits(full)) return [full];

@@ -13,7 +13,7 @@ import { ModelHarness } from "./model-harness.js";
 import { ModelProtocols } from "./model-protocols.js";
 import { allocateSizedContext, minimumSourceContext } from "./model-context.js";
 import { isCapacityError, ModelOutputLimitError, OUTPUT_TOKENS_PER_RECORD, outputRecordLimit, replanOnOutputLimit, stageBudget } from "./context-budget.js";
-import { criticContextParts, criticPartIdentity, type CriticContextPart } from "./critic-context.js";
+import { criticContextParts, criticPartIdentity, criticRecordIds, type CriticContextPart } from "./critic-context.js";
 import type { StructuredCritique } from "@arbitra/workflow/nodes/critic/node.js";
 import type { RevisionResolution } from "@arbitra/workflow/nodes/revision.js";
 import { validateFeatureExploration } from "./feature-exploration.js";
@@ -71,10 +71,10 @@ export async function modelFeatureCritic(store: RunStore, config: RunConfig, sna
     };
     const fullSource = { ...input, requirements, exploration, ...refined, ...(options.revised ? { revisionContext } : {}) };
     const requirementRecords = [...requirements.assumptions, ...requirements.ambiguities, ...requirements.acceptance];
-    const recordCount = plan.tasks.length + plan.validationContract.validation.length + requirementRecords.length + exploration.preflight.affectedSurfaces.length;
     const priorRevision = options.revised ? revisionContext as { priorCritique: StructuredCritique; proposedResolutions: readonly RevisionResolution[] } : null;
     const supplemental = { requirements: requirementRecords,
       explorationSurfaces: exploration.preflight.affectedSurfaces.map((surface) => ({ ...surface, evidence: exploration.evidence.filter(({ surfaceId }) => surfaceId === surface.id) })) };
+    const recordCount = criticRecordIds(plan, [], priorRevision, supplemental).length;
     const globalContext = { featureRequest: requirements.featureRequest, outOfScope: requirements.outOfScope, decision: requirements.decision, explorationSummary: exploration.summary, explorationLimitations: exploration.limitations, ...refined };
     const partId = (part: CriticContextPart) => `${baseActivityId}/${createHash("sha256").update(criticPartIdentity(part)).digest("hex").slice(0, 24)}`;
     // An output-limited activity is retired durably; replanning reuses completed batches.

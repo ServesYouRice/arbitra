@@ -175,6 +175,34 @@ it.each(["repair-full", "repair-split", "clean", "resolved", "persistent", "miss
   await expect(modelFeatureCritic(store, config, snapshot, restarted.checkpoint, plan, { ...criticOptions, criticProfileId: "requirements" })).rejects.toThrow("FEATURE_CRITIC_INDEPENDENCE_REQUIRED");
   output = { summary: "Feature plan critique", items: followup ? [{ id: "critique", category: "weak_verification", blocking: true, summary: "Add migration validation", taskIds: [scenario === "degraded" ? "unknown" : "TASK-001"], issueIds: [] }] : [] };
   if (scenario === "clean") {
+    const planner = (await store.listArtifacts()).find(({ kind }) => kind === "feature-planner-result");
+    if (!planner) throw new Error("MISSING_PLANNER_RESULT");
+    const provenance = await store.artifacts.get<Record<string, unknown>>(planner.ref);
+    const base = plan.tasks.length + plan.validationContract.validation.length + 3 + explored.exploration.preflight.affectedSurfaces.length;
+    const bounded = runConfigSchema.parse({ ...config, workflow: { ...config.workflow, modelExecution: {
+      ...config.workflow["modelExecution"] as object, maximumOutputTokens: (base + 2) * 60,
+    } } });
+    const critiqueCalls = async (count: number | null) => {
+      const sent: string[][] = [];
+      if (count !== null) {
+        const items = Array.from({ length: count }, (_, index) => ({ id: "prior-" + index, category: "weak_verification", blocking: false,
+          summary: "Improve validation", taskIds: ["TASK-001"], issueIds: [] }));
+        await store.publish("feature-plan-revision", { ...provenance, revisionContext: { priorCritique: { summary: "Review", items }, proposedResolutions: [] } });
+      }
+      const harness = { outputLimited: async () => false, withinInputBudget: () => true, estimateInitialTokens: () => 1, estimateSourceTokens: () => 1,
+        invoke: async (request: { messages: { content: string }[] }) => {
+          const payload = JSON.parse(request.messages[1]?.content ?? "") as { reviewScope?: { recordIds: string[] } };
+          sent.push(payload.reviewScope?.recordIds ?? []);
+          return { summary: "Reviewed", items: [] };
+        } } as unknown as ModelHarness;
+      await modelFeatureCritic(store, bounded, snapshot, restarted.checkpoint, plan, { ...criticOptions, harness, revised: count !== null });
+      return sent;
+    };
+    expect(await critiqueCalls(null)).toEqual([[]]);
+    expect(await critiqueCalls(1)).toEqual([[]]);
+    const partitioned = await critiqueCalls(2);
+    expect(partitioned.length).toBeGreaterThan(1);
+    expect(partitioned.flat()).toEqual(expect.arrayContaining(["revision-summary", "revision:prior-0", "revision:prior-1"]));
     let withSource = 0; let batches = 0; let packing = 0; let reviews = 0;
     const probeHarness = {
       outputLimited: async () => false,
