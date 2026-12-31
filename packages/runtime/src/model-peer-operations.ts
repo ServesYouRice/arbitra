@@ -136,7 +136,16 @@ function translateReply(value: unknown, view: View, snapshot: RepositorySnapshot
   // Locations that grounded evidence or that a finding holds: moving one would leave that evidence, or the finding's
   // copy of the range, at lines that differ from the batch's.
   const settled = new Set<string>();
-  const evidence = (entry: IssueEvidence): IssueEvidence => {
+  const evidence = (entry: IssueEvidence, findingId?: string): IssueEvidence => {
+    if (entry.text.trim() === "") {
+      const error = new Error("UNGROUNDED_PEER_EVIDENCE: quote non-blank source text exactly, including its original whitespace");
+      // A finding is grounded before its operation. Attribute the refusal to the creator so recovery can withdraw both.
+      if (findingId !== undefined) {
+        const index = parsed.operations.findIndex(op => op.type === "add_missing_finding" && op.candidate.sourceFindingIds.includes(findingId));
+        if (index >= 0) throw new PeerOperationRefusal(index, error);
+      }
+      throw error;
+    }
     const id = local(entry.id);
     if (entry.locationIds.length === 0) throw new Error("UNGROUNDED_PEER_EVIDENCE: evidence text must be copied exactly from the lines of the locations it cites, and cite at least one location");
     const resolved = entry.locationIds.map((locationId) => {
@@ -157,7 +166,7 @@ function translateReply(value: unknown, view: View, snapshot: RepositorySnapshot
         // The reviewer's own new location, miscounted by a line or two (observed live): move it
         // to the one nearby range of the same length that holds the exact quotation.
         const nearby = [1, -1, 2, -2, 3, -3].map((offset) => location.startLine + offset).filter((start) => start >= 1 && start + location.endLine - location.startLine <= file.lines.length && quoted(start));
-        if (nearby.length === 1 && nearby[0] !== undefined && entry.text.trim() !== "") locations.set(locationId, { ...location, startLine: nearby[0], endLine: nearby[0] + location.endLine - location.startLine });
+        if (nearby.length === 1 && nearby[0] !== undefined) locations.set(locationId, { ...location, startLine: nearby[0], endLine: nearby[0] + location.endLine - location.startLine });
       }
       const anchored = locations.get(locationId) ?? location;
       if (!quoted(anchored.startLine, anchored.endLine)) throw new Error("UNGROUNDED_PEER_EVIDENCE: evidence text must be copied exactly from the lines of the locations it cites, and cite at least one location");
@@ -175,7 +184,7 @@ function translateReply(value: unknown, view: View, snapshot: RepositorySnapshot
     const sourceFindingId = local(`new:${suffix}`);
     if (finding.evidence.length === 0) throw new Error("PEER_FINDING_REQUIRES_EVIDENCE: every finding needs at least one evidence entry");
     if (finding.evidence.some(({ locationIds }) => locationIds.some((id) => !finding.locations.some((location) => location.id === id)))) throw new Error("PEER_FINDING_LOCATION_MISMATCH: a finding's evidence may only cite that finding's own locations");
-    const grounded = finding.evidence.map(evidence);
+    const grounded = finding.evidence.map(entry => evidence(entry, finding.sourceFindingId));
     return { ...finding, sourceFindingId, locations: finding.locations.map((location) => {
       const resolved = locations.get(location.id); if (resolved === undefined) throw new Error("UNKNOWN_PEER_LOCATION: evidence and findings may only cite location IDs declared in locations or in the same finding"); settled.add(location.id); return resolved;
     }), evidence: grounded };
@@ -190,7 +199,7 @@ function translateReply(value: unknown, view: View, snapshot: RepositorySnapshot
   for (const [index, operation] of parsed.operations.entries()) {
     try {
       if (operation.type === "add_evidence" || operation.type === "add_counter_evidence") evidence(operation.evidence);
-      if (operation.type === "add_missing_finding") operation.evidence.forEach(evidence);
+      if (operation.type === "add_missing_finding") operation.evidence.forEach(entry => evidence(entry));
     } catch (error) { throw new PeerOperationRefusal(index, error); }
   }
   const citation = (id: string): string => {
@@ -241,7 +250,7 @@ function translateReply(value: unknown, view: View, snapshot: RepositorySnapshot
     switch (operation.type) {
       case "merge": result = { ...base, type: "merge", sourceCandidateIds: operation.sourceCandidateIds.map(candidateId), candidate: seed(operation.candidate) }; break;
       case "split": result = { ...base, type: "split", candidates: operation.candidates.map(seed), reason: operation.reason }; break;
-      case "add_missing_finding": result = { ...base, type: "add_missing_finding", candidate: seed(operation.candidate), evidence: operation.evidence.map(evidence) }; break;
+      case "add_missing_finding": result = { ...base, type: "add_missing_finding", candidate: seed(operation.candidate), evidence: operation.evidence.map(entry => evidence(entry)) }; break;
       case "add_evidence": case "add_counter_evidence": result = { ...base, type: operation.type, evidence: evidence(operation.evidence) }; break;
       default: result = base as IssueOperation;
     }

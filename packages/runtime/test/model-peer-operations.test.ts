@@ -2,7 +2,7 @@ import * as redaction from "@arbitra/security/redaction";
 import { describe, expect, it, vi } from "vitest";
 import { peerReviewRound } from "@arbitra/workflow/nodes/peer-review/round.js";
 import { SeededRng } from "@arbitra/core/services/rng.js";
-import { translatePeerOperations, translateValidPeerOperations, wellFormedPeerReply, type PeerOperationBatch } from "../src/model-peer-operations.js";
+import { changedVotesWithoutNewEvidence, translatePeerOperations, translateValidPeerOperations, wellFormedPeerReply, type PeerOperationBatch } from "../src/model-peer-operations.js";
 import { peerReviewView } from "../src/peer-review-view.js";
 import { ModelPeerBoard } from "../src/model-peer-board.js";
 import { computeConsensus, DEFAULT_CONSENSUS_POLICY } from "@arbitra/workflow/consensus/engine.js";
@@ -382,6 +382,29 @@ describe("new peer candidate references", () => {
     const board = { candidates: { C1: candidate } };
     return new ModelPeerBoard({ board, candidateFindings: { C1: [finding] }, rejectedCount: 0, consensus: computeConsensus(board, DEFAULT_CONSENSUS_POLICY, { auditors: [{ auditorId: "reviewer", independenceGroup: "one" }], round: 0 }) });
   };
+
+  it.each([" ", "\t", "\n"])("withdraws blank peer evidence %j before checking a changed vote", text => {
+    const source = { root: "fixture", files: [{ path: "a.ts", lines: ["\t return null; ", "next"], lineStartBytes: [0, 16], byteLength: 20 }] };
+    const locations = [{ ...location, endLine: 2 }];
+    const addition = { ...orphan, candidateId: "C1", evidence: { ...orphan.evidence, text } };
+    const change = { ...vote, citedEvidenceIds: [...vote.citedEvidenceIds, addition.evidence.id] };
+    const prior = { C1: { votes: [{ authorId: "reviewer", disposition: "reject" as const, citedEvidenceIds: ["e1"], reason: "Earlier" }] } };
+    const keep = (quote: string) => translateValidPeerOperations(response([{ ...addition, evidence: { ...addition.evidence, text: quote } }, change, advice, { ...advice, operationId: "new:other" }], locations),
+      view, source, "reviewer", 1, undefined, batch => changedVotesWithoutNewEvidence(batch.operations, prior, "reviewer"));
+    expect(keep("\t return null; ").batch.operations[0]).toMatchObject({ evidence: { text: "\t return null; " } });
+    const result = keep(text);
+    expect(result.refused).toMatchObject([{ operationId: addition.operationId, reason: expect.stringContaining("UNGROUNDED_PEER_EVIDENCE") }, { operationId: change.operationId, reason: expect.stringContaining("PEER_VOTE_CHANGED_WITHOUT_NEW_EVIDENCE") }]);
+    expect(result.batch.operations.map(op => op.type)).toEqual(["supplement_remediation", "supplement_remediation"]);
+    expect(() => translatePeerOperations(response([{ ...addition, type: "add_counter_evidence" }], locations), view, source, "reviewer", 1)).toThrow("UNGROUNDED_PEER_EVIDENCE");
+  });
+
+  it("leaves out a missing finding with blank evidence without losing a valid operation", () => {
+    const evidence = added.evidence.map(entry => ({ ...entry, text: " " }));
+    const result = translateValidPeerOperations(response([{ ...missing, evidence }, vote], [], [{ ...added, evidence }]), view, snapshot, "reviewer", 1);
+    expect(result.refused).toMatchObject([{ operationId: missing.operationId, reason: expect.stringContaining("UNGROUNDED_PEER_EVIDENCE") }]);
+    expect(result.batch.findings).toEqual([]);
+    expect(result.batch.operations.map(op => op.type)).toEqual(["accept"]);
+  });
 
   it("admits evidence and supplements before their missing finding across translation, round and board", async () => {
     const counter = { ...orphan, type: "add_counter_evidence", operationId: "new:counter", evidence: { ...orphan.evidence, id: "new:counterev" }, citedEvidenceIds: ["new:counterev"] };
