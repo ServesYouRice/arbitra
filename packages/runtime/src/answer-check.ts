@@ -84,7 +84,7 @@ function neutralOptions(question: UnresolvedQuestion): { readonly options: reado
 
 /** The tasks that depend on a question: those that name it, and the task a question raised while it was written out belongs to. */
 function dependingTasks(plan: Pick<PlanIR, "tasks">, questionId: string): PlanIR["tasks"] {
-  const named = new RegExp(`${questionId.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}(?![\\w-])`, "u");
+  const named = new RegExp(`(?<![\\w-])${questionId.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}(?![\\w-])`, "u");
   const owner = /^expansion-([^/]+)\//u.exec(questionId)?.[1];
   return plan.tasks.filter((task) => task.id === owner || named.test(JSON.stringify(task)));
 }

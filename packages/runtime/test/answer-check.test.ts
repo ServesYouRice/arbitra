@@ -43,6 +43,21 @@ describe("the answer check's request", () => {
   const question = (id: string, overrides: Partial<UnresolvedQuestion> = {}): UnresolvedQuestion => ({ id, question: `Throw or clamp in ${id}?`, blocking: true, blastRadius: "medium",
     suggestion: { answer: "Throw a RangeError", reason: "Callers already catch it.", alternatives: ["Clamp to the bounds", "Return null"] }, ...overrides });
 
+  it("sends issues and files only for whole question identifiers", async () => {
+    const task = (await plan()).tasks[0] as PlanIR["tasks"][number];
+    const tasks = ["Q-1 starts", "See (Q-1).", "REQ-1", "Q-10", "Q-1-A", "pre-Q-1", "Q.2", "Qx2"].map((objective, i) => ({
+      ...task, id: "task-" + i, goal: { ...task.goal, objective }, addresses: { ...task.addresses, issues: ["issue-" + i] },
+      scope: { ...task.scope, likelyFiles: [i + ".ts"] }, readFirst: [],
+    }));
+    const issues = tasks.map((_, i) => ({ candidateId: "issue-" + i, severity: "high", claim: { title: "Title", description: "Description" } }));
+    const request = answerCheckRequest({ tasks }, [question("Q-1"), question("Q.2")], issues);
+    expect(request.input).toMatchObject({
+      questions: [{ dependingTaskIds: ["task-0", "task-1"] }, { dependingTaskIds: ["task-6"] }],
+      issues: [{ candidateId: "issue-0" }, { candidateId: "issue-1" }, { candidateId: "issue-6" }],
+    });
+    expect(request.citedPaths).toEqual(["0.ts", "1.ts", "6.ts"]);
+  });
+
   it("shows the answers the planner weighed in an order that does not give its pick away, and nothing of its reason", async () => {
     const base = await plan();
     const task = base.tasks[0] as PlanIR["tasks"][number];
