@@ -18,7 +18,8 @@ export function renderImplementation(manifest: ImplementationManifest, options: 
   const selected = selectTask(manifest, options.selectedTaskId);
   const entries: [string, string][] = [];
   const emit = (path: string, content: string) => entries.push([path, content]);
-  const scopes = new Map(manifest.tasks.map((task) => [task.id, scopeFor(task, options)]));
+  const issueIds = new Set(manifest.issues?.map(issue => issue.id));
+  const scopes = new Map(manifest.tasks.map((task) => [task.id, scopeFor(task, options, issueIds)]));
 
   emit("manifest.json", `${stableJson(manifest)}\n`);
   emit("README.md", renderReadme(manifest));
@@ -61,12 +62,13 @@ function selectTask(manifest: ImplementationManifest, selected?: string): Manife
   return task;
 }
 
-function scopeFor(task: ManifestTask, options: RenderOptions): { write: readonly string[]; read: readonly string[] } {
+function scopeFor(task: ManifestTask, options: RenderOptions, issueIds: ReadonlySet<string>): { write: readonly string[]; read: readonly string[] } {
   const excluded = task.filesNotToTouch ?? [];
   const proposed = task.scope.likelyFiles;
   const write = unique((options.effectiveWriteScopes[task.id] ?? []).filter((path) => safeRelative(path) && proposed.some((pattern) => matches(pattern, path)) && !excluded.some((pattern) => matches(pattern, path))));
   const proposedRead = options.effectiveReadScopes?.[task.id] ?? task.readFirst;
-  const read = unique(proposedRead.filter(safeRelative));
+  const documents = (task.addresses.issues ?? []).filter(id => issueIds.has(id)).map(id => `implementation/issues/${id}.md`);
+  const read = unique([...proposedRead, ...documents].filter(safeRelative));
   return Object.freeze({ write: Object.freeze(write), read: Object.freeze(read) });
 }
 

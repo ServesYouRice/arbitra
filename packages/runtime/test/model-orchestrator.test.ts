@@ -2596,6 +2596,8 @@ describe("composed model audits", () => {
     const plan = JSON.parse((await core.artifact(result.runId, artifacts.find(({ kind }) => kind === "plan-ir")?.artifactId ?? "") as { content: string }).content) as { acceptedIssueIds: string[] };
     const [issueId] = plan.acceptedIssueIds;
     const issue = tree[`issues/${issueId}.md`] ?? "";
+    expect(tree["AGENTS.md"]).toContain(`implementation/issues/${issueId}.md`);
+    expect(tree["tasks/TASK-001/task.md"]).toContain(`implementation/issues/${issueId}.md`);
     expect(issue).toContain("## Where");
     expect(issue).toContain("a.ts:1");
     expect(issue).toContain("const value = null;");

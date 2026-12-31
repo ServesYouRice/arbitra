@@ -28,6 +28,29 @@ describe("deterministic implementation renderer", () => {
     expect(hashes).toEqual(expectedHashes);
   });
 
+  it.each([true, false])("includes only rendered addressed issues in both read lists (custom scope %s)", custom => {
+    const issue = fixture.issues?.[0];
+    if (!issue) throw new Error("missing fixture issue");
+    const manifest = { ...fixture, issues: [issue, { ...issue, id: "ISSUE-002" }, { ...issue, id: "OTHER" }],
+      tasks: fixture.tasks.map(task => ({ ...task, addresses: { ...task.addresses, issues: [issue.id, "ISSUE-002", "ABSENT"] } })) };
+    const scopes = custom ? { ...options, effectiveReadScopes: { "TASK-001": ["src/other.ts"] } } : options;
+    const tree = renderImplementation(manifest, scopes);
+    const empty = renderImplementation({ ...manifest, tasks: manifest.tasks.map(task => ({ ...task, addresses: { ...task.addresses, issues: [] } })) }, scopes);
+    for (const path of ["AGENTS.md", "tasks/TASK-001/task.md"]) {
+      const readFirst = (content: string) => content.split("Read first")[1]?.split(/## Context|Effective write scope/u)[0] ?? "";
+      const list = readFirst(tree[path] ?? "");
+      for (const id of [issue.id, "ISSUE-002"]) {
+        const file = "issues/" + id + ".md";
+        expect(list).toContain("implementation/" + file);
+        expect(tree[file]).toBeDefined();
+      }
+      expect(list).not.toMatch(/OTHER|ABSENT/u);
+      expect(list).toContain(custom ? "src/other.ts" : "src/auth.ts");
+      expect(readFirst(empty[path] ?? "")).not.toContain("implementation/issues/");
+    }
+    expect(JSON.parse(tree["manifest.json"] ?? "")).toEqual(manifest);
+  });
+
   it("always emits compact trusted entrypoints and keeps provider adapters opt-in", () => {
     const base = renderImplementation(fixture, { ...options, adapters: [] });
     expect(base["README.md"]).toBeDefined();
