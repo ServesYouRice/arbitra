@@ -12,8 +12,10 @@ import { TestingPipeline } from "../src/testing-pipeline.js";
 const roots: string[] = [];
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
 
-it.each(["complete", "omitted", "read-all", "read-part", "truncated", "partition", "limited", "restart", "invalid-selection", "fabricated-evidence", "non-frontier", "empty"])("runs read-only grounded Testing analysis: %s", async (scenario) => {
+it.each(["repair-partition", "repair", "complete", "omitted", "read-all", "read-part", "truncated", "partition", "limited", "restart", "invalid-selection", "fabricated-evidence", "non-frontier", "empty"])("runs read-only grounded Testing analysis: %s", async (scenario) => {
   const root = await mkdtemp(join(tmpdir(), "model-testing-")); roots.push(root);
+  const splitRepair = scenario === "repair-partition";
+  const repair = scenario === "repair";
   const omit = ["omitted", "read-all", "read-part", "truncated", "partition"].includes(scenario);
   const tool = ["read-all", "read-part", "truncated"].includes(scenario);
   if (omit) {
@@ -28,7 +30,7 @@ it.each(["complete", "omitted", "read-all", "read-part", "truncated", "partition
       return !files?.some(file => file.path === "auth.ts") && within.call(this, payload, maximum);
     });
   }
-  await writeFile(join(root, "auth.ts"), "export const authorized = false;\n" + (omit ? "// " + "x".repeat(scenario === "truncated" ? 40_000 : 10) + "\n" : ""));
+  await writeFile(join(root, "auth.ts"), "export const authorized = false;\n" + (repair ? "// " + "x".repeat(20000) : omit ? "// " + "x".repeat(scenario === "truncated" ? 40_000 : 10) + "\n" : ""));
   if (scenario !== "partition") await writeFile(join(root, "auth.unit.test.ts"), "test('unrelated', () => {});\n");
   await writeFile(join(root, "package.json"), '{"scripts":{"test":"vitest run"}}');
   const snapshot = await snapshotRepository(root, 10, { includeTestMetadata: true });
@@ -37,7 +39,7 @@ it.each(["complete", "omitted", "read-all", "read-part", "truncated", "partition
   if (profile === undefined) throw new Error("FIXTURE_PROFILE_ABSENT");
   const config = runConfigSchema.parse({ ...example, mode: "testing", scope: { kind: "repository" }, models: { analyst: { ...profile, capabilityTier: scenario === "non-frontier" ? "fast" : "frontier" } }, workflow: {
     testing: { mode: "plan", goal: "Prevent auth failures", roles: { analyst: "analyst", planner: "analyst" } },
-    modelExecution: { endpoints: [{ id: "primary", providerId: profile.provider, transport: profile.transport, endpoint: "https://fixture.example/v1", apiKeyEnvVar: "FIXTURE_KEY" }],
+    modelExecution: { ...(repair || splitRepair ? { maximumOutputRepairs: 1, maximumContextTokens: 40000 } : {}), endpoints: [{ id: "primary", providerId: profile.provider, transport: profile.transport, endpoint: "https://fixture.example/v1", apiKeyEnvVar: "FIXTURE_KEY" }],
       modelEndpoints: { analyst: "primary" }, maximumOutputTokens: 2000, maximumTokens: 1000000, maximumRetries: 0, timeoutMs: 30_000,
       rateLimits: { [profile.provider]: { rpm: 100, tpm: 1000000, maxConcurrent: 4 } } },
   } });
@@ -45,9 +47,13 @@ it.each(["complete", "omitted", "read-all", "read-part", "truncated", "partition
     reviewedSourcePaths: ["auth.ts"], reviewedTestPaths: scenario === "limited" || scenario === "partition" ? [] : ["auth.unit.test.ts"], limitations: [] };
   const selection = { selectedGapIds: scenario === "empty" || scenario === "invalid-selection" ? [] : ["GAP-auth-1"], rejected: [], limitations: [] };
   const responses: unknown[] = [risk, ...(scenario === "restart" ? [new Error("FIXTURE_INTERRUPTED")] : []), selection];
+  const bodies: string[] = [];
   let calls = 0;
-  const options = { signal: new AbortController().signal, transport: { credential: () => "fixture-credential", client: { async send() {
+  const options = { signal: new AbortController().signal, transport: { credential: () => "fixture-credential", client: { async send(request: { body: unknown }) {
     calls += 1;
+    bodies.push(JSON.stringify(request.body));
+    if (splitRepair && calls === 1) return { status: 200, headers: {}, body: { output_text: "z".repeat(32000), usage: { input_tokens: 10, output_tokens: 10 } } };
+    if (repair && (calls === 1 || calls === 3)) return { status: 200, headers: {}, body: { output_text: "z".repeat(calls === 1 ? 19000 : 50), usage: { input_tokens: 10, output_tokens: 10 } } };
     if (calls === 1 && scenario === "partition") return { status: 200, headers: {}, body: { status: "incomplete", incomplete_details: { reason: "max_output_tokens" }, output_text: "{", usage: { input_tokens: 10, output_tokens: 2000 } } };
     if (calls === 1 && tool) {
       const ranges = scenario === "truncated" ? [{}] : scenario === "read-all" ? [{ endLine: 1 }, { startLine: 2 }] : [{ endLine: 1 }];
@@ -70,14 +76,22 @@ it.each(["complete", "omitted", "read-all", "read-part", "truncated", "partition
   if (scenario === "restart") await expect(modelTestingAnalysis(store(), config, snapshot, options)).rejects.toThrow("Provider openai failed");
   const result = await modelTestingAnalysis(store(), config, snapshot, options);
   expect(result.gaps.map(({ id }) => id)).toEqual(scenario === "empty" ? [] : ["GAP-auth-1"]);
-  const unsupported = omit && scenario !== "read-all";
+  const unsupported = repair || omit && scenario !== "read-all";
   expect(result.coverageComplete).toBe(scenario !== "limited" && !unsupported);
   if (omit) expect(result.risk.reviewedSourcePaths).toEqual(unsupported ? [] : ["auth.ts"]);
   expect(result.limitations).toEqual(scenario === "limited" ? ["test_not_reviewed:auth.unit.test.ts"] : unsupported ? ["source_not_reviewed:auth.ts"] : []);
   expect(result.testsExecuted).toBe(false);
   expect(result.commands[0]?.command).toBe("npm run test");
   expect(await modelTestingAnalysis(store(), config, snapshot, options)).toEqual(result);
-  expect(calls).toBe(scenario === "restart" || scenario === "partition" || tool ? 3 : 2);
+  if (repair) {
+    expect(bodies[0]).toContain("x".repeat(20000));
+    expect(bodies[1]).not.toContain("x".repeat(20000));
+    expect(bodies[1]).toContain("z".repeat(19000));
+    expect(bodies[3]).toContain("GAP-auth-1");
+    expect(bodies[3]).toContain("outputRejected");
+  }
+  if (splitRepair) expect(bodies[1]).toContain("assignedPaths");
+  expect(calls).toBe(repair ? 4 : splitRepair || scenario === "restart" || scenario === "partition" || tool ? 3 : 2);
   expect((await snapshotRepository(root, 10, { includeTestMetadata: true })).files).toEqual(snapshot.files);
 });
 

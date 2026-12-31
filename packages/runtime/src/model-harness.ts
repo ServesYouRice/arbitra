@@ -218,7 +218,17 @@ export class ModelHarness {
         // to its limit is composed again by its stage, with less source. Observed live (P20 pilot): a review packed to
         // within 5,000 bytes of its transport's prompt limit failed the run when its repair added 16,000 bytes.
         let refitted: { readonly messages: readonly TransportMessage[]; readonly admittedAsRequired?: boolean };
-        try { refitted = input.refit === undefined ? { messages: [...input.messages, ...appended] } : await input.refit(appended, activityId); }
+        try {
+          if (input.refit !== undefined) refitted = await input.refit(appended, activityId);
+          else {
+            const messages = [...input.messages, ...appended];
+            const request = { ...input, activityId, messages, repairCount: 1 };
+            const estimate = input.admittedAsRequired === true ? this.estimateRequiredTokens(request) : this.estimateInitialTokens(request);
+            const maximum = Math.min(execution.maximumContextTokens ?? 128_000, this.config.models[input.modelProfileId]?.limits.contextTokens ?? Number.POSITIVE_INFINITY);
+            if (estimate > maximum) throw new Error("MODEL_REQUIRED_CONTEXT_LIMIT_EXCEEDED");
+            refitted = { messages };
+          }
+        }
         catch (refitError) {
           // A repair that cannot fit beside the input it answers means the activity's own reply does not fit, as at
           // the output ceiling: the activity is marked, so the stage that composed it splits it. Observed live

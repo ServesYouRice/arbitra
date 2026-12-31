@@ -572,3 +572,16 @@ it("warns a reviewer on the wire when its first tool results could not be sent",
   expect(await create().invoke(input)).toEqual({ answer: "ok" });
   expect(requests).toHaveLength(2);
 });
+
+it("retires a repair that overflows without refit but preserves first-request capacity errors", async () => {
+  const { create, send } = await setup(2, 1, 1);
+  send.mockResolvedValue({ status: 200, headers: {}, body: { output_text: "x".repeat(8000), usage: { input_tokens: 10, output_tokens: 10 } } });
+  const input = { ...request(), activityId: "auditor-a/review" };
+  const huge = { ...input, activityId: "large", messages: [{ role: "user" as const, content: "x".repeat(8000) }] };
+  await expect(create().invoke(huge)).rejects.toThrow("MODEL_REQUIRED_CONTEXT_LIMIT_EXCEEDED");
+  expect(await create().outputLimited(huge.activityId)).toBe(false);
+  await expect(create().invoke(input)).rejects.toBeInstanceOf(ModelOutputLimitError);
+  expect(await create().outputLimited(input.activityId)).toBe(true);
+  await expect(create().invoke(input)).rejects.toThrow("MODEL_OUTPUT_LIMIT_REACHED:auditor-a/review");
+  expect(send).toHaveBeenCalledTimes(1);
+});
