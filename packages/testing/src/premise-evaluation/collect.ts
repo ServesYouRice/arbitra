@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 
+import { canonicalJson } from "@arbitra/persistence/canonical-json.js";
+import type { RunConfig } from "@arbitra/schemas/config.js";
 import type { ModelActivityTraceRecord } from "@arbitra/schemas/model-trace.js";
 
 /**
@@ -83,6 +85,7 @@ export interface RecordedRun {
 
 /** The subset of the public Orchestrator the collector reads. */
 export interface RunReader {
+  overview?(runId: string): Promise<{ readonly configuration: RunConfig | null }>;
   artifacts(runId: string): Promise<readonly { readonly artifactId: string; readonly kind: string; readonly nodeId?: string | null }[]>;
   artifact(runId: string, artifactId: string): Promise<unknown>;
   modelTraces(runId: string): Promise<readonly ModelActivityTraceRecord[]>;
@@ -106,10 +109,12 @@ export async function collectRun(reader: RunReader, runId: string, profiles: Rea
     return JSON.parse(content) as T;
   };
   const traces = await reader.modelTraces(runId);
+  const config = (await reader.overview?.(runId))?.configuration;
+  const build = await read<{ readonly harnessDigest: string }>("audit-stage-build");
   const identitySnapshot = await read<{ readonly repositoryDigest: string; readonly gitHead: string | null }>("snapshot-identity");
   if (identitySnapshot === null) throw new Error(`P06_SNAPSHOT_IDENTITY_ABSENT:${runId}`);
   const auditors = await Promise.all(auditorIds.map(async (auditorId): Promise<RecordedAuditor> => {
-    const profile = profiles[auditorId];
+    const profile = (config?.models ?? profiles)[auditorId];
     if (profile === undefined) throw new Error(`P06_AUDITOR_PROFILE_ABSENT:${auditorId}`);
     const findings = await read<readonly RawFinding[]>(`findings-${auditorId}`);
     if (findings === null) throw new Error(`P06_DISCOVERY_ABSENT:${runId}:${auditorId}`);
@@ -149,7 +154,7 @@ export async function collectRun(reader: RunReader, runId: string, profiles: Rea
   return Object.freeze({
     runId, state: (await reader.status(runId)).state,
     snapshot: Object.freeze({ repositoryDigest: identitySnapshot.repositoryDigest, gitHead: identitySnapshot.gitHead }),
-    identity: identityOf(traces, auditorIds, runId),
+    identity: identityOf(traces, auditorIds, runId, profiles, config, build?.harnessDigest ?? null),
     auditors: Object.freeze(auditors),
     sourceFindings: Object.freeze(sources.map((finding) => recorded(finding, attribution(finding.sourceFindingId, auditorIds)))),
     issues: Object.freeze((issueSet?.issues ?? []).map((issue) => Object.freeze({ candidateId: issue.candidateId, title: issue.claim.title, description: issue.claim.description, severity: issue.severity, disposition: issue.disposition, verificationOutcome: issue.verificationOutcome, sourceFindingIds: Object.freeze([...issue.sourceFindingIds]) }))),
@@ -185,21 +190,30 @@ export function summarise(traces: readonly ModelActivityTraceRecord[]): UsageSum
   return Object.freeze({ requests: traces.length, failedRequests: failed, inputTokens, outputTokens, unknownUsageRequests: unknown, attemptDurationMs: duration, repairTurns: repairs });
 }
 
-/** Identity comes from the recorded discovery traces, never from configuration. */
-function identityOf(traces: readonly ModelActivityTraceRecord[], auditorIds: readonly string[], runId: string): RunIdentity {
+/** Compare saved settings and observed model choices, independent of how discovery divided the source. */
+function identityOf(traces: readonly ModelActivityTraceRecord[], auditorIds: readonly string[], runId: string, profiles: Readonly<Record<string, ModelProfileLike>>, config: RunConfig | null | undefined, harnessDigest: string | null): RunIdentity {
   const discovery = traces.filter(({ nodeId, outcome }) => auditorIds.includes(nodeId) && outcome === "success");
   const first = discovery[0];
   if (first === undefined) throw new Error(`P06_DISCOVERY_TRACE_ABSENT:${runId}`);
-  // One protocol and harness per run. Policies may differ between auditors, because each includes
-  // its model's context limit (observed live: P06 v2.1 run 2). A policy also covers the activity's
-  // source paths, so an auditor whose discovery was split into scopes or windows has one policy per
-  // part (observed live: P20's first pilot run, four scopes); its identity combines them.
-  const parts = new Map<string, Set<string>>();
+  // Replay hashes include per-call source paths. Retain distinct effective routes and
+  // efforts instead, with no activity IDs, prompt hashes, call counts or part ceilings.
+  const choices = new Map<string, Set<string>>();
   for (const trace of discovery) {
     if (trace.protocolHash !== first.protocolHash || trace.harnessId !== first.harnessId || trace.harnessVersion !== first.harnessVersion) throw new Error(`P06_MIXED_DISCOVERY_IDENTITY:${runId}`);
-    parts.set(trace.nodeId, (parts.get(trace.nodeId) ?? new Set<string>()).add(trace.harnessPolicyHash));
+    const routes = choices.get(trace.nodeId) ?? new Set<string>();
+    routes.add(JSON.stringify([trace.modelId, trace.modelProfileVersion, trace.transportId, trace.transportVersion,
+      trace.effortRequested, trace.effortResolved, trace.resolvedProviderConfigHash]));
+    choices.set(trace.nodeId, routes);
   }
-  const policies = new Map([...parts].map(([auditorId, hashes]) => [auditorId, hashes.size === 1 ? [...hashes][0] ?? "" : createHash("sha256").update(JSON.stringify([...hashes].sort())).digest("hex")] as const));
+  const policies = new Map<string, string>();
+  for (const [id, routes] of choices) {
+    const policy = { profile: (config?.models ?? profiles)[id], routes: [...routes].sort(),
+      harness: [first.harnessId, first.harnessVersion, harnessDigest, config?.harness ?? null],
+      protocol: [first.protocolId, first.protocolVersion, first.protocolHash], overrides: config?.promptOverrides[first.protocolId] ?? null,
+      execution: config?.workflow["modelExecution"] ?? null, depth: config?.auditDepth ?? null,
+      context: config?.contextPolicies ?? null, security: config?.security ?? null };
+    policies.set(id, createHash("sha256").update(canonicalJson(policy)).digest("hex"));
+  }
   const auditorPolicies = Object.fromEntries([...policies].sort(([left], [right]) => left.localeCompare(right)));
   const shared = new Set(policies.values()).size === 1;
   return Object.freeze({

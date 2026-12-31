@@ -187,8 +187,8 @@ describe("P06 premise evaluation driver (scripted providers, no credentials)", (
     expect((await records(evidence)).map(({ key }) => key)).toEqual(["smoke-fixture/single/r1"]);
   }, 120_000);
 
-  it("identifies an auditor whose discovery was split into scopes by its combined policies", async () => {
-    // A policy covers its activity's source paths, so each scope has its own (observed live: P20's first pilot run).
+  it("identifies the same auditor across whole and reordered split discovery", async () => {
+    // Different source paths give each scope its own replay hash, even when policy is unchanged.
     const trace = (activityId: string, harnessPolicyHash: string) => ({ activityId, nodeId: "auditor-a", outcome: "success", protocolId: "production-audit", protocolVersion: "1.0.0", protocolHash: "protocol",
       harnessId: "arbitra-canonical", harnessVersion: "1.0.0", harnessPolicyHash, modelId: "model", modelProfileVersion: "1", transportId: "transport", transportVersion: "1", tokenUsage: null, durationMs: 1 });
     const artifacts: Record<string, unknown> = { "snapshot-identity": { repositoryDigest: "digest", gitHead: null }, "findings-auditor-a": [] };
@@ -199,7 +199,7 @@ describe("P06 premise evaluation driver (scripted providers, no credentials)", (
     const reordered = await collectRun(reader([trace("auditor-a/scope-2/discovery/turn-0", "policy-2"), trace("auditor-a/scope-1/discovery/turn-0", "policy-1")]), "run-1", profiles, ["auditor-a"]);
     expect(split.identity.harness.policyHash).toMatch(/^[0-9a-f]{64}$/u);
     expect(reordered.identity.harness.policyHash).toBe(split.identity.harness.policyHash);
-    expect((await collectRun(reader([trace("auditor-a/discovery/turn-0", "policy-1")]), "run-1", profiles, ["auditor-a"])).identity.harness.policyHash).toBe("policy-1");
+    expect((await collectRun(reader([trace("auditor-a/discovery/turn-0", "policy-1")]), "run-1", profiles, ["auditor-a"])).identity.harness.policyHash).toBe(split.identity.harness.policyHash);
     await expect(collectRun(reader([trace("auditor-a/scope-1/discovery/turn-0", "policy-1"), { ...trace("auditor-a/scope-2/discovery/turn-0", "policy-2"), protocolHash: "other" }]), "run-1", profiles, ["auditor-a"])).rejects.toThrow("P06_MIXED_DISCOVERY_IDENTITY");
   });
 
@@ -213,7 +213,8 @@ describe("P06 premise evaluation driver (scripted providers, no credentials)", (
     expect(result.stoppedReason).toBeNull();
     const identity = (await records(evidence))[0]?.record.identity;
     expect(Object.keys(identity?.auditorHarnessPolicies ?? {})).toEqual(["auditor-a", "auditor-b", "auditor-c"]);
-    expect(new Set(Object.values(identity?.auditorHarnessPolicies ?? {})).size).toBe(2);
+    // A and C share context limits but use distinct transports, also part of the evaluation policy.
+    expect(new Set(Object.values(identity?.auditorHarnessPolicies ?? {})).size).toBe(3);
     expect(identity?.harness.policyHash).toMatch(/^[0-9a-f]{64}$/u);
   }, 120_000);
 
@@ -316,11 +317,48 @@ it("collects split validation details once without mixing auditors with shared p
   };
   const reader = { artifacts: async () => Object.keys(artifacts).map(kind => ({ artifactId: kind, kind })),
     artifact: async (_runId: string, id: string) => ({ content: JSON.stringify(artifacts[id]) }), status: async () => ({ state: "COMPLETED" }),
-    modelTraces: async () => ids.map(nodeId => ({ nodeId, activityId: nodeId + "/discovery", outcome: "success", harnessPolicyHash: "policy", tokenUsage: null, durationMs: 1 })) as never };
+    modelTraces: async () => ids.map(nodeId => ({ nodeId, activityId: nodeId + "/discovery", outcome: "success", harnessId: "canonical", harnessVersion: "1", protocolId: "audit", protocolVersion: "1", protocolHash: "protocol", harnessPolicyHash: "policy", tokenUsage: null, durationMs: 1 })) as never };
   const profiles = Object.fromEntries(ids.map(id => [id, { modelId: id, transport: "fixture", independenceGroup: id }]));
   const run = await collectRun(reader, "run", profiles, ids);
   expect(run.auditors).toMatchObject([
     { quoteRejectedCount: 6, repairedCount: 9, truncated: true, rejectedFindings: [{ sourceFindingId: "auditor-a/f" }] },
     { quoteRejectedCount: 4, repairedCount: 5, truncated: false, rejectedFindings: [{ sourceFindingId: "auditor-a-extra/f" }] },
   ]);
+});
+
+it("imports differently partitioned repetitions but refuses changed model, effort, limits or tool policy", async () => {
+  const { protocol } = await workspace();
+  const config = singleAuditorConfiguration(committedConfiguration, "auditor-a");
+  const collect = async (split: boolean, effort = "medium", configuration = config, modelId = "model", harnessDigest = "tools") => {
+    const runId = split ? "split" : "whole";
+    const artifacts: Record<string, unknown> = { "snapshot-identity": { repositoryDigest: "a".repeat(64), gitHead: null },
+      "findings-auditor-a": [], "audit-stage-build": { harnessDigest } };
+    const reader = {
+      overview: async () => ({ configuration }),
+      artifacts: async () => Object.keys(artifacts).map(kind => ({ artifactId: kind, kind })),
+      artifact: async (_run: string, id: string) => ({ content: JSON.stringify(artifacts[id]) }),
+      status: async () => ({ state: "COMPLETED" }),
+      modelTraces: async () => (split ? ["scope-a", "window-b"] : ["whole"]).map(unit => ({
+        activityId: "auditor-a/" + unit + "/discovery/turn-0", nodeId: "auditor-a", outcome: "success",
+        protocolId: "production-audit", protocolVersion: "1.0.0", protocolHash: "protocol", effortRequested: effort, effortResolved: effort,
+        harnessId: "canonical", harnessVersion: "1", harnessPolicyHash: unit, modelId, modelProfileVersion: "1",
+        transportId: "transport", transportVersion: "1", tokenUsage: null, durationMs: 1,
+      })) as never,
+    };
+    return { key: runId, fixtureId: truth.fixtureId, condition: "single" as const, repetition: split ? 2 : 1, wallClockMs: 10,
+      record: await collectRun(reader, runId, config.models, ["auditor-a"]) };
+  };
+  const first = await collect(false);
+  const bundle = (second: EvaluationRecord) => corpusImport(protocol, new Map([[truth.fixtureId, truth]]), [first, second], "scripted", "2026-09-25T00:00:00Z");
+  const split = await collect(true);
+  expect(bundle(split).runs?.some(run => run.runId.includes("single-repetitions"))).toBe(true);
+  expect(split.record.identity.harness.policyHash).toBe(first.record.identity.harness.policyHash);
+  const limits = { ...config, workflow: { ...config.workflow, modelExecution: { ...config.workflow["modelExecution"] as object, maximumContextTokens: 42000 } } };
+  const profile = config.models["auditor-a"];
+  if (!profile) throw new Error("FIXTURE_PROFILE_ABSENT");
+  const shorter = { ...config, models: { "auditor-a": { ...profile, limits: { ...profile.limits, contextTokens: 42000 } } } };
+  for (const changed of [await collect(true, "medium", shorter), await collect(true, "high"), await collect(true, "medium", limits), await collect(true, "medium", config, "other"),
+    await collect(true, "medium", config, "model", "other-tools")]) {
+    expect(() => bundle(changed)).toThrow("P06_REPETITION_IDENTITY_MISMATCH");
+  }
 });
