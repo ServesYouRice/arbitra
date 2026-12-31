@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { sourceFindingSchema } from "@arbitra/schemas/finding.js";
 import { ProviderBudgetSuspendedError, ProviderInvocationFailure, ProviderUsageLimitError } from "@arbitra/providers/runtime.js";
 import { ModelOutputLimitError, ModelRefusalError, ModelTimeLimitError } from "../src/context-budget.js";
-import type { ModelActivities, ModelActivityRequest } from "../src/model-activities.js";
+import { FINDER_LEFT_OUT, type ModelActivities, type ModelActivityRequest } from "../src/model-activities.js";
 import { allocateLineWindows, discoverWithModel, injectionWindows } from "../src/model-discovery.js";
 import { INSTRUCTION_SHAPED_TEXT_RULE } from "../src/prompt-conventions.js";
 import { digestArtifact, summariseProgress } from "../src/run-progress.js";
@@ -504,6 +504,21 @@ describe("independent model discovery", () => {
     expect(sent).toEqual(["a.ts", "b.ts", "c.ts", "d.ts", "e.ts", "f.ts"]);
     expect(result.map(({ locations }) => locations[0]?.path)).toEqual(["a.ts", "f.ts"]);
     expect(await artifact(store, "discovery-validation-auditor-a")).toMatchObject({ unexaminedDueToBudget: ["discovery_provider_failed:b.ts", "discovery_provider_failed:c.ts", "discovery_provider_failed:d.ts", "discovery_provider_failed:e.ts"] });
+  });
+
+  it.each(["a.ts", "c.ts"])("preserves every gap when a finder is left out and %s failed at the provider", async failed => {
+    const root = await mkdtemp(join(tmpdir(), "arbitra-discovery-left-out-")); directories.push(root);
+    const store = new RunStore(root, "run-left-out");
+    const paths = ["a.ts", "b.ts", "c.ts"];
+    const { activities } = flaky(path => path === failed ? callFailed("HTTP_502") : new ProviderInvocationFailure("Left out", 0, "LEFT_OUT", FINDER_LEFT_OUT));
+    expect(await oneUnitAFile(paths, activities, store)()).toEqual([]);
+    expect(await artifact(store, "discovery-validation-auditor-a")).toMatchObject({
+      acceptedCount: 0, unexaminedDueToBudget: paths.map(path => "discovery_provider_failed:" + path),
+    });
+    const gaps = (await store.listArtifacts()).filter(({ kind }) => kind.startsWith("discovery-declined-auditor-a-"));
+    expect(gaps).toHaveLength(3);
+    const records = await Promise.all(gaps.map(({ kind }) => artifact(store, kind)));
+    expect(records).toEqual(expect.arrayContaining(paths.map(path => expect.objectContaining({ surfaces: [path], code: path === failed ? "HTTP_502" : FINDER_LEFT_OUT }))));
   });
 
   it("fails a finder none of whose units answered, however few failed", async () => {

@@ -122,6 +122,7 @@ export const MAXIMUM_FAILED_UNITS_IN_A_ROW = 3;
 
 /** The units of one finder's discovery that failed at the provider in a row; a unit answered, or declined, breaks the row. */
 class FailedUnits {
+  #leftOut = false;
   #inARow = 0; #answered = false; #last: { readonly error: unknown } | undefined;
   answered(): void { this.#inARow = 0; this.#answered = true; }
   /** A truncated reply gives no usable answer, but is not a provider outage. */
@@ -129,7 +130,7 @@ class FailedUnits {
   /** Throws the failure itself once it is the last of MAXIMUM_FAILED_UNITS_IN_A_ROW in a row. */
   failed(error: unknown): void {
     // A finder a resume left out may have answered none of its units: that is the operator's choice, not a failure.
-    if (error instanceof ProviderInvocationFailure && error.transportCode === FINDER_LEFT_OUT) return;
+    if (error instanceof ProviderInvocationFailure && error.transportCode === FINDER_LEFT_OUT) { this.#leftOut = true; return; }
     this.#last = { error };
     // A reply the model itself wrote wrong (Gemini's malformed function calls through Antigravity) says nothing about the
     // machine or the provider, so it does not count towards the row; the unit stays a gap.
@@ -138,7 +139,7 @@ class FailedUnits {
     if (this.#inARow >= MAXIMUM_FAILED_UNITS_IN_A_ROW) throw error;
   }
   /** A finder none of whose units answered got nothing from its provider, however few failed: it fails with the last. */
-  assertAnyAnswered(): void { if (!this.#answered && this.#last !== undefined) throw this.#last.error; }
+  assertAnyAnswered(): void { if (!this.#leftOut && !this.#answered && this.#last !== undefined) throw this.#last.error; }
 }
 
 /** Apply only the settled prefix in traversal order. A split replaces its slot with
