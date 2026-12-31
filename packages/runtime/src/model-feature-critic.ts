@@ -75,7 +75,11 @@ export async function modelFeatureCritic(store: RunStore, config: RunConfig, sna
     const supplemental = { requirements: requirementRecords,
       explorationSurfaces: exploration.preflight.affectedSurfaces.map((surface) => ({ ...surface, evidence: exploration.evidence.filter(({ surfaceId }) => surfaceId === surface.id) })) };
     const recordCount = criticRecordIds(plan, [], priorRevision, supplemental).length;
-    const globalContext = { featureRequest: requirements.featureRequest, outOfScope: requirements.outOfScope, decision: requirements.decision, explorationSummary: exploration.summary, explorationLimitations: exploration.limitations, ...refined };
+    // A question naming a task can disappear from another batch's scoped plan notes.
+    // Every batch checking refinements needs the same evidence of a documented conflict.
+    const questions = plan.unresolvedQuestions.filter(question => !question.blocking);
+    const globalContext = { featureRequest: requirements.featureRequest, outOfScope: requirements.outOfScope, decision: requirements.decision, explorationSummary: exploration.summary, explorationLimitations: exploration.limitations, ...refined,
+      ...(refinements.length && questions.length ? { nonblockingOpenQuestions: questions } : {}) };
     const partId = (part: CriticContextPart) => `${baseActivityId}/${createHash("sha256").update(criticPartIdentity(part)).digest("hex").slice(0, 24)}`;
     // An output-limited activity is retired durably; replanning reuses completed batches.
     return replanOnOutputLimit(async () => {

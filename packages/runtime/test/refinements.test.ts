@@ -96,3 +96,33 @@ describe("what reviewers add to requirements they accept", () => {
     expect(f.calls.some(({ system }) => /refinement/iu.test(system))).toBe(false);
   });
 });
+
+it("shows every critic batch the nonblocking question that records a refinement conflict", async () => {
+  const f = await fixture({ refinements: true });
+  const question = "TASK-001: keeping the old login path open conflicts with the approved default. Which should change?";
+  f.plan.unresolvedQuestions.push({ id: "login", question, blocking: false, blastRadius: "low" });
+  const critic = f.config.models["critic"];
+  if (!critic) throw new Error("FIXTURE_PROFILE_ABSENT");
+  const config = runConfigSchema.parse({ ...f.config, models: { ...f.config.models, critic: { ...critic, limits: { ...critic.limits, maxOutputTokens: 300 } } } });
+  const core = f.orchestrator();
+  const result = await core.run(config);
+  expect(result.state).toBe("COMPLETED");
+  const batches = f.calls.filter(call => call.stage === "critic");
+  expect(batches.length).toBeGreaterThan(1);
+  for (const { input } of batches) {
+    expect(JSON.stringify(input)).toContain(REFINEMENTS[0]);
+    expect(JSON.stringify(input)).toContain(question);
+  }
+  expect(await core.gate(result.runId)).toEqual({ gateStatus: "passed", reasons: [] });
+});
+
+it("asks the critic to distinguish documented conflicts from missing refinements", async () => {
+  const f = await fixture({ refinements: true });
+  await f.orchestrator().run(f.config);
+  const prompt = f.calls.find(call => call.stage === "critic")?.system;
+  expect(prompt).toContain("approved requirement, an approved default or another refinement");
+  expect(prompt).toContain("nonblocking open question");
+  expect(prompt).toContain("not a defect");
+  expect(prompt).toContain("missing or does not name the conflict");
+  expect(prompt).toContain("judge whether the omission blocks");
+});
