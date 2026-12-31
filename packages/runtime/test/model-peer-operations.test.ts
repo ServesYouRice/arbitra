@@ -375,6 +375,56 @@ describe("new peer candidate references", () => {
   const creator = { ...base, operationId: "new:merge", type: "merge", candidateId: "new:orphan", sourceCandidateIds: ["C1", "C2"], candidate: seed("new:orphan") };
   const candidate = { candidateId: "C1", claim: { title: "Original", description: "Problem" }, sourceFindingIds: [finding.sourceFindingId], severity: "high" as const, blocker: true, status: "open", votes: [], evidence: finding.evidence, counterEvidence: [], firstSeenRound: 0, lastChangedRound: 0 };
 
+  const added = { schemaVersion: 1, sourceFindingId: "self/missing", category: "CORRECTNESS", title: "Missing", problem: "Missing claim", recommendedFix: "Fix", severity: "high", productionBlocker: false, status: "needs_verification", confidence: 0.5, productionImpact: "", trigger: "", verification: "", dependencies: [], relatedRisks: [],
+      locations: [{ id: "new:location", path: "a.ts", startLine: 1, endLine: 1 }], evidence: [{ id: "new:evidence", text: "return null;", locationIds: ["new:location"] }] };
+  const missing = { ...base, operationId: "new:create", type: "add_missing_finding", candidateId: orphan.candidateId, candidate: { ...seed(orphan.candidateId), sourceFindingIds: ["self/missing"] }, citedEvidenceIds: ["new:evidence"], evidence: added.evidence };
+  const create = () => {
+    const board = { candidates: { C1: candidate } };
+    return new ModelPeerBoard({ board, candidateFindings: { C1: [finding] }, rejectedCount: 0, consensus: computeConsensus(board, DEFAULT_CONSENSUS_POLICY, { auditors: [{ auditorId: "reviewer", independenceGroup: "one" }], round: 0 }) });
+  };
+
+  it("admits evidence and supplements before their missing finding across translation, round and board", async () => {
+    const counter = { ...orphan, type: "add_counter_evidence", operationId: "new:counter", evidence: { ...orphan.evidence, id: "new:counterev" }, citedEvidenceIds: ["new:counterev"] };
+    const help = { ...advice, candidateId: orphan.candidateId, citedEvidenceIds: [] };
+    const batch = translate(response([orphan, counter, help, { ...help, type: "supplement_verification", operationId: "new:verify" }, missing], [location], [added]));
+    const model = create();
+    const round = await peerReviewRound(model.view(), DEFAULT_CONSENSUS_POLICY, 1, {
+      auditors: [{ auditorId: "peer", independenceGroup: "one" }, { auditorId: "reviewer", independenceGroup: "two" }],
+      rng: new SeededRng("missing"), runtime: { review: async () => batch.operations.map(op => ({ ...op })) },
+    });
+    expect(round.operations).toEqual(batch.operations);
+    model.apply([batch]);
+    const id = batch.operations[0]?.candidateId ?? "";
+    expect(model.view().candidates[id]).toMatchObject({ evidence: [{ id: "reviewer/review-1/evidence" }, { id: "reviewer/review-1/ev" }], counterEvidence: [{ id: "reviewer/review-1/counterev" }], remediationSupplements: [help.text], verificationSupplements: [help.text] });
+    expect(model.view().candidateFindings[id]).toHaveLength(3);
+  });
+
+  it("resolves newly created evidence and leaves no state after a failed batch", () => {
+    const batch = translate(response([missing, orphan], [location], [added]));
+    const model = create();
+    const before = structuredClone({ view: model.view(), operations: model.operations, conflicts: model.conflicts });
+    const invalid = { ...batch, findings: [...batch.findings, finding] };
+    expect(() => model.apply([invalid])).toThrow("DUPLICATE_BOARD_SOURCE_FINDING");
+    expect({ view: model.view(), operations: model.operations, conflicts: model.conflicts }).toEqual(before);
+    model.apply([batch]);
+    expect(model.view().candidateFindings[batch.operations[0]?.candidateId ?? ""]).toHaveLength(2);
+  });
+
+  it("grounds evidence against the incoming creator when applied directly", () => {
+    const batch = translate(response([missing, orphan], [location], [added]));
+    const model = create();
+    model.apply([batch]);
+    expect(model.view().candidateFindings[batch.operations[0]?.candidateId ?? ""]).toHaveLength(2);
+  });
+
+  it("refuses self votes and removes dependants of a withdrawn missing finding", () => {
+    expect(() => translate(response([missing, { ...vote, candidateId: orphan.candidateId, citedEvidenceIds: ["new:evidence"] }], [], [added]))).toThrow("new:orphan");
+    const result = translateValidPeerOperations(response([orphan, missing, vote, advice], [location], [added]), view, snapshot, "reviewer", 1, undefined, batch =>
+      batch.findings.length ? [{ index: 1, reason: "invalid proposal" }] : []);
+    expect(result.refused.map(item => item.operationId)).toEqual(["new:create", "new:op"]);
+    expect(result.batch.operations.map(op => op.type)).toEqual(["accept", "supplement_remediation"]);
+  });
+
   it("rejects an orphan in strict translation", () => {
     expect(() => translate(response([orphan, vote], [location]))).toThrow("new:orphan");
   });
@@ -391,7 +441,7 @@ describe("new peer candidate references", () => {
       runtime: { review: async () => result.batch.operations.map((operation) => ({ ...operation })) },
     });
     expect(round.operations.map(({ type }) => type)).toEqual(["accept", "supplement_remediation"]);
-    expect(result.refused.at(-1)?.reason).toContain("new:orphan");
+    expect(result.refused.find(item => item.operationId === orphan.operationId)?.reason).toContain("new:orphan");
   });
 
   it("withdraws a merge with an absent source and then its dependent operation", () => {
@@ -401,8 +451,12 @@ describe("new peer candidate references", () => {
     expect(result.batch.operations).toHaveLength(2);
   });
 
-  it("recognizes a surviving merge or split even when the reference comes first", () => {
+  it("keeps a surviving merge or split but refuses evidence on its future target", () => {
     const split = { ...base, operationId: "new:split", type: "split", candidates: [seed("new:orphan"), seed("new:other")], reason: "Separate causes" };
-    for (const operation of [creator, split]) expect(translate(response([orphan, operation], [location])).operations).toHaveLength(2);
+    for (const operation of [creator, split]) {
+      const result = translateValidPeerOperations(response([orphan, operation], [location]), view, snapshot, "reviewer", 1);
+      expect(result.refused).toMatchObject([{ operationId: orphan.operationId }]);
+      expect(result.batch.operations.map(op => op.type)).toEqual([operation.type]);
+    }
   });
 });

@@ -31,25 +31,38 @@ export class ModelPeerBoard {
     const incoming = adjudication.accepted;
     // Reviews are independent against the pre-round board. Apply their evidence and
     // votes before retiring a source via a structural operation from another review.
-    const ordered = [...incoming.filter(({ type }) => type !== "merge" && type !== "split"), ...incoming.filter(({ type }) => type === "merge" || type === "split")];
-    projectBoard([...this.operations, ...ordered]);
+    const ordered = [
+      ...incoming.filter(op => op.type === "add_missing_finding"),
+      ...incoming.filter(op => op.type !== "add_missing_finding" && op.type !== "merge" && op.type !== "split"),
+      ...incoming.filter(op => op.type === "merge" || op.type === "split"),
+    ];
+    const projected = projectBoard([...this.operations, ...ordered]);
+    const pending = new Map<string, AuditFinding>();
+    for (const batch of batches) for (const finding of batch.findings) {
+      const id = finding.sourceFindingId;
+      if (this.findings.has(id) || pending.has(id)) throw new Error("DUPLICATE_BOARD_SOURCE_FINDING");
+      pending.set(id, finding);
+    }
+    const additions = new Map<string, AuditFinding[]>();
+    const origins = new Map<string, string>();
     const hasEvidence = batches.some(batch => batch.operations.some(({ type }) => type === "add_evidence" || type === "add_counter_evidence"));
     const committed = hasEvidence ? this.view().candidateFindings : undefined;
     for (const batch of batches) {
-      for (const finding of batch.findings) {
-        if (this.findings.has(finding.sourceFindingId)) throw new Error("DUPLICATE_BOARD_SOURCE_FINDING");
-        this.findings.set(finding.sourceFindingId, finding);
-      }
       for (const operation of batch.operations) {
         if (operation.type !== "add_evidence" && operation.type !== "add_counter_evidence") continue;
-        const source = committed?.[operation.candidateId]?.[0];
+        const first = projected.candidates[operation.candidateId]?.sourceFindingIds[0];
+        const source = committed?.[operation.candidateId]?.[0] ?? (first === undefined ? undefined : pending.get(first));
         if (source === undefined) throw new Error("BOARD_SOURCE_FINDING_ABSENT");
         const finding: AuditFinding = { ...source, sourceFindingId: `${operation.operationId}/evidence`, locations: batch.locations.filter(({ id }) => operation.evidence.locationIds.includes(id)), evidence: [operation.evidence] };
-        this.evidenceOrigins.set(finding.sourceFindingId, source.sourceFindingId);
-        const entries = this.additions.get(operation.candidateId) ?? [];
-        entries.push(finding); this.additions.set(operation.candidateId, entries);
+        origins.set(finding.sourceFindingId, source.sourceFindingId);
+        const entries = additions.get(operation.candidateId) ?? [...this.additions.get(operation.candidateId) ?? []];
+        entries.push(finding); additions.set(operation.candidateId, entries);
       }
     }
+    // Commit only after every source and operation has validated.
+    for (const [id, finding] of pending) this.findings.set(id, finding);
+    for (const [id, entries] of additions) this.additions.set(id, entries);
+    for (const [id, origin] of origins) this.evidenceOrigins.set(id, origin);
     this.operations.push(...ordered);
     this.conflicts.push(...adjudication.conflicts);
   }

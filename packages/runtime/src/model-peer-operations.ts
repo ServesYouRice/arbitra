@@ -1,3 +1,4 @@
+import { mayExtendMissingFinding } from "@arbitra/workflow/nodes/peer-review/round.js";
 import { assertIssueOperation, type CandidateSeed, type IssueEvidence, type IssueOperation } from "@arbitra/core/issue-board/operations.js";
 import { boardOperationSchema } from "@arbitra/schemas/board-operation.js";
 import { peerOperationsResultSchema, peerReplyEnvelopeSchema, type PeerOperationsResult } from "@arbitra/schemas/peer-operations.js";
@@ -203,11 +204,7 @@ function translateReply(value: unknown, view: View, snapshot: RepositorySnapshot
   }) });
   // Rebuild after each refusal, so a withdrawn creator also withdraws its dependants.
   // Collect before translating to allow a reference earlier in the reply than its creator.
-  const creators = new Set(parsed.operations.flatMap((operation) => {
-    if (operation.type === "merge" || operation.type === "add_missing_finding") return [operation.candidate.candidateId];
-    if (operation.type === "split") return operation.candidates.map(({ candidateId }) => candidateId);
-    return [];
-  }));
+  const missing = new Set(parsed.operations.flatMap(operation => operation.type === "add_missing_finding" ? [operation.candidate.candidateId] : []));
   const seen = new Set<string>();
   // Each translation attempt starts fresh, including after an operation is refused.
   const additions = new Map<string, Map<string, "support" | "counter">>();
@@ -218,8 +215,9 @@ function translateReply(value: unknown, view: View, snapshot: RepositorySnapshot
     const created = operation.type === "add_missing_finding" || operation.type === "merge" ? operation.candidate.candidateId : null;
     if (created !== null && (created !== operation.candidateId || !created.startsWith("new:"))) throw new Error(`PEER_CANDIDATE_ID_MISMATCH: a ${operation.type} operation creates a candidate, so its candidateId and candidate.candidateId must be the same new:<name> ID; got ${JSON.stringify(operation.candidateId.slice(0, 80))} and ${JSON.stringify(created.slice(0, 80))}`);
     const referenced = operation.type === "merge" ? operation.sourceCandidateIds : [operation.candidateId];
-    for (const id of referenced) {
-      if (id.startsWith("new:") && !creators.has(id)) throw new Error(`UNKNOWN_PEER_CANDIDATE: no surviving merge, split or add_missing_finding creates ${JSON.stringify(id.slice(0, 80))}`);
+    if (operation.type === "merge") {
+      const unknown = referenced.find(id => id.startsWith("new:"));
+      if (unknown !== undefined) throw new Error(`UNKNOWN_PEER_CANDIDATE: merge sources must be presented candidates, got ${JSON.stringify(unknown.slice(0, 80))}`);
     }
     const operationId = local(operation.operationId);
     if (seen.has(operationId)) throw new Error("DUPLICATE_PEER_OPERATION: operation IDs must be unique");
@@ -274,6 +272,14 @@ function translateReply(value: unknown, view: View, snapshot: RepositorySnapshot
     try { return translateOne(operation); }
     catch (error) { throw new PeerOperationRefusal(index, error); }
   });
+  // Validate dependants after their creators, even when the reply lists a dependant first.
+  for (const [index, operation] of parsed.operations.entries()) {
+    const id = operation.candidateId;
+    if (!id.startsWith("new:") || operation.type === "merge" || operation.type === "add_missing_finding") continue;
+    if (!missing.has(id) || !mayExtendMissingFinding(operation.type)) {
+      throw new PeerOperationRefusal(index, new Error(`UNKNOWN_PEER_CANDIDATE: only evidence and supplements may target a surviving add_missing_finding in this reply, got ${JSON.stringify(id.slice(0, 80))}`));
+    }
+  }
   const votes = operations.filter(({ type }) => type === "accept" || type === "reject" || type === "needs_verification");
   if (new Set(votes.map(({ candidateId }) => candidateId)).size !== votes.length) throw new Error("DUPLICATE_PEER_VOTE: cast at most one accept, reject or needs_verification vote per candidate");
   // Observed live: models restate the presented findings they vote on. Name the entries so a repair can drop them.

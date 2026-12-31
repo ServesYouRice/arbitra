@@ -32,8 +32,9 @@ export async function peerReviewRound(board: ConsensusBoard, policy: ConsensusPo
     if (outcome === undefined) throw new Error("PEER_REVIEW_OUTCOME_MISSING");
     if (outcome.status === "rejected") throw outcome.reason;
     const returned = outcome.value;
+    const missing = new Set(returned.filter(op => op.type === "add_missing_finding").map(op => op.candidateId));
     for (const operation of returned) {
-      validateReturnedOperation(operation, reviewer.auditorId, round, presented);
+      validateReturnedOperation(operation, reviewer.auditorId, round, presented, missing);
       if (operations.some(({ operationId }) => operationId === operation.operationId) || returned.filter(({ operationId }) => operationId === operation.operationId).length > 1) throw new Error("DUPLICATE_PEER_REVIEW_OPERATION");
       const targetIds = operation.type === "merge" || operation.type === "add_missing_finding" ? [operation.candidateId] : operation.type === "split" ? seeds(operation["candidates"]).map(({ candidateId }) => candidateId) : [];
       if (targetIds.some((id) => Object.hasOwn(board.candidates, id) || createdIds.has(id))) throw new Error("PEER_REVIEW_TARGET_ALREADY_EXISTS");
@@ -86,7 +87,12 @@ function view(candidate: ConsensusCandidate, reviewerId: string, rng: ReviewRng)
   });
   return Object.freeze({ candidateId: candidate.candidateId, claim: candidate.claim, severity: candidate.severity, blocker: candidate.blocker, peerSources: Object.freeze(rng.shuffle(sources)) });
 }
-function validateReturnedOperation(operation: PeerIssueOperation, reviewerId: string, round: number, candidates: ReadonlyMap<string, ConsensusCandidate>): void {
+/** Only the creator's evidence and advice may accompany a new finding in this reply. */
+export function mayExtendMissingFinding(type: string): boolean {
+  return type === "add_evidence" || type === "add_counter_evidence" || type === "supplement_remediation" || type === "supplement_verification";
+}
+
+function validateReturnedOperation(operation: PeerIssueOperation, reviewerId: string, round: number, candidates: ReadonlyMap<string, ConsensusCandidate>, missing: ReadonlySet<string>): void {
   const candidate = candidates.get(operation.candidateId);
   if (operation.authorId !== reviewerId || operation.round !== round || operation.operationId.trim() === "" || operation.candidateId.trim() === "") throw new Error("INVALID_PEER_REVIEW_OPERATION_PROVENANCE");
   if (!["accept", "reject", "needs_verification", "merge", "split", "add_evidence", "add_counter_evidence", "change_severity", "change_blocker", "supplement_remediation", "supplement_verification", "add_missing_finding"].includes(operation.type)) throw new Error("UNKNOWN_PEER_REVIEW_OPERATION");
@@ -98,7 +104,7 @@ function validateReturnedOperation(operation: PeerIssueOperation, reviewerId: st
   } else if (operation.type === "add_missing_finding") {
     const target = seeds([operation["candidate"]]);
     if (target[0]?.candidateId !== operation.candidateId || target[0].sourceFindingIds.some((id) => !id.startsWith(`${reviewerId}/`))) throw new Error("INVALID_PEER_REVIEW_MISSING_FINDING");
-  } else if (candidate === undefined) throw new Error("INVALID_PEER_REVIEW_OPERATION_PROVENANCE");
+  } else if (candidate === undefined && !(missing.has(operation.candidateId) && mayExtendMissingFinding(operation.type))) throw new Error("INVALID_PEER_REVIEW_OPERATION_PROVENANCE");
   if (operation.type === "split") {
     const targets = seeds(operation["candidates"]);
     if (targets.length < 2 || new Set(targets.map(({ candidateId }) => candidateId)).size !== targets.length) throw new Error("INVALID_PEER_REVIEW_SPLIT_TARGETS");

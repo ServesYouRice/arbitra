@@ -46,6 +46,12 @@ describe("peer review rounds", () => {
     const split = { operationId: "split", candidateId: "C-1", authorId: "auditor-a", round: 1, type: "split", citedEvidenceIds: ["ev-1"], candidates: [{ candidateId: "C-new-1", sourceFindingIds: ["auditor-b/SEC-2"] }, { candidateId: "C-new-2", sourceFindingIds: ["auditor-b/SEC-2"] }] };
     const missing = { operationId: "missing", candidateId: "C-new-3", authorId: "auditor-a", round: 1, type: "add_missing_finding", citedEvidenceIds: ["ev-2"], candidate: { candidateId: "C-new-3", sourceFindingIds: ["auditor-a/new"] } };
     const run = (operation = missing) => peerReviewRound(board(candidate()), { ...DEFAULT_CONSENSUS_POLICY, name: "full" }, 1, { auditors, rng: new FixtureRng("structural"), runtime: { async review({ reviewerId }) { return reviewerId === "auditor-a" ? [split, operation] : []; } } });
+    const dependent = (type: string, candidateId = missing.candidateId) => peerReviewRound(board(candidate()), DEFAULT_CONSENSUS_POLICY, 1, { auditors, rng: new FixtureRng("dependent"), runtime: { async review({ reviewerId }) {
+      return reviewerId === "auditor-a" ? [{ operationId: "dependent", candidateId, authorId: reviewerId, round: 1, type, citedEvidenceIds: ["ev-2"] }, missing] : [];
+    } } });
+    for (const type of ["add_evidence", "add_counter_evidence", "supplement_remediation", "supplement_verification"]) expect((await dependent(type)).operations).toHaveLength(2);
+    for (const type of ["accept", "reject", "needs_verification", "change_severity", "change_blocker"]) await expect(dependent(type)).rejects.toThrow("INVALID_PEER_REVIEW_OPERATION_PROVENANCE");
+    await expect(dependent("add_evidence", "unknown")).rejects.toThrow("INVALID_PEER_REVIEW_OPERATION_PROVENANCE");
     expect((await run()).operations).toHaveLength(2);
     await expect(run({ ...missing, candidate: { ...missing.candidate, sourceFindingIds: ["auditor-b/forged"] } })).rejects.toThrow("INVALID_PEER_REVIEW_MISSING_FINDING");
     await expect(run({ ...missing, candidateId: "C-new-1", candidate: { ...missing.candidate, candidateId: "C-new-1" } })).rejects.toThrow("PEER_REVIEW_TARGET_ALREADY_EXISTS");
