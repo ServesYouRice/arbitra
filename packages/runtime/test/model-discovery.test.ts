@@ -8,7 +8,7 @@ import { sourceFindingSchema } from "@arbitra/schemas/finding.js";
 import { ProviderBudgetSuspendedError, ProviderInvocationFailure, ProviderUsageLimitError } from "@arbitra/providers/runtime.js";
 import { ModelOutputLimitError, ModelRefusalError, ModelTimeLimitError } from "../src/context-budget.js";
 import type { ModelActivities, ModelActivityRequest } from "../src/model-activities.js";
-import { discoverWithModel, injectionWindows } from "../src/model-discovery.js";
+import { allocateLineWindows, discoverWithModel, injectionWindows } from "../src/model-discovery.js";
 import { INSTRUCTION_SHAPED_TEXT_RULE } from "../src/prompt-conventions.js";
 import { digestArtifact, summariseProgress } from "../src/run-progress.js";
 import { RunStore } from "../src/run-store.js";
@@ -781,4 +781,44 @@ it("sends and saves directory names shared with Object.prototype in the discover
   const sent = calls[0]?.payload as Payload & { repositoryIndex: { directories: Record<string, string[]> } };
   expect(JSON.stringify(sent.repositoryIndex)).toBe(saved.json);
   expect(Object.keys(sent.repositoryIndex.directories)).toEqual(folders);
+});
+
+it("never retries a covered suffix before an oversized line", () => {
+  expect(allocateLineWindows(101, (_, end) => end <= 100)).toEqual({ windows: [{ startLine: 1, endLine: 100 }], unexaminedLines: [101] });
+});
+
+it("keeps as much overlap as fits while advancing past every covered line", () => {
+  for (const sizes of [[1, 1, 1, 1, 3, 1], [5, 1, 2, 1, 5, 5, 4], [1, 1, 1, 1, 1, 1, 1, 1], [5], []]) {
+    const fits = (start: number, end: number) => sizes.slice(start - 1, end).reduce((sum, size) => sum + size, 0) <= 4;
+    const { windows, unexaminedLines } = allocateLineWindows(sizes.length, fits);
+    let previous = 0;
+    for (const { startLine, endLine } of windows) {
+      expect(endLine).toBeGreaterThan(previous);
+      expect(fits(startLine, endLine)).toBe(true);
+      previous = endLine;
+    }
+    sizes.forEach((size, i) => {
+      expect(unexaminedLines.includes(i + 1)).toBe(size > 4);
+      expect(windows.some(({ startLine, endLine }) => startLine <= i + 1 && endLine >= i + 1)).toBe(size <= 4);
+    });
+  }
+  expect(allocateLineWindows(8, (start, end) => end - start < 4).windows.map(w => w.startLine)).toEqual([1, 3, 5]);
+});
+
+it.each([100, 1000])("checks fixed window overhead once for %i short lines when nothing fits", async count => {
+  const { store } = await setup([]);
+  const { activities, calls } = scripted(() => []);
+  const probes: number[] = [];
+  const file = fileOf("large.ts", Array<string>(count).fill("x"));
+  const estimateInitialTokens = (input: ModelActivityRequest<unknown>) => {
+    const payload = JSON.parse(input.messages[1]?.content ?? "{}") as Payload;
+    probes.push(payload.files[0]?.lines.length ?? -1);
+    return 1000;
+  };
+  await discoverWithModel({ auditorId: "auditor-a", modelProfileId: "model", activities: { ...activities, estimateInitialTokens },
+    store, signal: new AbortController().signal, maximumInputTokens: 80, snapshot: { root: "fixture", files: [file] } });
+  expect(calls).toHaveLength(0);
+  expect(probes).toEqual([0]);
+  const coverage = await artifact(store, "discovery-validation-auditor-a") as { unexaminedDueToBudget: string[] };
+  expect(coverage.unexaminedDueToBudget).toEqual(file.lines.map((_, i) => "large.ts:" + (i + 1)));
 });

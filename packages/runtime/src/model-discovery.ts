@@ -781,17 +781,29 @@ function injectionScopeId(path: string, window: { readonly startLine: number; re
 }
 
 /** Greedy maximal windows over original lines with bounded overlap. `fits` must be
- * monotonic in the window end. Lines that cannot fit alone are reported, never dropped. */
+ * monotonic in the window end and accept (1, 0) for an empty sizing probe. The empty
+ * window retains the same metadata with minimal line numbers and no source objects. */
 export function allocateLineWindows(lineCount: number, fits: (startLine: number, endLine: number) => boolean, overlap = DISCOVERY_WINDOW_OVERLAP_LINES): { windows: { startLine: number; endLine: number }[]; unexaminedLines: number[] } {
   const windows: { startLine: number; endLine: number }[] = []; const unexaminedLines: number[] = [];
+  if (lineCount > 0 && !fits(1, 0)) return { windows, unexaminedLines: Array.from({ length: lineCount }, (_, i) => i + 1) };
   let start = 1;
-  while (start <= lineCount) {
-    if (!fits(start, start)) { unexaminedLines.push(start); start += 1; continue; }
-    let low = start; let high = lineCount;
+  let next = 1;
+  while (next <= lineCount) {
+    // Overlap is useful only when the window also reaches the first uncovered line.
+    if (!fits(start, next)) {
+      if (start === next || !fits(next, next)) {
+        unexaminedLines.push(next);
+        next += 1;
+        start = next;
+        continue;
+      }
+      do { start += 1; } while (start < next && !fits(start, next));
+    }
+    let low = next; let high = lineCount;
     while (low < high) { const middle = Math.ceil((low + high) / 2); if (fits(start, middle)) low = middle; else high = middle - 1; }
     windows.push({ startLine: start, endLine: low });
-    if (low >= lineCount) break;
-    start = Math.max(start + 1, low + 1 - Math.min(overlap, Math.floor((low - start + 1) / 2)));
+    next = low + 1;
+    start = Math.max(start + 1, next - Math.min(overlap, Math.floor((low - start + 1) / 2)));
   }
   return { windows, unexaminedLines };
 }
