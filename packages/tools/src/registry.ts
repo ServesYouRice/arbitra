@@ -301,11 +301,12 @@ class LineBlocks {
 
   #delivered(path: string, lines: readonly string[], start: number, end: number, location: string): boolean {
     const startByte = lines.slice(0, start - 1).reduce((sum, line) => sum + Buffer.byteLength(line) + 1, 0);
-    const size = lines.slice(start - 1, end).reduce((sum, line) => sum + Buffer.byteLength(line) + 1, 0);
+    const sourceBytes = Buffer.byteLength(lines.slice(start - 1, end).join("\n"));
+    const size = sourceBytes + (end < lines.length ? 1 : 0);
     const delivery = this.context.deliverLines?.({ path, startLine: start, endLine: end, bytes: size }) ?? "deliver";
     if (delivery === "supplied") { this.write(`${location} (in the source you were given)`); return false; }
     if (delivery === "refused") { this.#refused += 1; this.write(location); return false; }
-    this.exposures.push({ source: "repository", sourceId: `repo:${path}`, path, start: startByte, end: startByte + Math.max(0, size - 1) });
+    this.exposures.push({ source: "repository", sourceId: `repo:${path}`, path, start: startByte, end: startByte + sourceBytes });
     this.reads.push({ path, lineRanges: [{ start, end }], bytesReturned: size });
     return true;
   }

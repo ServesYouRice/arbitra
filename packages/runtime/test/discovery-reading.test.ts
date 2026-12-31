@@ -298,6 +298,25 @@ describe("what a lookup delivers", () => {
     expect(readsBeyondUnit()?.reads).toMatchObject([{ path: "config/settings.py", startLine: 1, endLine: 3 }]);
   });
 
+  it("charges the same original UTF-8 bytes for framed file, symbol and contextual search deliveries", async () => {
+    const root = await mkdtemp(join(tmpdir(), "arbitra-discovery-charge-")); directories.push(root);
+    const store = new RunStore(root, "run-1");
+    const file = fileOf("config.ts", ["export function settings() {", '  return "<&é界>".repeat(20);', "}"]);
+    const context = { nodeId: "discovery", protect: frameUntrusted };
+    const create = () => snapshotTools({ root: "fixture", files: [file] }, store, "discovery", undefined, undefined, { unitPaths: new Set(), maximumBytes: file.byteLength, reading: { unitSuppliedWhole: true } });
+    for (const [name, args] of [["repo_read_file", { path: file.path }], ["repo_symbol", { names: ["settings"] }], ["repo_search", { query: "return", contextLines: 1 }]] as const) {
+      const { runtime, readsBeyondUnit } = create();
+      const result = await runtime.invoke(name, args, context);
+      expect.soft(result.content).toContain("&lt;&amp;é界&gt;");
+      expect.soft(readsBeyondUnit()).toMatchObject({ bytes: file.byteLength, reads: [{ startLine: 1, endLine: 3, bytes: file.byteLength }] });
+      expect.soft((await runtime.invoke("repo_read_file", { path: file.path }, context)).ok).toBe(false);
+    }
+    const { runtime, readsBeyondUnit } = create();
+    const results = await Promise.all([1, 2].map(() => runtime.invoke("repo_read_file", { path: file.path }, context)));
+    expect(results.filter(result => result.ok)).toHaveLength(1);
+    expect(readsBeyondUnit()?.bytes).toBe(file.byteLength);
+  });
+
   it("stops at the budget for reading beyond the unit: it charges what it delivers, and names the rest with no text", async () => {
     const root = await mkdtemp(join(tmpdir(), "arbitra-discovery-spent-")); directories.push(root);
     const store = new RunStore(root, "run-1");

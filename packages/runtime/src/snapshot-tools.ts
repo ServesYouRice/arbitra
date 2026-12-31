@@ -153,7 +153,7 @@ export function snapshotTools(snapshot: RepositorySnapshot, store: RunStore, act
     beyond.reads.push({ path, startLine, endLine, bytes });
     return "deliver";
   };
-  return { footprints, archive, readsBeyondUnit, runtime: { async invoke(name, args, context) {
+  const invoke: HarnessToolRuntime["invoke"] = async (name, args, context) => {
     const reading = beyondUnit?.reading !== undefined;
     const lookup = name === "repo_symbol" && reading;
     if (!lookup && !Object.hasOwn(names, name)) return { ok: false, summary: "Tool unavailable", content: "Only declared snapshot tools are available.", artifact: null, truncated: false, trust: "untrusted", error: { code: "TOOL_NOT_ALLOWED", message: "Only declared snapshot tools are available." } };
@@ -174,33 +174,39 @@ export function snapshotTools(snapshot: RepositorySnapshot, store: RunStore, act
     const remaining = own ? undefined : Math.max(0, beyondUnit.maximumBytes - beyond.bytes);
     // A read is cut at whole lines to what is left, so one whose first line does not fit delivers nothing whole.
     const first = (args as Record<string, unknown>)["startLine"];
-    const firstLine = file.lines[(typeof first === "number" && Number.isInteger(first) && first >= 1 ? first : 1) - 1];
-    if (remaining !== undefined && firstLine !== undefined && Buffer.byteLength(firstLine) + 1 > remaining) {
+    const index = typeof first === "number" && Number.isInteger(first) && first >= 1 ? first - 1 : 0;
+    const firstLine = file.lines[index];
+    if (remaining !== undefined && firstLine !== undefined && (remaining === 0 || Buffer.byteLength(firstLine) + (index + 1 < file.lines.length ? 1 : 0) > remaining)) {
       beyond.refused += 1;
       const message = `${READ_BUDGET_SPENT}: this call has read ${beyond.bytes} bytes of files outside its unit, and ${remaining} of its budget of ${beyondUnit.maximumBytes} are left, less than the first line asked for. Conclude from what you have read, and name what you could not read as a limitation.`;
       return { ok: false, summary: message, content: "", artifact: null, truncated: false, trust: "untrusted", error: { code: READ_BUDGET_SPENT, message } };
     }
-    const before = footprints.exposure(context.nodeId).ranges.length;
+    const before = footprints.inspection(context.nodeId).reads.length;
+    const exposureCount = footprints.exposure(context.nodeId).ranges.length;
     const result = await registry.invoke(tool, args, { nodeId: context.nodeId, protect: context.protect, ...(remaining === undefined ? {} : { maxCallBytes: remaining }) });
     if (!result.ok) return result;
-    if (!own) beyond.bytes += Buffer.byteLength(result.content);
-    const delivered = deliveredLines(file.lines, footprints.exposure(context.nodeId).ranges.slice(before).filter((range) => range.source === "repository" && range.path === file.path));
-    if (own && delivered !== null) unitReads.push({ path: file.path, ...delivered });
-    else if (delivered !== null) beyond.reads.push({ path: file.path, ...delivered, bytes: Buffer.byteLength(result.content) });
+    const read = footprints.inspection(context.nodeId).reads[before];
+    const range = read?.lineRanges[0];
+    if (range !== undefined && read !== undefined) {
+      const delivered = { path: file.path, startLine: range.start, endLine: range.end };
+      if (own) unitReads.push(delivered);
+      else {
+        beyond.bytes += read.bytesReturned;
+        beyond.reads.push({ ...delivered, bytes: read.bytesReturned });
+      }
+    } else if (!own) {
+      // A call limit can cut the very first line. Charge its source bytes without granting citation credit.
+      const partial = footprints.exposure(context.nodeId).ranges[exposureCount];
+      if (partial !== undefined) beyond.bytes += partial.end - partial.start;
+    }
+    return result;
+  };
+  // Admission, delivery and rollback share one allowance. Concurrent calls must not reserve the same bytes.
+  let pending = Promise.resolve();
+  return { footprints, archive, readsBeyondUnit, runtime: { invoke(name, args, context) {
+    if (beyondUnit === undefined) return invoke(name, args, context);
+    const result = pending.then(() => invoke(name, args, context));
+    pending = result.then(() => undefined, () => undefined);
     return result;
   } } };
-}
-
-/** The whole lines a read delivered, from its exposure in the bytes of the text the tools read (lines joined by "\n"). */
-function deliveredLines(lines: readonly string[], ranges: readonly { readonly start: number; readonly end: number }[]): { startLine: number; endLine: number } | null {
-  const range = ranges[0];
-  if (range === undefined) return null;
-  let offset = 0; let startLine = 0; let endLine = 0;
-  for (const [index, line] of lines.entries()) {
-    if (offset >= range.end) break;
-    const end = offset + Buffer.byteLength(line);
-    if (offset >= range.start && end <= range.end) { if (startLine === 0) startLine = index + 1; endLine = index + 1; }
-    offset = end + 1;
-  }
-  return startLine === 0 ? null : { startLine, endLine };
 }
