@@ -18,7 +18,7 @@ import { RunStore } from "../src/run-store.js";
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
 
-it.each(["clean", "resolved", "persistent", "missing", "unknown", "duplicate", "traceability", "premise", "question", "degraded", "restart", "unchanged"])("generates and replays Feature planning: %s", async (scenario) => {
+it.each(["repair-full", "repair-split", "clean", "resolved", "persistent", "missing", "unknown", "duplicate", "traceability", "premise", "question", "degraded", "restart", "unchanged"])("generates and replays Feature planning: %s", async (scenario) => {
   const followup = scenario !== "clean";
   const root = await mkdtemp(join(tmpdir(), "model-requirements-test-")); roots.push(root);
   const example = runConfigSchema.parse(JSON.parse(await readFile(new URL("../../../examples/audit-balanced.json", import.meta.url), "utf8")));
@@ -76,6 +76,40 @@ it.each(["clean", "resolved", "persistent", "missing", "unknown", "duplicate", "
   reviewing = true;
   const reviewOptions = { ...options, maximumRounds: 2, reviewerIds: ["reviewer-a", "reviewer-b"], exploration: explored.exploration };
   await expect(modelFeatureReview(store, config, snapshot, restarted.checkpoint, { ...reviewOptions, reviewerIds: ["reviewer-a", "reviewer-a"] })).rejects.toThrow("FEATURE_REVIEW_INDEPENDENCE_REQUIRED");
+  if (scenario.startsWith("repair-")) {
+    const large = { root, files: [{ path: "session.ts", lines: ["export const version = 1;", "// " + "x".repeat(13000)], byteLength: 13029, lineStartBytes: [0, 26] }] };
+    const bounded = runConfigSchema.parse({ ...config, workflow: { ...config.workflow, modelExecution: {
+      ...config.workflow["modelExecution"] as object, maximumOutputRepairs: 1, maximumContextTokens: 40000,
+    } } });
+    const sent: { batch: boolean; repair: boolean; records: string[]; fullSource: boolean }[] = [];
+    const transport = { credential: () => "fixture-credential", client: { async send(request: { body?: unknown }) {
+      const wire = JSON.stringify(request.body);
+      const batch = wire.includes("reviewScope");
+      const repair = wire.includes("outputRejected");
+      const all = (output as FeatureReview).decisions;
+      const scope = wire.slice(wire.indexOf("reviewScope")).split("requirementIds")[1]?.split("]")[0] ?? "";
+      const decisions = all.filter(({ requirementId }) => !batch || scope.includes(requirementId));
+      sent.push({ batch, repair, records: decisions.map(({ requirementId }) => requirementId), fullSource: wire.includes("x".repeat(13000)) });
+      const text = repair ? JSON.stringify({ summary: "Reviewed", decisions, limitations: [] })
+        : "z".repeat(!batch && scenario === "repair-split" ? 32000 : 22000);
+      return { status: 200, headers: {}, body: { output_text: text, usage: { input_tokens: 20, output_tokens: 30 } } };
+    } } };
+    const run = () => modelFeatureReview(store, bounded, large, restarted.checkpoint, { ...reviewOptions, transport });
+    const result = await run();
+    expect(result.blockingRequirementIds).toEqual([]);
+    const split = scenario === "repair-split";
+    const first = sent.filter(item => item.batch === split && !item.repair);
+    const repairs = sent.filter(item => item.repair);
+    expect(first).toHaveLength(split ? 4 : 2);
+    expect(first.every(item => item.fullSource)).toBe(true);
+    expect(repairs.every(item => !item.fullSource && item.batch === split)).toBe(true);
+    expect(repairs.map(item => item.records.join(",")).sort()).toEqual(first.map(item => item.records.join(",")).sort());
+    expect(sent.filter(item => !item.batch && !item.repair)).toHaveLength(2);
+    const count = sent.length;
+    expect(await run()).toEqual(result);
+    expect(sent).toHaveLength(count);
+    return;
+  }
   if (scenario === "clean") {
     const ids = ["assumption", "migration", "acceptance"];
     const decisions = ids.map(requirementId => ({ requirementId, disposition: "accept" as const, reason: "x".repeat(8000), proposedChange: null, evidence: [] }));
