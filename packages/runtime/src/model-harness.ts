@@ -123,7 +123,8 @@ export class ModelHarness {
     const entries = [...this.#readsBeyondSource].filter(([id]) => id === activityId || id.startsWith(`${activityId}/repair-`)).map(([, reads]) => reads);
     const [first] = entries;
     if (first === undefined) return null;
-    return { maximumBytes: first.maximumBytes, bytes: entries.reduce((sum, { bytes }) => sum + bytes, 0), reads: entries.flatMap(({ reads }) => reads), refused: entries.reduce((sum, { refused }) => sum + refused, 0) };
+    const unitReads = entries.flatMap(entry => entry.unitReads ?? []);
+    return { ...(unitReads.length ? { unitReads } : {}), maximumBytes: first.maximumBytes, bytes: entries.reduce((sum, { bytes }) => sum + bytes, 0), reads: entries.flatMap(({ reads }) => reads), refused: entries.reduce((sum, { refused }) => sum + refused, 0) };
   }
 
   /** How an activity with a reading policy, and its repairs, used their tools; null if it had none. */

@@ -196,7 +196,7 @@ async function discoverScopeWithModel(options: ScopeOptions): Promise<readonly S
   const reads = activities.readsBeyondSource?.(discoveryActivityId(options)) ?? null;
   const toolUse = activities.toolUse?.(discoveryActivityId(options)) ?? null;
   const unitPaths = new Set(snapshot.files.map(({ path }) => path));
-  const { validation, accepted, quoteRejections, widenedLocations, quoteBlocksRemoved } = await groundFindings({ actorId: auditorId, findings, snapshot: options.repository.snapshot, unitPaths, reads,
+  const { validation, accepted, quoteRejections, widenedLocations, quoteBlocksRemoved } = await groundFindings({ actorId: auditorId, findings, snapshot: options.repository.snapshot, unitPaths, reads, ...(options.window === undefined ? {} : { window: options.window }),
     persistRejection: async (rejection) => (await store.publish(`discovery-rejection-${artifactAuditorId}-${findings.findIndex(({ sourceFindingId }) => sourceFindingId === rejection.finding.sourceFindingId)}`, rejection, auditorId)).artifactId });
   const readBeyondUnit = reads === null ? undefined : unitReads(reads, unitPaths, accepted);
   await store.publish(`discovery-validation-${artifactAuditorId}`, { summaries: validation.summaries, quoteRejections, ...(widenedLocations.length === 0 ? {} : { widenedLocations }), ...(quoteBlocksRemoved.length === 0 ? {} : { quoteBlocksRemoved }), acceptedCount: accepted.length, rejectedCount: validation.rejected.length + quoteRejections.length,
@@ -217,31 +217,34 @@ export interface GroundedFindings<F extends SourceFinding> {
 
 /**
  * Checks the findings of one call against the snapshot, as discovery checks its own: each cited range exists and lies
- * within what the call was exposed to (its own files whole, and the lines its tools delivered from any other file), and
+ * within what the call was exposed to (its supplied files or window, and the lines its tools delivered), and
  * each quotation is an exact excerpt of its cited lines as the model was shown them, masked. A rejected finding is
  * persisted through `persistRejection`. The variant search checks what it proposes the same way.
  */
 export async function groundFindings<F extends SourceFinding>(options: { readonly actorId: string; readonly findings: readonly F[]; readonly snapshot: RepositorySnapshot; readonly unitPaths: ReadonlySet<string>; readonly reads: ReadsBeyondUnit | null;
+  readonly window?: { readonly startLine: number; readonly endLine: number };
   readonly persistRejection: RejectionStore["persistRejection"] }): Promise<GroundedFindings<F>> {
   const { actorId, findings, reads, unitPaths } = options;
-  // A finding may cite its unit's files, and the lines its tools delivered from any other file of the snapshot; both
-  // are checked against the snapshot alike. Lines of another file it never read lie outside its exposure.
   const whole = options.snapshot;
   const byPath = new Map(whole.files.map((file) => [file.path, file]));
-  const readRanges = (reads?.reads ?? []).flatMap(({ path, startLine, endLine }) => {
+  const delivered = (reads?.reads ?? []).filter(read => !unitPaths.has(read.path));
+  const window = options.window;
+  const exposed = window === undefined ? delivered : [...delivered, ...[...unitPaths].map(path => ({ path, ...window })),
+    ...(reads?.unitReads ?? []).filter(read => unitPaths.has(read.path))];
+  const readRanges = exposed.flatMap(({ path, startLine, endLine }) => {
     const file = byPath.get(path);
     const start = file?.lineStartBytes[startLine - 1]; const end = file === undefined ? undefined : endLine < file.lines.length ? file.lineStartBytes[endLine] : file.byteLength;
-    return unitPaths.has(path) || start === undefined || end === undefined ? [] : [{ path, start, end }];
+    return start === undefined || end === undefined ? [] : [{ path, start, end }];
   });
   const wasRead = (path: string, range: { readonly startLine: number; readonly endLine: number }) => {
     let next = range.startLine;
-    for (const read of [...(reads?.reads ?? [])].filter((item) => item.path === path).sort((a, b) => a.startLine - b.startLine)) if (read.startLine <= next && read.endLine >= next) next = read.endLine + 1;
+    for (const read of exposed.filter((item) => item.path === path).sort((a, b) => a.startLine - b.startLine)) if (read.startLine <= next && read.endLine >= next) next = read.endLine + 1;
     return next > range.endLine;
   };
   const validation = await validateFindings(findings.map((finding) => ({ auditorId: actorId, finding, repairCount: 1 as const })), {
     files: Object.fromEntries(whole.files.map((file) => [file.path, { lineCount: file.lines.length, lineStartBytes: file.lineStartBytes, byteLength: file.byteLength }])),
   }, {
-    [actorId]: { nodeId: actorId, ranges: [...whole.files.filter(({ path }) => unitPaths.has(path)).map((file) => ({ path: file.path, start: 0, end: file.byteLength })), ...readRanges] },
+    [actorId]: { nodeId: actorId, ranges: [...whole.files.filter(({ path }) => window === undefined && unitPaths.has(path)).map((file) => ({ path: file.path, start: 0, end: file.byteLength })), ...readRanges] },
   }, { rejectionStore: { persistRejection: options.persistRejection } });
   const acceptedIds = new Set(validation.accepted.map(({ finding }) => finding.sourceFindingId));
   const accepted: F[] = [];
@@ -271,8 +274,8 @@ export async function groundFindings<F extends SourceFinding>(options: { readonl
       for (const location of cited) {
         const file = byPath.get(location.path);
         const range = file === undefined ? null : widenToQuote(location, evidence.text, file);
-        // Lines of another file are widened only over lines the unit read.
-        if (range === null || !quotes({ ...location, ...range }, evidence.text) || !unitPaths.has(location.path) && !wasRead(location.path, range)) continue;
+        // Widen only across supplied or delivered lines, even within a windowed file.
+        if (range === null || !quotes({ ...location, ...range }, evidence.text) || (window !== undefined || !unitPaths.has(location.path)) && !wasRead(location.path, range)) continue;
         widenedLocations.push({ sourceFindingId: finding.sourceFindingId, locationId: location.id, from: [location.startLine, location.endLine], to: [range.startLine, range.endLine] });
         Object.assign(location, range);
         return true;

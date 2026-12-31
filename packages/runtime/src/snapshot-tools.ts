@@ -58,6 +58,8 @@ export interface ReadsBeyondUnit {
   readonly bytes: number;
   /** Each read of a file outside the unit, as the whole lines it delivered. */
   readonly reads: readonly { readonly path: string; readonly startLine: number; readonly endLine: number; readonly bytes: number }[];
+  /** Same-unit lines delivered by tools, independent of the outside-unit allowance. */
+  readonly unitReads?: readonly { readonly path: string; readonly startLine: number; readonly endLine: number }[];
   /** Reads refused because the budget was spent. */
   readonly refused: number;
 }
@@ -125,10 +127,15 @@ export function snapshotTools(snapshot: RepositorySnapshot, store: RunStore, act
       return value.content;
     },
   } });
+  const unitReads: { path: string; startLine: number; endLine: number }[] = [];
   const beyond = { bytes: 0, refused: 0, reads: [] as { path: string; startLine: number; endLine: number; bytes: number }[] };
-  const readsBeyondUnit = (): ReadsBeyondUnit | null => beyondUnit === undefined ? null : { maximumBytes: beyondUnit.maximumBytes, bytes: beyond.bytes, reads: beyond.reads.map((read) => ({ ...read })), refused: beyond.refused };
+  const readsBeyondUnit = (): ReadsBeyondUnit | null => beyondUnit === undefined ? null : { maximumBytes: beyondUnit.maximumBytes, bytes: beyond.bytes, reads: beyond.reads.map((read) => ({ ...read })), refused: beyond.refused, ...(unitReads.length ? { unitReads: [...unitReads] } : {}) };
   const deliverLines = (policy: BeyondUnitPolicy, { path, startLine, endLine, bytes }: LinesToDeliver): LineDelivery => {
-    if (policy.unitPaths.has(path)) return policy.reading?.unitSuppliedWhole === true ? "supplied" : "deliver";
+    if (policy.unitPaths.has(path)) {
+      if (policy.reading?.unitSuppliedWhole === true) return "supplied";
+      unitReads.push({ path, startLine, endLine });
+      return "deliver";
+    }
     if (bytes > policy.maximumBytes - beyond.bytes) { beyond.refused += 1; return "refused"; }
     beyond.bytes += bytes;
     beyond.reads.push({ path, startLine, endLine, bytes });
@@ -142,30 +149,32 @@ export function snapshotTools(snapshot: RepositorySnapshot, store: RunStore, act
     const argument = (key: string) => typeof args === "object" && args !== null && !Array.isArray(args) ? (args as Record<string, unknown>)[key] : undefined;
     if (beyondUnit !== undefined && reading && (tool === "repo.symbol" || tool === "repo.search")) {
       // Lines charged for a result that then fails were never delivered, so they are neither spent nor citable.
-      const before = { bytes: beyond.bytes, reads: beyond.reads.length };
+      const before = { bytes: beyond.bytes, reads: beyond.reads.length, unitReads: unitReads.length };
       const asked = tool === "repo.search" && argument("contextLines") === undefined && typeof args === "object" && args !== null ? { ...args, contextLines: SEARCH_CONTEXT_LINES } : args;
       const result = await registry.invoke(tool, asked, { nodeId: context.nodeId, protect: context.protect, deliverLines: (lines) => deliverLines(beyondUnit, lines) });
-      if (!result.ok) { beyond.bytes = before.bytes; beyond.reads.length = before.reads; }
+      if (!result.ok) { beyond.bytes = before.bytes; beyond.reads.length = before.reads; unitReads.length = before.unitReads; }
       return result;
     }
     const path = argument("path");
-    const file = tool === "repo.readFile" && typeof path === "string" && beyondUnit !== undefined && !beyondUnit.unitPaths.has(path) ? byPath.get(path) : undefined;
+    const file = tool === "repo.readFile" && typeof path === "string" && beyondUnit !== undefined ? byPath.get(path) : undefined;
     if (beyondUnit === undefined || file === undefined) return registry.invoke(tool, args, { nodeId: context.nodeId, protect: context.protect });
-    const remaining = Math.max(0, beyondUnit.maximumBytes - beyond.bytes);
+    const own = beyondUnit.unitPaths.has(file.path);
+    const remaining = own ? undefined : Math.max(0, beyondUnit.maximumBytes - beyond.bytes);
     // A read is cut at whole lines to what is left, so one whose first line does not fit delivers nothing whole.
     const first = (args as Record<string, unknown>)["startLine"];
     const firstLine = file.lines[(typeof first === "number" && Number.isInteger(first) && first >= 1 ? first : 1) - 1];
-    if (firstLine !== undefined && Buffer.byteLength(firstLine) + 1 > remaining) {
+    if (remaining !== undefined && firstLine !== undefined && Buffer.byteLength(firstLine) + 1 > remaining) {
       beyond.refused += 1;
       const message = `${READ_BUDGET_SPENT}: this call has read ${beyond.bytes} bytes of files outside its unit, and ${remaining} of its budget of ${beyondUnit.maximumBytes} are left, less than the first line asked for. Conclude from what you have read, and name what you could not read as a limitation.`;
       return { ok: false, summary: message, content: "", artifact: null, truncated: false, trust: "untrusted", error: { code: READ_BUDGET_SPENT, message } };
     }
     const before = footprints.exposure(context.nodeId).ranges.length;
-    const result = await registry.invoke(tool, args, { nodeId: context.nodeId, protect: context.protect, maxCallBytes: remaining });
+    const result = await registry.invoke(tool, args, { nodeId: context.nodeId, protect: context.protect, ...(remaining === undefined ? {} : { maxCallBytes: remaining }) });
     if (!result.ok) return result;
-    beyond.bytes += Buffer.byteLength(result.content);
+    if (!own) beyond.bytes += Buffer.byteLength(result.content);
     const delivered = deliveredLines(file.lines, footprints.exposure(context.nodeId).ranges.slice(before).filter((range) => range.source === "repository" && range.path === file.path));
-    if (delivered !== null) beyond.reads.push({ path: file.path, ...delivered, bytes: Buffer.byteLength(result.content) });
+    if (own && delivered !== null) unitReads.push({ path: file.path, ...delivered });
+    else if (delivered !== null) beyond.reads.push({ path: file.path, ...delivered, bytes: Buffer.byteLength(result.content) });
     return result;
   } } };
 }

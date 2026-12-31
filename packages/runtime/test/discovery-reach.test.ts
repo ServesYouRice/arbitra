@@ -255,3 +255,38 @@ describe("a run whose discovery was pinned before production-audit 2.0.0", () =>
     await expect(assertDiscoveryResumable(store, ["auditor-a"])).resolves.toBeUndefined();
   });
 });
+
+it.each(["unseen", "read", "widen", "boundaries", "whole"])("grounds same-file evidence against actual window exposure: %s", async mode => {
+  const path = "a.ts";
+  const repeated = "return duplicated;";
+  const lines = ["// 日本語", "first();", repeated, "last();", "outside();", repeated];
+  const source = { root: "fixture", files: [fileOf(path, lines)] };
+  const { store, model } = await harness(({ namespace, toolOutputs, payload }) => {
+    const unit = payload as { files: { lineWindow?: { startLine: number } }[] };
+    if (mode !== "whole" && unit.files[0]?.lineWindow?.startLine !== 3) return answer([]);
+    if (mode === "read" && toolOutputs.length === 0) return read(path);
+    const cite = (line: number, text: string) => ({ id: "L" + line, path, line, text });
+    return answer([finding(namespace, mode === "boundaries" ? [cite(3, repeated), cite(4, "last();")]
+      : mode === "widen" ? [cite(4, "outside();")] : [cite(6, repeated)])]);
+  }, source);
+  const activities = { ...perFile(model), estimateInitialTokens: (request: ModelActivityRequest<unknown>) => {
+    const payload = JSON.parse(request.messages[1]?.content ?? "") as { files: { lines: unknown[] }[] };
+    return (payload.files[0]?.lines.length ?? 0) * 1000;
+  } };
+  const result = await discoverWithModel({ auditorId: "auditor-a", modelProfileId: "auditor-a", snapshot: source, activities, store,
+    signal: new AbortController().signal, maximumInputTokens: mode === "whole" ? 10000 : 2000 });
+  expect(result).toHaveLength(mode === "unseen" || mode === "widen" ? 0 : 1);
+  if (mode === "unseen") {
+    const rejection = (await store.listArtifacts()).find(item => item.kind.startsWith("discovery-rejection-"));
+    expect(await artifact(store, rejection?.kind ?? "")).toMatchObject({ reasons: [expect.objectContaining({ code: "evidence_outside_exposure" })] });
+  }
+});
+
+it("records only fully delivered same-file lines without spending the outside allowance", async () => {
+  const source = { root: "fixture", files: [fileOf("own.ts", ["first", "x".repeat(100)])] };
+  const { store } = await harness(() => answer([]), source);
+  const { runtime, readsBeyondUnit } = snapshotTools(source, store, "window", 32, undefined, { unitPaths: new Set(["own.ts"]), maximumBytes: 1 });
+  const result = await runtime.invoke("repo_read_file", { path: "own.ts" }, { nodeId: "window", protect: text => text });
+  expect(result).toMatchObject({ ok: true, truncated: true });
+  expect(readsBeyondUnit()).toMatchObject({ bytes: 0, reads: [], unitReads: [{ path: "own.ts", startLine: 1, endLine: 1 }] });
+});
