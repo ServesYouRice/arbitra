@@ -141,6 +141,38 @@ class FailedUnits {
   assertAnyAnswered(): void { if (!this.#answered && this.#last !== undefined) throw this.#last.error; }
 }
 
+/** Apply only the settled prefix in traversal order. A split replaces its slot with
+ * its children, and converging branches share a single call and a single outcome. */
+function orderedFailures(failures: FailedUnits, roots: string[]) {
+  type Step = { parts: string[] } | { cause: "answered" | "provider_refused" | "reply_rejected" } | { cause: "provider_failed" | "output_limited"; error: unknown };
+  const pending = roots.reverse();
+  const settled = new Map<string, Step>();
+  const applied = new Set<string>();
+  let stopped: { error: unknown } | undefined;
+  const check = () => { if (stopped) throw stopped.error; };
+  const settle = (id: string, step: Step) => {
+    check();
+    settled.set(id, step);
+    while (pending.length) {
+      const next = pending.at(-1);
+      if (next === undefined) break;
+      if (applied.has(next)) { pending.pop(); continue; }
+      const outcome = settled.get(next);
+      if (outcome === undefined) break;
+      pending.pop();
+      applied.add(next);
+      settled.delete(next);
+      if ("parts" in outcome) pending.push(...outcome.parts.reverse());
+      else if (outcome.cause === "provider_failed") {
+        try { failures.failed(outcome.error); }
+        catch (error) { stopped = { error }; throw error; }
+      } else if (outcome.cause === "output_limited") failures.outputLimited(outcome.error);
+      else failures.answered();
+    }
+  };
+  return { settle, check };
+}
+
 /**
  * Failure classes no one unit causes: the account's sign-in, its allowance or throttle, a request the provider or its CLI
  * refuses whatever it holds (a model the account is not offered, a missing CLI), a cancelled run, and a failure arbitra
@@ -498,9 +530,11 @@ async function discoverPrimary(options: DiscoveryOptions): Promise<readonly Sour
     readonly unanswered?: true }
   const concurrency = options.concurrency ?? 1;
   // Every call of this audit takes its place from one allowance, however deep its units split.
-  const limited = sharedLimit(concurrency);
+  const runLimited = sharedLimit(concurrency);
+  const progress = orderedFailures(options.failures, unsplit === undefined ? pending.map(unitScopeId) : ["whole"]);
+  const limited = <T>(call: () => Promise<T>) => runLimited(() => { progress.check(); return call(); });
   const record = async ({ unit, cause, error }: Declined, scopeId = unitScopeId(unit)): Promise<Outcome> => {
-    if (cause === "output_limited") options.failures.outputLimited(error);
+    progress.settle(scopeId, { cause, error });
     const window = unit.window ?? (cause === "output_limited" ? { startLine: 1, endLine: 1 } : undefined);
     // This auditor leaves the source unexamined and says so; the audit goes on with what the others found.
     const surfaces = unit.files.map(({ path }) => window === undefined ? path : `${path}:${window.startLine}-${window.endLine}`);
@@ -518,6 +552,7 @@ async function discoverPrimary(options: DiscoveryOptions): Promise<readonly Sour
     // the same limit; with a limit of one they run one after another. Observed live (P20 pilot): Gemini passed its
     // output limit on 3 of 16 units, and halves audited in sequence made its audit 50 minutes of a panel run.
     const limit = cause === "output_limit" || cause === "time_limit";
+    progress.settle(unitScopeId(unit), { parts: parts.map(unitScopeId) });
     const inner = limit ? await sideBySide(parts, concurrency, (part) => audit(part)) : await retried(parts);
     return { audited: inner.flatMap(({ audited }) => audited), splits: [{ scopeId: unitScopeId(unit), into: parts.map(unitScopeId), ...(!limit ? { declined: true as const } : cause === "time_limit" ? { timeLimited: true as const } : {}) }, ...inner.flatMap(({ splits }) => splits)] };
   };
@@ -564,13 +599,11 @@ async function discoverPrimary(options: DiscoveryOptions): Promise<readonly Sour
       if (cause === null) {
         if (!failedAlone(error, selected)) throw error;
         // A failure of this call alone is a gap in this finder's audit, not the end of it; only a third in a row is.
-        options.failures.failed(error);
         return { ...await record({ unit, cause: "provider_failed", error }), unanswered: true };
       }
-      options.failures.answered();
       return partOfDeclined ? { audited: [], splits: [], deferred: { unit, cause, error } } : settle({ unit, cause, error });
     }
-    options.failures.answered();
+    progress.settle(scopeId, { cause: "answered" });
     const scope = { scopeId, paths: unit.files.map(({ path }) => path), estimatedTokens: options.activities.estimateInitialTokens?.(discoveryRequest(selected)) ?? null, splitModules: unit.splitModules, ...(window === undefined ? {} : { window }) };
     return { audited: [{ scope, findings: found, validation: await readValidation(options.store, `discovery-validation-${options.auditorId}-${scopeId}`), splitModules: unit.splitModules }], splits: [] };
   });

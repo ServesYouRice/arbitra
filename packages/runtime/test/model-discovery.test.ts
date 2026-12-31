@@ -872,3 +872,36 @@ it("bounds merged location metadata in both measured and dispatched follow-ups",
     expect(payload.omittedReportedLocations).toBe(26);
   }
 });
+
+it.each(["cabd", "acbd", "abdc", "dcba", "split", "outage"])("judges the provider failure streak in unit order: %s", async order => {
+  const { store } = await setup([]);
+  const files = ["a", "b", "c", "d"].map(key => fileOf(key + ".ts", order === "split" && key === "c" ? ["one", "two"] : ["one"]));
+  const releases = new Map<string, () => void>();
+  const activities = {
+    estimateInitialTokens: (input: ModelActivityRequest<unknown>) => (JSON.parse(input.messages[1]?.content ?? "") as Payload).files.length * 100,
+    async invoke<T>(input: ModelActivityRequest<T>): Promise<T> {
+      const file = (JSON.parse(input.messages[1]?.content ?? "") as Payload).files[0];
+      if (!file) throw new Error("MISSING_FIXTURE_FILE");
+      const key = file.path.charAt(0);
+      if (order === "split" && key === "c" && file.lines.length === 2) throw new ModelOutputLimitError(input.activityId);
+      const part = order === "split" && key === "c" ? key + file.lines[0]?.line : key;
+      const sequence = order === "split" ? ["a", "b", "d", "c2", "c1"] : [...(order === "outage" ? "acdb" : order)];
+      await new Promise<void>(resolve => {
+        releases.set(part, resolve);
+        if (releases.size === sequence.length) for (const name of sequence) releases.get(name)?.();
+      });
+      if (key !== (order === "outage" ? "d" : "c")) throw callFailed();
+      return input.schema.parse({ findings: [], truncated: false, unexaminedDueToBudget: [], limitations: [] });
+    },
+  };
+  const run = discoverWithModel({ auditorId: "auditor-a", modelProfileId: "model", snapshot: { root: "fixture", files },
+    activities, store, signal: new AbortController().signal, maximumInputTokens: 100, concurrency: 5 });
+  if (order === "outage") {
+    await expect(run).rejects.toThrow(/CLI_MODEL_CALL_FAILED/u);
+    return;
+  }
+  await expect(run).resolves.toEqual([]);
+  expect(await artifact(store, "discovery-validation-auditor-a")).toMatchObject({
+    unexaminedDueToBudget: ["discovery_provider_failed:a.ts", "discovery_provider_failed:b.ts", "discovery_provider_failed:d.ts"],
+  });
+});
