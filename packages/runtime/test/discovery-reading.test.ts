@@ -272,6 +272,9 @@ describe("what a lookup delivers", () => {
     const files = [fileOf("config.ts", ["export function settings() {", "  const API_SECRET =", '    "blue meadow orange moon";', "  return API_SECRET;", "}"])];
     const { runtime } = snapshotTools({ root: "fixture", files }, new RunStore(root, "run-1"), "discovery", undefined, undefined, { unitPaths: new Set(), maximumBytes: 10_000, reading: { unitSuppliedWhole: true } });
     const context = { nodeId: "discovery", protect: (content: string) => redactSecrets(content).text };
+    const direct = await runtime.invoke("repo_read_file", { path: "config.ts", startLine: 3, endLine: 3 }, context);
+    expect(direct.content).toContain("[REDACTED:assigned_secret]");
+    expect(direct.content).not.toContain("blue meadow orange moon");
     const symbol = await runtime.invoke("repo_symbol", { names: ["settings"] }, context);
     const search = await runtime.invoke("repo_search", { query: "return", contextLines: 1 }, context);
     for (const result of [symbol, search]) {

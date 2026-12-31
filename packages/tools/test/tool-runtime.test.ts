@@ -15,6 +15,20 @@ describe("canonical read tool runtime", () => {
     expect(READ_TOOL_NAMES.every((name) => !/write|shell|delete|patch/iu.test(name))).toBe(true);
   });
 
+  it("credits only whole delivered lines, retaining repeated reads and excluding refused ones", async () => {
+    const path = "src/auth.ts";
+    const fixture = makeRuntime({ [path]: "skip\né\nlonger" }, 2000);
+    for (let i = 0; i < 2; i++) await fixture.registry.invoke("repo.readFile", { path, startLine: 2 }, context("n", 5));
+    await fixture.registry.invoke("repo.readFile", { path, startLine: 3 }, context("n", 2));
+    const read = { path, lineRanges: [{ start: 2, end: 2 }], bytesReturned: 3 };
+    expect.soft(fixture.footprints.inspection("n").reads).toEqual([read, read]);
+    await fixture.registry.invoke("repo.readFile", { path }, context("full"));
+    expect(fixture.footprints.inspection("full").reads).toEqual([{ path, lineRanges: [{ start: 1, end: 3 }], bytesReturned: 14 }]);
+    const refused = makeRuntime({ [path]: "a" }, 1);
+    expect((await refused.registry.invoke("repo.readFile", { path }, context("n"))).error?.code).toBe("NODE_BYTE_BUDGET_EXCEEDED");
+    expect(refused.footprints.inspection("n")).toMatchObject({ reads: [], modulesTouched: [], riskSurfacesTouched: [] });
+  });
+
   it("truncates a large file, protects its preview and preserves resolvable overflow", async () => {
     const fixture = makeRuntime({ "large.ts": "const value = 'TOKEN';\n".repeat(100) }, 20_000);
     const result = await fixture.registry.invoke("repo.readFile", { path: "large.ts" }, context("node-a", 80));
@@ -68,6 +82,21 @@ describe("canonical read tool runtime", () => {
   describe("a search with lines of context", () => {
     const source = { "a.ts": ["one", "two", "three target", "four", "five", "six", "seven target", "eight"].join("\n") };
     const lines = source["a.ts"].split("\n");
+
+    it("records only fitting blocks and none if the node refuses the formatted result", async () => {
+      const search = vi.spyOn(MemoryRepository.prototype, "search").mockResolvedValue([hit("a.ts", 3, lines), hit("a.ts", 7, lines)]);
+      try {
+        const args = { query: "target", contextLines: 1 };
+        const fixture = makeRuntime(source, 2000);
+        const result = await fixture.registry.invoke("repo.search", args, context("n", 450));
+        expect(result.content).toContain("3: three target");
+        expect(result.content).not.toContain("7: seven target");
+        expect(fixture.footprints.inspection("n").reads).toMatchObject([{ lineRanges: [{ start: 2, end: 4 }] }]);
+        const refused = makeRuntime(source, 1);
+        expect((await refused.registry.invoke("repo.search", args, context("n"))).error?.code).toBe("NODE_BYTE_BUDGET_EXCEEDED");
+        expect(refused.footprints.inspection("n").reads).toEqual([]);
+      } finally { search.mockRestore(); }
+    });
 
     it("stays a list of locations unless context is asked for", async () => {
       const fixture = makeRuntime(source, 10_000);

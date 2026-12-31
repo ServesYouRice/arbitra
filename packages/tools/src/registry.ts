@@ -1,5 +1,5 @@
 import { boundOutput, type ArtifactSink, NodeByteBudget } from "./bounded-output.js";
-import { FootprintRecorder, type ExposureRange } from "./footprint/index.js";
+import { FootprintRecorder, type ExposureRange, type InspectionRead } from "./footprint/index.js";
 import { symbolName, type SymbolDefinition } from "./repo/symbol-index.js";
 import type { ReadArtifacts, ReadRepository, ResponseFormat, SearchHit } from "./repo/types.js";
 
@@ -53,6 +53,7 @@ interface Delivery {
   /** The lines a file read asked for, so a result cut at the size limit can say which of them it carries. */
   readonly lines?: { readonly start: number; readonly end: number };
   readonly exposures: readonly ExposureRange[];
+  readonly reads?: readonly InspectionRead[];
 }
 
 export class ToolRegistry {
@@ -72,12 +73,24 @@ export class ToolRegistry {
       const limit = Math.min(context.maxCallBytes ?? this.maximumCallBytes, this.maximumCallBytes);
       const bounded = await boundOutput(delivery.raw, limit, delivery.summary, this.dependencies.artifacts);
       const carried = bounded.truncated ? wholeLines(bounded.preview, delivery) : { preview: bounded.preview, summary: bounded.summary };
-      const protectedContent = context.protect(carried.preview, {
+      const file = deliveredFile(delivery, carried.preview, this.dependencies.maskedLines);
+      const protectedContent = context.protect(file?.text ?? carried.preview, {
         sourceId: delivery.sourceId,
         ...(delivery.path === undefined ? {} : { path: delivery.path }),
       });
       this.budget.consume(context.nodeId, Buffer.byteLength(protectedContent));
-      this.dependencies.footprints.recordExposure(context.nodeId, deliveredRanges(delivery, carried.preview));
+      const recorder = this.dependencies.footprints;
+      if (file?.read !== undefined) {
+        const { path } = file.read;
+        const module = context.moduleForPath?.(path);
+        const risks = context.riskSurfacesForPath?.(path) ?? [];
+        recorder.recordRead(context.nodeId, file.read);
+        if (module !== undefined && module !== null) recorder.recordModule(context.nodeId, module);
+        for (const risk of risks) recorder.recordRiskSurface(context.nodeId, risk);
+      }
+      // LineBlocks reserves space for its trailer and omits entire blocks that do not fit.
+      for (const read of delivery.reads ?? []) recorder.recordRead(context.nodeId, read);
+      recorder.recordExposure(context.nodeId, deliveredRanges(delivery, carried.preview));
       return Object.freeze({
         ok: true,
         summary: carried.summary,
@@ -100,8 +113,8 @@ export class ToolRegistry {
         const paths = await this.dependencies.repository.listTree(scope);
         return textDelivery(paths.join("\n"), `${paths.length} repository paths`, `tree:${scope ?? "."}`);
       }
-      case "repo.readFile": return this.readFile(args, context, false);
-      case "repo.readManifest": return this.readFile(args, context, true);
+      case "repo.readFile": return this.readFile(args, false);
+      case "repo.readManifest": return this.readFile(args, true);
       case "repo.search": return this.search(args, context);
       case "repo.symbol": return this.symbol(args, context);
       case "repo.stat": {
@@ -127,7 +140,7 @@ export class ToolRegistry {
     }
   }
 
-  private async readFile(args: Record<string, unknown>, context: ToolRuntimeContext, manifest: boolean): Promise<Delivery> {
+  private async readFile(args: Record<string, unknown>, manifest: boolean): Promise<Delivery> {
     const path = requiredString(args, "path");
     const file = manifest
       ? await this.dependencies.repository.readManifest(path)
@@ -139,14 +152,6 @@ export class ToolRegistry {
     const startByte = Buffer.byteLength(lines.slice(0, startLine - 1).join(""));
     const raw = lines.slice(startLine - 1, endLine).join("");
     const endByte = startByte + Buffer.byteLength(raw);
-    this.dependencies.footprints.recordRead(context.nodeId, {
-      path,
-      lineRanges: [{ start: startLine, end: Math.min(endLine, lines.length) }],
-      bytesReturned: Buffer.byteLength(raw),
-    });
-    const module = context.moduleForPath?.(path);
-    if (module !== undefined && module !== null) this.dependencies.footprints.recordModule(context.nodeId, module);
-    for (const risk of context.riskSurfacesForPath?.(path) ?? []) this.dependencies.footprints.recordRiskSurface(context.nodeId, risk);
     return {
       raw,
       summary: `${path} lines ${startLine}-${Math.min(endLine, lines.length)}`,
@@ -182,7 +187,7 @@ export class ToolRegistry {
   /** Hits with the lines around them, then bare locations once MAXIMUM_HITS_WITH_TEXT are shown: a name and its
    * surroundings come in one turn, where a bare location takes a read in the next. */
   private async searchWithContext(query: string, scope: string, hits: readonly SearchHit[], contextLines: number, context: ToolRuntimeContext): Promise<Delivery> {
-    const blocks = new LineBlocks(this.callLimit(context), context, this.dependencies.footprints, this.dependencies.maskedLines);
+    const blocks = new LineBlocks(this.callLimit(context), context, this.dependencies.maskedLines);
     const shown = hits.slice(0, MAXIMUM_HITS_WITH_TEXT);
     for (const path of [...new Set(shown.map((hit) => hit.path))]) {
       const lines = (await this.dependencies.repository.readFile(path)).content.split("\n");
@@ -196,7 +201,7 @@ export class ToolRegistry {
       for (const range of ranges) blocks.lines(path, lines, range.start, range.end, range.hits, MAXIMUM_SHOWN_LINE_BYTES);
     }
     for (const hit of hits.slice(MAXIMUM_HITS_WITH_TEXT)) blocks.write(`${hit.path}:${hit.line}`);
-    return { raw: blocks.text(), summary: `${hits.length} ranked results for ${JSON.stringify(query)} in ${scope}`, sourceId: `search:${scope}:${query}`, exposures: blocks.exposures };
+    return { raw: blocks.text(), summary: `${hits.length} ranked results for ${JSON.stringify(query)} in ${scope}`, sourceId: `search:${scope}:${query}`, reads: blocks.reads, exposures: blocks.exposures };
   }
 
   /** For each name, its definitions with their bodies and where it is used. It takes several names, so one turn answers them all. */
@@ -207,7 +212,7 @@ export class ToolRegistry {
     if (index === undefined) throw new Error("SYMBOL_INDEX_UNAVAILABLE: use repo.search.");
     const scope = optionalString(args, "scope") ?? ".";
     const inScope = (path: string) => scope === "." || path === scope || path.startsWith(`${scope.replace(/\/$/u, "")}/`);
-    const blocks = new LineBlocks(this.callLimit(context), context, this.dependencies.footprints, this.dependencies.maskedLines);
+    const blocks = new LineBlocks(this.callLimit(context), context, this.dependencies.maskedLines);
     const names = [...new Set((asked as readonly string[]).map((name) => name.trim()))];
     let found = 0;
     for (const raw of names) {
@@ -231,7 +236,7 @@ export class ToolRegistry {
       this.dependencies.footprints.recordSearch(context.nodeId, { query: `symbol:${raw}`, scope, resultCount: definitions.length + used.length });
     }
     if (found === 0) throw new Error("ZERO_RESULTS: 0 results; check the spelling, or search for the text with repo_search.");
-    return { raw: blocks.text(), summary: `${found} definitions and references for ${names.length} name${names.length === 1 ? "" : "s"} in ${scope}`, sourceId: `symbol:${scope}:${names.join(",")}`, exposures: blocks.exposures };
+    return { raw: blocks.text(), summary: `${found} definitions and references for ${names.length} name${names.length === 1 ? "" : "s"} in ${scope}`, sourceId: `symbol:${scope}:${names.join(",")}`, reads: blocks.reads, exposures: blocks.exposures };
   }
 
   private callLimit(context: ToolRuntimeContext): number { return Math.min(context.maxCallBytes ?? this.maximumCallBytes, this.maximumCallBytes); }
@@ -265,8 +270,9 @@ function mergedClauses(definitions: readonly SymbolDefinition[]): readonly Symbo
 class LineBlocks {
   readonly #parts: string[] = [];
   #used = 0; #refused = 0; #left = 0;
+  readonly reads: InspectionRead[] = [];
   readonly exposures: ExposureRange[] = [];
-  constructor(private readonly limit: number, private readonly context: ToolRuntimeContext, private readonly footprints: FootprintRecorder, private readonly maskedLines?: RuntimeDependencies["maskedLines"]) {}
+  constructor(private readonly limit: number, private readonly context: ToolRuntimeContext, private readonly maskedLines?: RuntimeDependencies["maskedLines"]) {}
 
   write(line: string): void {
     const bytes = Buffer.byteLength(line) + 1;
@@ -300,7 +306,7 @@ class LineBlocks {
     if (delivery === "supplied") { this.write(`${location} (in the source you were given)`); return false; }
     if (delivery === "refused") { this.#refused += 1; this.write(location); return false; }
     this.exposures.push({ source: "repository", sourceId: `repo:${path}`, path, start: startByte, end: startByte + Math.max(0, size - 1) });
-    this.footprints.recordRead(this.context.nodeId, { path, lineRanges: [{ start, end }], bytesReturned: size });
+    this.reads.push({ path, lineRanges: [{ start, end }], bytesReturned: size });
     return true;
   }
 
@@ -329,6 +335,23 @@ function wholeLines(preview: string, delivery: Delivery): { preview: string; sum
   if (delivery.lines === undefined || delivery.path === undefined || cut < 0) return { preview, summary: `${delivery.summary}, cut at the size limit` };
   const whole = preview.slice(0, cut + 1); const last = delivery.lines.start + (whole.match(/\n/gu) ?? []).length - 1;
   return { preview: whole, summary: `${delivery.path} lines ${delivery.lines.start}-${last} of the ${delivery.lines.start}-${delivery.lines.end} asked for, cut at the size limit: read on from line ${last + 1}` };
+}
+
+/** Bound and account in original bytes. Use the snapshot mask even if the range starts inside a secret. */
+function deliveredFile(delivery: Delivery, preview: string, maskedLines: RuntimeDependencies["maskedLines"]): { text: string; read?: InspectionRead } | undefined {
+  const { path, lines } = delivery;
+  if (path === undefined || lines === undefined || !preview) return undefined;
+  const { start } = lines;
+  const masked = maskedLines?.(path);
+  if (preview !== delivery.raw && !preview.endsWith("\n")) {
+    // wholeLines kept only a partial first line. Never substitute the unseen remainder or credit the line.
+    const original = delivery.raw.split("\n", 1)[0];
+    return { text: masked !== undefined && masked[start - 1] !== original ? "[REDACTED]" : preview };
+  }
+  const count = preview.split(/(?<=\n)/u).length;
+  const end = start + count - 1;
+  const text = masked === undefined ? preview : masked.slice(start - 1, end).join("\n") + (preview.endsWith("\n") ? "\n" : "");
+  return { text, read: { path, lineRanges: [{ start, end }], bytesReturned: Buffer.byteLength(preview) } };
 }
 
 function deliveredRanges(delivery: Delivery, preview: string): readonly ExposureRange[] {
