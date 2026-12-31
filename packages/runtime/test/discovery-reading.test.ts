@@ -267,6 +267,23 @@ describe("the project's instructions for coding agents", () => {
 describe("what a lookup delivers", () => {
   const scoped = { root: "fixture", files: [fileOf("src/app.ts", ["import { loadSettings } from \"./settings.js\";", "export const ready = loadSettings();"]), fileOf("config/settings.py", ["def load_settings():", "    password = \"hunter2isNotSecret\"", "    return password"]), fileOf("big/a.ts", ["export function large() {", ...Array.from({ length: 40 }, (_, index) => `  run(${String(index).padStart(60, "0")});`), "}"])] };
 
+  it("masks split assignments before numbering symbols and selecting search context", async () => {
+    const root = await mkdtemp(join(tmpdir(), "arbitra-discovery-mask-")); directories.push(root);
+    const files = [fileOf("config.ts", ["export function settings() {", "  const API_SECRET =", '    "blue meadow orange moon";', "  return API_SECRET;", "}"])];
+    const { runtime } = snapshotTools({ root: "fixture", files }, new RunStore(root, "run-1"), "discovery", undefined, undefined, { unitPaths: new Set(), maximumBytes: 10_000, reading: { unitSuppliedWhole: true } });
+    const context = { nodeId: "discovery", protect: (content: string) => redactSecrets(content).text };
+    const symbol = await runtime.invoke("repo_symbol", { names: ["settings"] }, context);
+    const search = await runtime.invoke("repo_search", { query: "return", contextLines: 1 }, context);
+    for (const result of [symbol, search]) {
+      expect.soft(result.content).not.toContain("blue meadow orange moon");
+      expect.soft(result.content).toContain("4:   return API_SECRET;");
+    }
+    expect(symbol.content).toContain("2:   const API_SECRET");
+    expect(symbol.content).toContain('3:     "[REDACTED:assigned_secret]";');
+    expect(search.content).toContain('3-     "[REDACTED:assigned_secret]";');
+    expect(search.content).toContain("5- }");
+  });
+
   it("masks a secret in what the model is sent and what the run stores", async () => {
     const root = await mkdtemp(join(tmpdir(), "arbitra-discovery-mask-")); directories.push(root);
     const store = new RunStore(root, "run-1");

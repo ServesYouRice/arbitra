@@ -1,3 +1,4 @@
+import { redactSourceLines } from "@arbitra/security/redaction";
 import { SOURCE_READ_BYTES } from "./context-budget.js";
 import { createHash } from "node:crypto";
 import { ToolRegistry, type LineDelivery, type LinesToDeliver } from "@arbitra/tools/registry.js";
@@ -36,6 +37,7 @@ export const READING_TOOLS: readonly HarnessToolDefinition[] = [
 ];
 
 /** Built once for a snapshot, however many units read it. */
+const maskedSources = new WeakMap<RepositorySnapshot["files"][number], readonly string[]>();
 const symbolIndexes = new WeakMap<RepositorySnapshot["files"], SymbolIndex>();
 function symbolIndexOf(snapshot: RepositorySnapshot): SymbolIndex {
   const known = symbolIndexes.get(snapshot.files);
@@ -116,10 +118,20 @@ export function snapshotTools(snapshot: RepositorySnapshot, store: RunStore, act
     allowedArtifacts.add(artifact.artifactId);
     return artifact.artifactId;
   };
+  // Mask the contiguous snapshot before selecting context or adding line numbers. Keep offsets in original bytes.
+  const maskedLines = (path: string): readonly string[] => {
+    const file = byPath.get(path);
+    if (file === undefined) throw new Error("PATH_NOT_IN_SNAPSHOT");
+    const cached = maskedSources.get(file);
+    if (cached !== undefined) return cached;
+    const lines = redactSourceLines(file.lines.join("\n"));
+    maskedSources.set(file, lines);
+    return lines;
+  };
   // One result carries a source file of ordinary size whole. A model's next turn resends its whole prompt, so a
   // file cut short costs a second call. Observed live (P20 pilot): at 8,192 bytes a file of some 300 lines came
   // in two calls, and the second resent 125,000 tokens.
-  const registry = new ToolRegistry({ repository, footprints, nodeBudgetBytes: maximumBytes, defaultCallBytes: Math.min(32_768, maximumBytes), artifacts: {
+  const registry = new ToolRegistry({ repository, maskedLines, footprints, nodeBudgetBytes: maximumBytes, defaultCallBytes: Math.min(32_768, maximumBytes), artifacts: {
     put: archive,
     async read(ref) {
       if (!allowedArtifacts.has(ref)) throw new Error("ARTIFACT_OUTSIDE_ACTIVITY_CONTEXT");

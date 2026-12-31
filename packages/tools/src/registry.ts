@@ -41,6 +41,7 @@ interface RuntimeDependencies {
   readonly artifacts: ReadArtifacts & ArtifactSink;
   readonly footprints: FootprintRecorder;
   readonly nodeBudgetBytes: number;
+  readonly maskedLines?: (path: string) => readonly string[];
   readonly defaultCallBytes?: number;
 }
 
@@ -166,7 +167,7 @@ export class ToolRegistry {
     if (contextLines < 0 || contextLines > MAXIMUM_CONTEXT_LINES) throw new Error(`INVALID_ARGUMENT:contextLines: use 0 to ${MAXIMUM_CONTEXT_LINES}.`);
     if (contextLines > 0) return this.searchWithContext(query, scope, hits, contextLines, context);
     const raw = hits.map((hit) => context.responseFormat === "detailed"
-      ? `${hit.path}:${hit.line}:${hit.column}: ${hit.text}` : `${hit.path}:${hit.line}`).join("\n");
+      ? `${hit.path}:${hit.line}:${hit.column}: ${this.dependencies.maskedLines?.(hit.path)[hit.line - 1] ?? hit.text}` : `${hit.path}:${hit.line}`).join("\n");
     return {
       raw,
       summary: `${hits.length} ranked results for ${JSON.stringify(query)} in ${scope}`,
@@ -181,7 +182,7 @@ export class ToolRegistry {
   /** Hits with the lines around them, then bare locations once MAXIMUM_HITS_WITH_TEXT are shown: a name and its
    * surroundings come in one turn, where a bare location takes a read in the next. */
   private async searchWithContext(query: string, scope: string, hits: readonly SearchHit[], contextLines: number, context: ToolRuntimeContext): Promise<Delivery> {
-    const blocks = new LineBlocks(this.callLimit(context), context, this.dependencies.footprints);
+    const blocks = new LineBlocks(this.callLimit(context), context, this.dependencies.footprints, this.dependencies.maskedLines);
     const shown = hits.slice(0, MAXIMUM_HITS_WITH_TEXT);
     for (const path of [...new Set(shown.map((hit) => hit.path))]) {
       const lines = (await this.dependencies.repository.readFile(path)).content.split("\n");
@@ -206,7 +207,7 @@ export class ToolRegistry {
     if (index === undefined) throw new Error("SYMBOL_INDEX_UNAVAILABLE: use repo.search.");
     const scope = optionalString(args, "scope") ?? ".";
     const inScope = (path: string) => scope === "." || path === scope || path.startsWith(`${scope.replace(/\/$/u, "")}/`);
-    const blocks = new LineBlocks(this.callLimit(context), context, this.dependencies.footprints);
+    const blocks = new LineBlocks(this.callLimit(context), context, this.dependencies.footprints, this.dependencies.maskedLines);
     const names = [...new Set((asked as readonly string[]).map((name) => name.trim()))];
     let found = 0;
     for (const raw of names) {
@@ -265,7 +266,7 @@ class LineBlocks {
   readonly #parts: string[] = [];
   #used = 0; #refused = 0; #left = 0;
   readonly exposures: ExposureRange[] = [];
-  constructor(private readonly limit: number, private readonly context: ToolRuntimeContext, private readonly footprints: FootprintRecorder) {}
+  constructor(private readonly limit: number, private readonly context: ToolRuntimeContext, private readonly footprints: FootprintRecorder, private readonly maskedLines?: RuntimeDependencies["maskedLines"]) {}
 
   write(line: string): void {
     const bytes = Buffer.byteLength(line) + 1;
@@ -275,7 +276,7 @@ class LineBlocks {
 
   /** Lines `start` to `end` (1-based), each with its number: a hit or a body as `12:`, a line of context as `12-`. */
   lines(path: string, lines: readonly string[], start: number, end: number, hits: ReadonlySet<number> | null, longestLine: number): void {
-    const selected = lines.slice(start - 1, end);
+    const selected = (this.maskedLines?.(path) ?? lines).slice(start - 1, end);
     const location = start === end ? `${path}:${start}` : `${path}:${start}-${end}`;
     const formatted = selected.map((text, index) => `${start + index}${hits === null || hits.has(start + index) ? ":" : "-"} ${text}`);
     const bytes = formatted.reduce((sum, line) => sum + Buffer.byteLength(line) + 1, 0);
@@ -286,7 +287,7 @@ class LineBlocks {
 
   /** One line of use, as `path:line: text`. */
   reference(path: string, lines: readonly string[], line: number): void {
-    const text = lines[line - 1] ?? "";
+    const text = (this.maskedLines?.(path) ?? lines)[line - 1] ?? "";
     const location = `${path}:${line}`;
     if (Buffer.byteLength(text) > MAXIMUM_SHOWN_LINE_BYTES || this.#used + Buffer.byteLength(text) + Buffer.byteLength(location) + 3 > this.limit - RESULT_TRAILER_BYTES) { this.write(location); return; }
     if (this.#delivered(path, lines, line, line, location)) this.write(`${location}: ${text.trim()}`);
