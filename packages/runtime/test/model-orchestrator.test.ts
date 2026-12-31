@@ -1,3 +1,4 @@
+import { ModelPeerBoard } from "../src/model-peer-board.js";
 import { ModelHarness } from "../src/model-harness.js";
 import { cp, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -242,8 +243,8 @@ async function fixture(options: { secondFile?: boolean; revision?: "resolved" | 
       output = { outcome, evidenceIds: options.invalidVerification === true ? ["evidence-never-supplied"] : input.request.context.citedContext.map(({ evidenceId }) => evidenceId), confidence, reason: `Fixture ${outcome} at ${places.join(", ")}.` };
     } else if (system.startsWith("Answer each of the verification questions")) {
       requests.push({ stage: "verification-group", url: request.url, ...(ceiling === undefined ? {} : { ceiling }) });
-      const input = JSON.parse(user) as { questions: { request: { candidateId: string; question: string; context: { citedContext: { evidenceId: string }[] } }; findings: Record<string, unknown>[] }[]; repository: { path: string }[] };
-      for (const { request: question, findings } of input.questions) verificationInputs.push({ candidateId: question.candidateId, unresolvedPeerOperations: [], sourcePaths: input.repository.map(({ path }) => path), question: question.question, findings, request: question });
+      const input = JSON.parse(user) as { questions: { unresolvedPeerOperations: { candidateIds: string[] }[]; request: { candidateId: string; question: string; context: { citedContext: { evidenceId: string }[] } }; findings: Record<string, unknown>[] }[]; repository: { path: string }[] };
+      for (const { request: question, findings, unresolvedPeerOperations } of input.questions) verificationInputs.push({ candidateId: question.candidateId, unresolvedPeerOperations, sourcePaths: input.repository.map(({ path }) => path), question: question.question, findings, request: question });
       // A group answer that misses its questions is refused until its repairs run out.
       const groupAnswers = input.questions.map(({ request: question }) => {
         const outcome = options.verificationByPlace === true ? byPlace(question.question) : "CONFIRMED";
@@ -1514,6 +1515,28 @@ describe("composed model audits", () => {
     const canonical = artifacts.find(({ kind }) => kind === "canonical-issues");
     const value = JSON.parse((await core.artifact(result.runId, canonical?.artifactId ?? "") as { content: string }).content) as { limitations: string[] };
     expect(value.limitations.some((limitation) => limitation.startsWith("peer_review_output_rejected:"))).toBe(true);
+  });
+
+  it.each([1, 3])("carries a legacy retired parent conflict into verification questions (group size %i)", async maxQuestionsPerCall => {
+    const apply = ModelPeerBoard.prototype.apply;
+    let parent: string | undefined;
+    const spy = vi.spyOn(ModelPeerBoard.prototype, "apply").mockImplementation(function (this: ModelPeerBoard, batches) {
+      apply.call(this, batches);
+      const split = this.operations.find(op => op.type === "split");
+      if (split && !parent) {
+        parent = split.candidateId;
+        this.conflicts.push({ candidateIds: [parent], operationIds: ["legacy"], proposals: [{ type: "change_severity", severity: "low", reason: "Local", round: 1, authorId: "legacy", operationId: "legacy", candidateId: parent, citedEvidenceIds: ["ev"] }], reason: "contradictory_severity" });
+      }
+    });
+    onTestFinished(() => { spy.mockRestore(); });
+    const { create, config, verificationInputs, requests } = await fixture({ structuralReview: true });
+    config.verification = { ...config.verification, maxQuestionsPerCall };
+    const result = await create().run(config);
+    expect(result.state).toBe("COMPLETED");
+    expect(parent).toBeDefined();
+    expect(requests.some(({ stage }) => stage === "verification-group")).toBe(maxQuestionsPerCall > 1);
+    expect(verificationInputs).toHaveLength(2);
+    for (const input of verificationInputs) expect(input.unresolvedPeerOperations).toMatchObject([{ candidateIds: [parent] }]);
   });
 
   it("carries typed structural edits and counter-evidence through verification and planning", async () => {

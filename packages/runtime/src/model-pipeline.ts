@@ -513,7 +513,8 @@ export class ModelAuditPipeline {
     // are asked together: no answer reads another's. The resolutions are applied in the conflicts' order once
     // the answers are in, and a conflict that shares a candidate with an earlier one waits for that outcome.
     // Observed live (P20 pilot): 13 conflicts asked one call at a time were 42 calls and 39 minutes.
-    let pending = [...board.conflicts];
+    // Resolve field disputes before proposals that would retire their source candidates.
+    let pending = [...board.conflicts].sort((a, b) => Number(a.reason === "overlapping_structural_edits") - Number(b.reason === "overlapping_structural_edits"));
     while (pending.length > 0) {
       const state = board.view();
       const { together, waiting } = independentConflicts(pending.filter((conflict) => conflict.candidateIds.every((id) => Object.hasOwn(state.candidates, id))));
@@ -548,7 +549,8 @@ export class ModelAuditPipeline {
         if (conflict === undefined) throw new Error("PEER_CONFLICT_ABSENT");
         const id = conflictId(conflict);
         for (const vote of votes) previousVotes.set(`${id}/${vote.reviewerId}`, vote);
-        const selection = agreedConflictResolution(votes, this.context.auditors, this.context.policy);
+        const agreed = agreedConflictResolution(votes, this.context.auditors, this.context.policy);
+        const selection = agreed !== null && board.blocksStructuralChoice(conflict, agreed) ? null : agreed;
         if (selection !== null) board.resolve(conflict, selection, round, votes);
         await this.context.store.publish(`peer-conflict-${round}-${id}`, { conflict, votes, selection, round });
       }
@@ -648,6 +650,8 @@ export class ModelAuditPipeline {
   async #askVerifier(scope: VerificationScope, items: readonly VerificationItem[], signal: AbortSignal): Promise<VerificationAnswers> {
     const context = this.context;
     const { candidateFindings, candidates, severityOf, operationConflicts } = scope;
+    // Stored boards can carry conflicts on retired ancestors. The projection tracks their operation IDs through every generation.
+    const conflictsFor = (id: string) => conflictsInvolving(operationConflicts, [id], candidates[id]?.unresolvedOperationIds).map(conflictOutline);
     const execution = this.#checksExecution();
     const executedChecks = new Map<string, Awaited<ReturnType<VerificationExecutor["execute"]>>>();
     const operations: VerificationIssueOperation[] = [];
@@ -715,7 +719,7 @@ export class ModelAuditPipeline {
       const window = wholeFiles ? undefined : windowFor(activityId, [request.candidateId], checker);
       return { activityId, modelProfileId: checker, signal, protocol: "targeted-verification", stage: "verification" as const, sourceScope: "cited" as const, ...(cacheLayout ? { cacheLayout: true } : {}), ...(window === undefined ? {} : { sourceWindow: window }),
         instruction: window === undefined ? VERIFICATION_INSTRUCTION : `${VERIFICATION_INSTRUCTION}${WINDOW_RULE}`, maximumOutputTokens: answerCeiling(checker),
-        input: { ...(relatedSource === undefined ? {} : { relatedSource }), request: presented.request, findings: presented.findings, executedChecks: executedChecks.get(request.candidateId), executionInterpretation, unresolvedPeerOperations: conflictsInvolving(operationConflicts, [request.candidateId]).map(conflictOutline), repository: this.repository() },
+        input: { ...(relatedSource === undefined ? {} : { relatedSource }), request: presented.request, findings: presented.findings, executedChecks: executedChecks.get(request.candidateId), executionInterpretation, unresolvedPeerOperations: conflictsFor(request.candidateId), repository: this.repository() },
         schema: { parse(value: unknown) {
           const parsed = modelVerificationResultSchema.parse(value);
           if (parsed.evidenceIds.some((id) => !known.has(id)) || parsed.outcome !== "STILL_NEEDS_VERIFICATION" && parsed.evidenceIds.length === 0) throw new Error("INVALID_VERIFICATION_EVIDENCE");
@@ -757,7 +761,7 @@ export class ModelAuditPipeline {
       const window = wholeFiles ? undefined : windowFor(activityId, ids, checker);
       return { activityId, modelProfileId: checker, signal, protocol: "targeted-verification", stage: "verification" as const, sourceScope: "cited" as const, maximumOutputTokens: answerCeiling(checker, requests.length), ...(regrouped ? { cacheLayout: true } : {}), ...(window === undefined ? {} : { sourceWindow: window }),
         instruction: `Answer each of the verification questions supplied, one answer per candidateId, using the source, including control flow and counterexamples. The questions are asked together because their claims cite the same files; judge every claim on its own, from its own question, findings and evidence: one claim's answer settles nothing about another's. A finding says where a defect is, what triggers it and what goes wrong; judge that against the code, and treat a candidate's title as a label only. An exact quotation alone does not prove a defect. The source supplied is only the files the claims cite: read whatever else an answer depends on (a helper the cited code calls, a caller, a test) with the source tools before you answer. Answer STILL_NEEDS_VERIFICATION when an answer depends on what the source cannot show, such as runtime behaviour, configuration or code outside the repository: that answer is expected, not a failure. Cite only the evidence IDs supplied with that claim's own question. For each answer: ${VERIFICATION_REASON_RULE}${regrouped ? " A claim left without exactly one answer of its own is asked again by itself, so leave none out and repeat none." : ""}${window === undefined ? "" : WINDOW_RULE}`,
-        input: { questions: presented.map(({ request, findings }) => { const related = relatedBeyond(request.candidateId); return { ...(related === undefined ? {} : { relatedSource: related }), request, findings, executedChecks: executedChecks.get(request.candidateId), unresolvedPeerOperations: conflictsInvolving(operationConflicts, [request.candidateId]).map(conflictOutline) }; }),
+        input: { questions: presented.map(({ request, findings }) => { const related = relatedBeyond(request.candidateId); return { ...(related === undefined ? {} : { relatedSource: related }), request, findings, executedChecks: executedChecks.get(request.candidateId), unresolvedPeerOperations: conflictsFor(request.candidateId) }; }),
           executionInterpretation, repository: this.repository() },
         schema: { parse(value: unknown): readonly GroupedAnswer<GroupAnswer>[] {
           const { answers } = modelVerificationGroupResultSchema.parse(value);

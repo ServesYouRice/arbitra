@@ -27,7 +27,7 @@ export class ModelPeerBoard {
   }
 
   apply(batches: readonly PeerOperationBatch[]): void {
-    const adjudication = adjudicatePeerOperations(batches.flatMap(({ operations }) => operations));
+    const adjudication = adjudicatePeerOperations(batches.flatMap(({ operations }) => operations), this.conflicts);
     const incoming = adjudication.accepted;
     // Reviews are independent against the pre-round board. Apply their evidence and
     // votes before retiring a source via a structural operation from another review.
@@ -67,6 +67,13 @@ export class ModelPeerBoard {
     this.conflicts.push(...adjudication.conflicts);
   }
 
+  blocksStructuralChoice(conflict: PeerOperationConflict, selection: string): boolean {
+    const proposal = conflict.proposals.find(op => op.operationId === selection);
+    if (proposal?.type !== "merge" && proposal?.type !== "split") return false;
+    const sources = proposal.type === "merge" ? proposal.sourceCandidateIds : [proposal.candidateId];
+    return this.conflicts.some(other => other !== conflict && other.candidateIds.some(id => sources.includes(id)));
+  }
+
   resolve(conflict: PeerOperationConflict, selection: string, round: number, votes: readonly ConflictResolutionVote[]): void {
     const index = this.conflicts.indexOf(conflict);
     if (index < 0) throw new Error("UNKNOWN_BOARD_CONFLICT");
@@ -75,6 +82,7 @@ export class ModelPeerBoard {
     if (selection !== "retain_original") {
       const proposal = conflict.proposals.find(({ operationId }) => operationId === selection);
       if (proposal === undefined) throw new Error("UNKNOWN_BOARD_CONFLICT_PROPOSAL");
+      if (this.blocksStructuralChoice(conflict, selection)) throw new Error("UNRESOLVED_SOURCE_CONFLICT");
       const operation = { ...proposal, operationId: `resolution:${conflictId(conflict)}:${round}`, authorId: "peer-resolution", round };
       projectBoard([...this.operations, operation]);
       this.operations.push(operation);
