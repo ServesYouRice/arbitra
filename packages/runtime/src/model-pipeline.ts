@@ -1104,7 +1104,13 @@ export class ModelAuditPipeline {
         },
         verifyGroup: async (requests) => {
           const answers = await askTogether(requests);
-          return Promise.all(answers.map((answer, index) => { const request = requests[index]; return request === undefined ? answer : settled(request, answer); }));
+          // Each group already occupies one parallel worker. Keep its follow-up calls in that slot.
+          const outcomes: ModelVerificationResponse[] = [];
+          for (const [index, answer] of answers.entries()) {
+            const request = requests[index];
+            outcomes.push(request === undefined ? answer : await settled(request, answer));
+          }
+          return outcomes;
         },
       },
     });

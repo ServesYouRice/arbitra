@@ -2449,6 +2449,27 @@ describe("composed model audits", () => {
     expect(ranking.map(({ candidateId }) => candidateId)).toEqual(ranking.map(({ candidateId }) => candidateId).sort((a, b) => a.localeCompare(b)));
   });
 
+  it.each([1, 2])("keeps second opinions within the outer verification workers at parallelism %i", async limit => {
+    const { create, config, verificationInputs, verificationFlight } = await fixture({
+      largePeerContext: true, verificationByPlace: true, holdingPlaces: [], severeRejection: "REJECTED",
+    });
+    (config.workflow["modelExecution"] as { maximumParallelCalls?: number }).maximumParallelCalls = limit;
+    const core = create();
+    const result = await core.run({ ...config, verification: { ...config.verification, maxQuestionsPerCall: 2, secondOpinion: "severe_rejections", maxModelQuestionsPerRound: 8 } });
+    expect(result.state).toBe("COMPLETED");
+    const artifacts = await core.artifacts(result.runId);
+    const read = async <T>(kind: string) => JSON.parse((await core.artifact(result.runId, artifacts.find(artifact => artifact.kind === kind)?.artifactId ?? "") as { content: string }).content) as T;
+    const groups = await read<{ candidateIds: string[] }[]>("verification-groups");
+    expect(groups.map(group => group.candidateIds.length)).toEqual([2, 2]);
+    const opinions = verificationInputs.filter(input => input.request === undefined).map(input => input.candidateId);
+    expect(opinions).toHaveLength(4);
+    expect(verificationFlight.most).toBeLessThanOrEqual(limit);
+    for (const { candidateIds } of groups) expect(opinions.filter(id => candidateIds.includes(id))).toEqual(candidateIds);
+    const results = await read<{ candidateId: string; result: string }[]>("verification-results");
+    expect(results.map(entry => entry.candidateId)).toEqual((await read<{ candidateId: string }[]>("verification-operations")).map(entry => entry.candidateId));
+    expect(results.map(entry => entry.result)).toEqual(Array(4).fill("REJECTED"));
+  });
+
   it.each(["group", "single", "unlimited"] as const)("accounts for each first question in the question allowance: %s", async mode => {
     const { create, config, verificationInputs } = await fixture(mode === "group"
       ? { ambiguousClustering: true, verificationByPlace: true, placeBesideMerge: true }
