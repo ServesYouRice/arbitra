@@ -13,9 +13,9 @@ import type { RequirementsContract } from "@arbitra/workflow/nodes/requirements/
 export function traceablePlanSchema(mode: "audit" | "feature" | "testing", requirements: RequirementsContract | null, acceptedIssueIds: readonly string[] = []): { parse(value: unknown): PlanIR } {
   return { parse(value: unknown): PlanIR {
     const plan = withSharedWritesOrdered(planIRSchema.parse(withoutSelfReferences(value)));
-    // The rendered Feature/Testing handoff requires TASK-001 style IDs (observed live: a Feature plan used
-    // TASK-1 and failed only at rendering, after planning was spent).
-    const invalidIds = mode === "audit" ? [] : plan.tasks.map(({ id }) => id).filter((id) => !/^TASK-[0-9]{3}$/u.test(id));
+    // Final handoffs require three digits. Section-local IDs are checked separately and renumbered.
+    // Larger audit plans exceed this numbering scheme and retain their existing behavior.
+    const invalidIds = mode === "audit" && plan.tasks.length > 999 ? [] : plan.tasks.map(({ id }) => id).filter((id) => !/^TASK-[0-9]{3}$/u.test(id));
     if (invalidIds.length > 0) throw new Error(`PLAN_TASK_ID_INVALID: task IDs must look like TASK-001, TASK-002, ...; found ${invalidIds.slice(0, 10).join(", ")}`);
     const diagnostics = [...validateTraceability(plan, [...acceptedIssueIds].sort()), ...(mode === "audit" || requirements === null ? [] : validateRequirementsPlanTraceability(requirements, plan, mode))];
     if (diagnostics.length > 0) throw new PlannerTraceabilityError(diagnostics);
