@@ -67,6 +67,28 @@ describe("a run whose model switched route", () => {
     expect(await within(await screen.findByRole("region", { name: "now" })).findByText(/\$142 of \$150 remaining \(Opus 5\.5\), with up to \$8\.00 held/u)).toBeTruthy();
   });
 
+  it.each([
+    ["legacy", { spentUsd: { "auditor-a": 2 } }, "8.00", "2.00"],
+    ["uncertain", { uncertainUsd: { "auditor-a": 1 } }, "9.00", "0.00"],
+    ["reserved", { reservedUsd: { "auditor-a": 3 } }, "7.00", null],
+    ["combined", { spentUsd: { "auditor-a": 2 }, uncertainUsd: { "auditor-a": 1 }, reservedUsd: { "auditor-a": 3, other: 7 } }, "4.00", "2.00"],
+    ["over", { spentUsd: { "auditor-a": 11 } }, "0.00", "11.00"],
+    ["malformed", { spentUsd: { "auditor-a": "2" }, uncertainUsd: { "auditor-a": false }, reservedUsd: { "auditor-a": 3 } }, "7.00", null],
+  ] as const)("shows remaining dollars separately from spend for %s records", async (_, amounts, left, spent) => {
+    stubBrowser(); eventStream();
+    const configuration = { ...CONFIGURATION, workflow: { modelExecution: { ...CONFIGURATION.workflow.modelExecution, maximumCostUsd: { "auditor-a": 10 } } } };
+    stubControlPlane({ "GET /runs/run-1": resource({ state: "DISCOVERY_RUNNING", resumable: true }),
+      "GET /runs/run-1/overview": modelOverview({ state: "DISCOVERY_RUNNING", gate: null, live: true, configuration }),
+      "GET /runs/run-1/progress": discoveryProgress(), "GET /runs/run-1/traces*": EMPTY_TRACES,
+      ...artifactRoutes("run-1", { "model-routes": { ...ROUTES, spentUsd: {}, ...amounts } }) });
+    visit("?run=run-1");
+    render(<App />);
+    const now = within(await screen.findByRole("region", { name: "now" }));
+    await now.findByText(text => text.includes(`$${left} of $10.00 remaining (Opus 5.5)`));
+    if (spent === null) expect(now.queryByText(/through API keys/u)).toBeNull();
+    else expect(now.getByText(text => text.includes(`$${spent} through API keys`))).toBeTruthy();
+  });
+
   it("says each optional step that did not wait for a model out of its allowance, beside the switches", async () => {
     // Observed live (November 11, 2026): one second opinion waited 3 h 04 on Codex's five-hour window.
     stubBrowser(); const stream = eventStream();

@@ -234,15 +234,18 @@ export function RouteNotes({ events, overview, excludeOpenWaits = false }: { rea
 /** What the run's priced API profiles have spent, may have been charged and hold (the `model-routes` artifact); `spend` is null before any has spent. */
 interface RouteRecord extends DollarRecord { readonly pricesAsOf?: string; readonly unpricedCalls?: Readonly<Record<string, number>> }
 interface ApiSpend { readonly total: number; readonly byProfile: readonly (readonly [string, number])[]; readonly pricesAsOf: string | null; readonly unpriced: number; readonly uncertain: number }
-const NOTHING_RECORDED: RouteRecord = Object.freeze({});
+function dollarAmounts(amounts: Readonly<Record<string, number>> | undefined): Record<string, number> {
+  return Object.fromEntries(Object.entries(amounts ?? {}).filter(([, usd]) => Number.isFinite(usd)));
+}
 /** `uncertain`: dollars that may have been charged and are not known (model-routes.ts), each call at the most it could cost. */
 function useApiSpend(runId: string, artifacts: readonly ArtifactDescriptor[] | null, refreshKey: unknown): { readonly spend: ApiSpend | null; readonly recorded: DollarRecord } {
   const { artifacts: api } = useApis();
   const present = artifacts === null || artifacts.some(({ kind }) => kind === "model-routes");
   const routes = useRunArtifact<RouteRecord>(api, present ? runId : null, "model-routes", refreshKey).value;
-  const recorded = routes ?? NOTHING_RECORDED;
-  const byProfile = Object.entries(routes?.spentUsd ?? {}).filter(([, usd]) => typeof usd === "number" && usd > 0);
-  const uncertain = Object.values(routes?.uncertainUsd ?? {}).reduce((sum, usd) => sum + (typeof usd === "number" ? usd : 0), 0);
+  // Historical artifacts can contain malformed amounts. Filter before using the shared cap arithmetic.
+  const recorded = { spentUsd: dollarAmounts(routes?.spentUsd), uncertainUsd: dollarAmounts(routes?.uncertainUsd), reservedUsd: dollarAmounts(routes?.reservedUsd) };
+  const byProfile = Object.entries(recorded.spentUsd).filter(([, usd]) => usd > 0);
+  const uncertain = Object.values(recorded.uncertainUsd).reduce((sum, usd) => sum + usd, 0);
   if (byProfile.length === 0 && uncertain <= 0) return { spend: null, recorded };
   return { recorded, spend: { total: byProfile.reduce((sum, [, usd]) => sum + usd, 0), byProfile, pricesAsOf: routes?.pricesAsOf ?? null, unpriced: Object.values(routes?.unpricedCalls ?? {}).reduce((sum, count) => sum + count, 0), uncertain } };
 }
