@@ -1,7 +1,7 @@
 import { testingBinding } from "./testing-binding.js";
 import { createHash, randomUUID } from "node:crypto";
 import { fileContent } from "./repository.js";
-import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, open, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { canonicalJson } from "@arbitra/core/config/config-store.js";
@@ -264,6 +264,29 @@ async function pinInput(store: RunStore, kind: string, binding: string, matches:
   return { ...pinned, ref: descriptor.ref.relativePath };
 }
 
+/** Read no more than one byte beyond the allowance, even if the file grows after lstat. */
+async function readScratchFile(work: string, path: string, size: number, limit: number): Promise<Buffer> {
+  if (size > limit) throw new Error(`NATIVE_HARNESS_WRITE_SIZE_LIMIT:${path}`);
+  const file = await open(join(work, path), "r");
+  try {
+    const stats = await file.stat();
+    if (!stats.isFile() || stats.nlink !== 1) throw new Error(`NATIVE_HARNESS_UNSUPPORTED_FILE:${path}`);
+    let buffer = Buffer.allocUnsafe(size + 1);
+    let offset = 0;
+    for (;;) {
+      const { bytesRead } = await file.read(buffer, offset, buffer.length - offset, null);
+      if (bytesRead === 0) return buffer.subarray(0, offset);
+      offset += bytesRead;
+      if (offset > limit) throw new Error(`NATIVE_HARNESS_WRITE_SIZE_LIMIT:${path}`);
+      if (offset === buffer.length) {
+        const larger = Buffer.allocUnsafe(limit + 1);
+        buffer.copy(larger);
+        buffer = larger;
+      }
+    }
+  } finally { await file.close(); }
+}
+
 /** Changes relative to the seeded copy. Anything the lease does not cover rejects the whole run. */
 async function collectChanges(work: string, pinned: PinnedNativeInput, lease: WriteLease, partitions: WritePartitions): Promise<NativeChange[]> {
   const seeded = new Map(pinned.files.map((file) => [file.path, file]));
@@ -277,8 +300,11 @@ async function collectChanges(work: string, pinned: PinnedNativeInput, lease: Wr
       if (stats.isDirectory()) { await walk(path); continue; }
       if (!stats.isFile() || stats.nlink !== 1) throw new Error(`NATIVE_HARNESS_UNSUPPORTED_FILE:${path}`);
       seen.add(path);
-      const content = await readFile(join(work, path));
       const original = seeded.get(path);
+      const remaining = Math.min(MAX_FILE_BYTES, MAX_SCRATCH_BYTES - bytes);
+      // A baseline-sized file may be unchanged and therefore free of the changed-byte limit.
+      const sameSize = original !== undefined && Buffer.byteLength(original.content) === stats.size;
+      const content = await readScratchFile(work, path, stats.size, sameSize ? stats.size : remaining);
       if (original !== undefined && Buffer.from(original.content).equals(content)) continue;
       bytes += content.length;
       if (content.length > MAX_FILE_BYTES || bytes > MAX_SCRATCH_BYTES) throw new Error(`NATIVE_HARNESS_WRITE_SIZE_LIMIT:${path}`);

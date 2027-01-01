@@ -1,7 +1,8 @@
-import { access, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readdir, readFile, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { runNativeProcess } from "@arbitra/harness/native/process.js";
 import { processTerminated, writeStandInExecutable, type StandInScenario } from "@arbitra/harness/native/stand-in.js";
 import { loadActivityTraces } from "@arbitra/persistence/trace.js";
 import { runConfigSchema, type RunConfig } from "@arbitra/schemas/config.js";
@@ -20,6 +21,29 @@ import { TestingWorkspace } from "../src/testing-workspace.js";
 import { TestingWorktree, type TestingWorktreeHandle } from "../src/testing-worktree.js";
 import { featureFixture } from "./feature-fixture.js";
 
+const watchRead = vi.hoisted(() => ({ path: "", whole: 0, opened: 0, grow: false }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...fs,
+    readFile: (path: string, options: never) => {
+      if (path === watchRead.path) watchRead.whole++;
+      return fs.readFile(path, options);
+    },
+    open: (path: string, flags: string, mode: number) => {
+      if (path === watchRead.path) watchRead.opened++;
+      return fs.open(path, flags, mode);
+    },
+    lstat: async (path: string, options: never) => {
+      const stats = await fs.lstat(path, options);
+      if (path === watchRead.path && watchRead.grow) {
+        watchRead.grow = false;
+        await fs.truncate(path, 512 * 1024 + 1);
+      }
+      return stats;
+    },
+  };
+});
+
 const roots: string[] = []; const handles: TestingWorktreeHandle[] = [];
 afterEach(async () => {
   await Promise.all([...new Map(handles.splice(0).map((handle) => [handle.directory, handle])).values()].map((handle) => TestingWorktree.recover(handle)));
@@ -32,7 +56,7 @@ const written = "test('session', () => {});\n";
 /** libuv's `required_vars` (src/win/process.c), less PATH, TEMP and USERPROFILE, which arbitra sets itself. */
 const PLATFORM_ADDED_VARIABLES = ["__CF_USER_TEXT_ENCODING", ...(process.platform === "win32" ? ["HOMEDRIVE", "HOMEPATH", "LOGONSERVER", "SYSTEMDRIVE", "SYSTEMROOT", "USERDOMAIN", "USERNAME", "WINDIR"] : [])];
 
-async function fixture(scenario: StandInScenario) {
+async function fixture(scenario: StandInScenario, paths = ["session.test.ts"]) {
   const root = await mkdtemp(join(tmpdir(), "native-writer-")); roots.push(root);
   const f = await featureFixture(root);
   // A project instruction file the native harness must never see as instructions.
@@ -44,9 +68,9 @@ async function fixture(scenario: StandInScenario) {
   const executable = await writeStandInExecutable(bin, { reportFile: report, ...scenario });
   const host: NativeWriterHost = { environment: { PATH: process.env["PATH"], ARBITRA_CLAUDE_CODE_EXECUTABLE: executable, FIXTURE_NATIVE_KEY: "native-credential", AWS_SECRET_ACCESS_KEY: "host-secret" } };
   const create = async () => {
-    const partitions = new WritePartitions([{ id: "tests", paths: ["session.test.ts"] }]);
+    const partitions = new WritePartitions([{ id: "tests", paths }]);
     const workspace = new TestingWorkspace(store, partitions); handles.push(await workspace.prepare(snapshot, signal()));
-    const lease = partitions.acquire({ taskId: "TASK-001", partitionId: "tests", paths: ["session.test.ts"] });
+    const lease = partitions.acquire({ taskId: "TASK-001", partitionId: "tests", paths });
     return { partitions, workspace, lease };
   };
   const plan = planIRSchema.parse(JSON.parse(await readFile(new URL("../../schemas/test/golden/plan-ir.valid.json", import.meta.url), "utf8")));
@@ -241,6 +265,33 @@ describe("native Testing writer", () => {
       expect((JSON.parse(await readFile(f.report, "utf8")) as { files: string[] }).files).not.toContain("session.test.ts");
       expect(await restarted.workspace.verificationInput(f.task.id)).toEqual(before);
     }
+  });
+
+  it.each(["oversized", "batch", "growing", "exact"] as const)("bounds native scratch reads: %s", async mode => {
+    const limit = 512 * 1024;
+    const paths = mode === "batch" ? Array.from({ length: 65 }, (_, i) => `file-${100 + i}.ts`) : ["session.test.ts"];
+    const last = paths.at(-1) ?? "";
+    const f = await fixture({ steps: [] }, paths);
+    const host: NativeWriterHost = { ...f.host, processes: { async run(request) {
+      const outcome = await runNativeProcess(request);
+      if (request.arguments.includes("-p")) {
+        for (const path of paths) {
+          const target = join(request.cwd, path);
+          if (mode === "exact") await writeFile(target, "é\n ".repeat(limit / 4));
+          else {
+            await writeFile(target, "");
+            await truncate(target, mode === "oversized" ? limit + 1 : mode === "growing" || path === last ? 1 : limit);
+          }
+        }
+        Object.assign(watchRead, { path: join(request.cwd, last), whole: 0, opened: 0, grow: mode === "growing" });
+      }
+      return outcome;
+    } } };
+    const result = await f.invoke(f, { host });
+    expect(result.limitations).toEqual(mode === "exact" ? [] : [`native_harness_failure:NATIVE_HARNESS_WRITE_SIZE_LIMIT:${last}`]);
+    expect(watchRead.whole).toBe(0);
+    expect(watchRead.opened).toBe(mode === "oversized" || mode === "batch" ? 0 : 1);
+    expect((await f.workspace.verificationInput(f.task.id)).writes).toHaveLength(mode === "exact" ? 1 : 0);
   });
 
   it("retains the reservation estimate for a missing cache bucket", async () => {
