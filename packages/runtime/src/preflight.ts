@@ -274,7 +274,7 @@ function auditStageProfiles(config: RunConfig, graph: RunnerGraph, execution: Pr
   if (execution.maximumClusteringPairs !== 0) pairs.push(["clustering", mergerProfile(roles)]);
   pairs.push(["verification", roles.verifier], ["planner", roles.planner]);
   if (roles.mediumVerifier !== undefined) pairs.push(["verification", roles.mediumVerifier]);
-  const second = config.verification["secondOpinion"] === "severe_rejections" ? secondOpinionProfile(roles, auditors).profile : undefined;
+  const second = config.verification["secondOpinion"] === "severe_rejections" ? secondOpinionProfile(roles, auditors, config.models).profile : undefined;
   if (second !== undefined) pairs.push(["secondOpinion", second]);
   if (graph.nodes.some(({ id }) => id === "critic")) {
     if (roles.critic !== undefined) pairs.push(["critic", roles.critic]);
@@ -307,7 +307,7 @@ function auditDiagnostics(config: RunConfig, graph: RunnerGraph | undefined, exe
     diagnostics.push(error("MODEL_VARIANT_SEARCHER_PROFILE_REQUIRED", "workflow.modelExecution.roles.variantSearcher", "workflow.variantSearch is on, so a model looks for the confirmed issues' variants. Set roles.variantSearcher to a configured profile (New run uses Gemini 3.8 Flash when Gemini is a finder, else Sonnet 5.5), or set workflow.variantSearch to false."));
   }
   if (roles !== undefined && config.verification["secondOpinion"] === "severe_rejections") {
-    const second = secondOpinionProfile(roles, auditors);
+    const second = secondOpinionProfile(roles, auditors, config.models);
     if (second.profile === undefined) diagnostics.push(warning("MODEL_SECOND_OPINION_UNAVAILABLE", "verification.secondOpinion",
       `Second opinion unavailable: ${second.unavailable}. Severe rejections requiring another opinion will stay open. Choose a different model for the second opinion.`));
   }

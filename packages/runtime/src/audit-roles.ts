@@ -4,9 +4,13 @@ import type { ProviderExecution } from "@arbitra/schemas/provider-execution.js";
 export type AuditRoles = NonNullable<ProviderExecution["roles"]>;
 
 /** Who answers a severe rejection a second time: the configured role, else the critic, else another auditor. */
-export function secondOpinionProfile(roles: AuditRoles, auditorIds: readonly string[]): { profile: string } | { profile: undefined; unavailable: string } {
+export function secondOpinionProfile(roles: AuditRoles, auditorIds: readonly string[], models: Readonly<Record<string, Pick<ModelProfile, "provider" | "transport">>>): { profile: string } | { profile: undefined; unavailable: string } {
   const { verifier } = roles;
-  const chosen = roles.secondOpinion ?? (roles.critic !== undefined && roles.critic !== verifier ? roles.critic : auditorIds.find((id) => id !== verifier));
+  const chosen = roles.secondOpinion ?? [roles.critic, ...auditorIds].find(id => {
+    if (id === undefined || id === verifier || !Object.hasOwn(models, id)) return false;
+    const model = models[id];
+    return model !== undefined && !isGemini(model);
+  });
   if (chosen === verifier) return { profile: undefined, unavailable: "the selected second model is the verifier itself" };
   if (chosen === undefined) return { profile: undefined, unavailable: "no second model is available besides the verifier" };
   return { profile: chosen };
@@ -44,5 +48,5 @@ export function answerCheckerProfile(roles: AuditRoles, auditorIds: readonly str
   const planner = profile(roles.planner)?.provider;
   const other = (id: string | undefined): id is string => { const model = profile(id); return model !== undefined && model.provider !== planner; };
   if (roles.answerChecker !== undefined) return other(roles.answerChecker) ? roles.answerChecker : undefined;
-  return [roles.critic, secondOpinionProfile(roles, auditorIds).profile, ...auditorIds].find((id): id is string => { const model = profile(id); return model !== undefined && other(id) && !isGemini(model); });
+  return [roles.critic, secondOpinionProfile(roles, auditorIds, models).profile, ...auditorIds].find((id): id is string => { const model = profile(id); return model !== undefined && other(id) && !isGemini(model); });
 }

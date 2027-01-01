@@ -1666,7 +1666,7 @@ export class ModelAuditPipeline {
     if (record.length > 0) await this.context.store.publish("severity-restored", { minimumSeverity: minimum, issues: record });
     return restored;
   }
-  #secondOpinionProfile() { return secondOpinionProfile(this.#roles, this.#reviewers().map(({ auditorId }) => auditorId)); }
+  #secondOpinionProfile() { return secondOpinionProfile(this.#roles, this.#reviewers().map(({ auditorId }) => auditorId), this.config.models); }
   #answerCheckSetting() { return answerCheckSetting(this.config, this.#roles, this.#reviewers().map(({ auditorId }) => auditorId)); }
   /** The finders the run goes on with: all of them but those left out. */
   #reviewers(): readonly AuditContext["auditors"][number][] { return this.context.auditors.filter(({ auditorId }) => !this.#leftOut.has(auditorId)); }

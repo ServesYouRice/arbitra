@@ -1,3 +1,5 @@
+import { secondOpinionProfile } from "../src/audit-roles.js";
+import { configurationDiagnostics } from "../src/preflight.js";
 import { RunStore } from "../src/run-store.js";
 import { outputLimitKind } from "../src/context-budget.js";
 import { ModelPeerBoard } from "../src/model-peer-board.js";
@@ -64,7 +66,9 @@ async function fixture(options: { secondFile?: boolean; supplements?: boolean; r
   const config = runConfigSchema.parse({ ...example, auditDepth: options.depth ?? "deep", maxConsensusRounds: 2, models: Object.fromEntries(ids.map((id, index) => [id, { ...template, provider: providers[index], transport: transports[index], independenceGroup: id, modelId: id }])),
     workflow: { preset: "audit-deep", critic: true, modelExecution: {
       endpoints: ids.map((id, index) => ({ id, providerId: providers[index], transport: transports[index], endpoint: `https://${id}.example/v1`, apiKeyEnvVar: "FIXTURE_KEY" })),
-      modelEndpoints: Object.fromEntries(ids.map((id) => [id, id])), roles: { planner: "auditor-a", verifier: "auditor-b", critic: "auditor-c" },
+      modelEndpoints: Object.fromEntries(ids.map((id) => [id, id])), roles: { planner: "auditor-a", verifier: "auditor-b", critic: "auditor-c",
+        // Severe-rejection fixtures script a particular second model, including its fallback and quota.
+        ...(options.severeRejection === undefined ? {} : { secondOpinion: "auditor-c" }) },
       maximumClusteringPairs: manyIssues ? 0 : 20, maximumOutputTokens: 2_000, maximumTokens: manyIssues || options.largeCriticContext === true && options.revision !== undefined ? 20_000_000 : 1_000_000, timeoutMs: 30_000, maximumRetries: 0,
       rateLimits: Object.fromEntries(providers.map((id) => [id, { rpm: 1000, tpm: 10_000_000, maxConcurrent: 4 }])),
     } },
@@ -1979,6 +1983,36 @@ describe("composed model audits", () => {
     } else {
       expect(verificationInputs).toHaveLength(0);
       expect(artifacts.some(({ kind }) => kind === "severity-restored")).toBe(false);
+    }
+  });
+
+  it.each(["automatic", "only", "explicit"])("selects a Gemini second opinion only by explicit choice (%s)", async mode => {
+    const { create, config, requests } = await fixture({ severeRejection: "REJECTED" });
+    const execution = config.workflow["modelExecution"] as { roles: { verifier: string; critic: string; planner: string; secondOpinion?: string }; endpoints: { id: string; providerId: string }[] };
+    if (mode === "explicit") execution.roles.secondOpinion = "auditor-c";
+    else delete execution.roles.secondOpinion;
+    if (mode === "only") {
+      const first = config.models["auditor-a"];
+      const endpoint = execution.endpoints.find(item => item.id === "auditor-a");
+      if (!first || !endpoint) throw new Error("FIXTURE_PROFILE_ABSENT");
+      config.models["auditor-a"] = { ...first, provider: "google" };
+      endpoint.providerId = "google";
+    }
+    const chosen = mode === "only" ? undefined : mode === "explicit" ? "auditor-c" : "auditor-a";
+    const selection = secondOpinionProfile(execution.roles, ["auditor-c", "auditor-a", "auditor-b"], config.models);
+    expect.soft(selection.profile).toBe(chosen);
+    const run = { ...config, verification: { ...config.verification, secondOpinion: "severe_rejections" } };
+    expect.soft(configurationDiagnostics(run).some(({ code }) => code === "MODEL_SECOND_OPINION_UNAVAILABLE")).toBe(mode === "only");
+    const core = create();
+    const result = await core.run(run);
+    expect(result.state).toBe("COMPLETED");
+    const calls = requests.filter(({ stage }) => stage === "verification");
+    expect(calls).toHaveLength(chosen === undefined ? 1 : 2);
+    if (chosen !== undefined) expect(calls[1]?.url).toContain(chosen);
+    else {
+      const artifact = (await core.artifacts(result.runId)).find(({ kind }) => kind === "canonical-issues");
+      const record = await core.artifact(result.runId, artifact?.artifactId ?? "") as { content: string };
+      expect(JSON.parse(record.content)).toMatchObject({ issues: [{ verificationOutcome: "STILL_NEEDS_VERIFICATION" }] });
     }
   });
 
