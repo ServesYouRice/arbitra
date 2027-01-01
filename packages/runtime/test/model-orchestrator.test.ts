@@ -1724,6 +1724,16 @@ describe("composed model audits", () => {
     expect(value.issues.every(({ counterEvidence, verificationSupplements }) => counterEvidence.length === 1 && verificationSupplements.includes("Exercise both branches."))).toBe(true);
   });
 
+  it("asks both other auditors about a low-risk sole finding", async () => {
+    const { create, config, requests } = await fixture({ lowRisk: true, soleFinder: "auditor-a" });
+    const core = create();
+    const result = await core.run(runConfigSchema.parse({ ...config, consensusPolicy: "risk_weighted", maxConsensusRounds: 1 }));
+    expect(result.state).toBe("COMPLETED");
+    const reviews = requests.filter(entry => entry.stage === "review");
+    expect(reviews).toHaveLength(2);
+    expect(reviews.every(entry => !entry.url.includes("auditor-a"))).toBe(true);
+  });
+
   it("dispatches low-risk reviews according to policy and records selection provenance", async () => {
     for (const [consensusPolicy, count] of [["full", 3], ["risk_weighted", 2], ["minimal", 0]] as const) {
       const { create, config, requests } = await fixture({ lowRisk: true });

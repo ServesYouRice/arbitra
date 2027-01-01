@@ -16,8 +16,21 @@ export async function peerReviewRound(board: ConsensusBoard, policy: ConsensusPo
   const createdIds = new Set<string>();
   const reviewerOrder = dependencies.rng.forActivity(`peer-review:${round}:reviewers`).shuffle([...dependencies.auditors]);
   const prepared = reviewerOrder.map((reviewer, reviewerIndex) => {
-    const rng = dependencies.rng.forActivity(`peer-review:${round}:${reviewer.auditorId}`); const selected = allCandidates.flatMap((candidate) => { const reason = selectionReason(candidate, policy, round, reviewerIndex, dependencies.auditors.length); return reason === null ? [] : [{ candidate, reason }]; });
-    const views = rng.shuffle(selected.map(({ candidate }) => view(candidate, reviewer.auditorId, rng))).filter(({ peerSources }) => peerSources.length > 0); const reasons = Object.fromEntries(selected.filter(({ candidate }) => views.some(({ candidateId }) => candidateId === candidate.candidateId)).map(({ candidate, reason }) => [candidate.candidateId, reason]));
+    const rng = dependencies.rng.forActivity(`peer-review:${round}:${reviewer.auditorId}`);
+    const selected = allCandidates.flatMap(candidate => {
+      const reason = selectionReason(candidate, policy, round, reviewerIndex, reviewerOrder);
+      return reason === null ? [] : [{ candidate, reason }];
+    });
+    // Preserve existing presentation draws, including empty views filtered after shuffling.
+    // A replacement for an ineligible reviewer uses its own stream.
+    const extra = (item: typeof selected[number]) => item.reason === "risk_weighted_quorum" && reviewerIndex >= policy.quorum;
+    const views = rng.shuffle(selected.filter(item => !extra(item)).map(({ candidate }) => view(candidate, reviewer.auditorId, rng))).filter(({ peerSources }) => peerSources.length > 0);
+    const replacements = selected.filter(extra);
+    if (replacements.length > 0) {
+      const refill = dependencies.rng.forActivity(`peer-review:${round}:${reviewer.auditorId}:refill`);
+      views.push(...refill.shuffle(replacements.map(({ candidate }) => view(candidate, reviewer.auditorId, refill))));
+    }
+    const reasons = Object.fromEntries(selected.filter(({ candidate }) => views.some(({ candidateId }) => candidateId === candidate.candidateId)).map(({ candidate, reason }) => [candidate.candidateId, reason]));
     const request = Object.freeze({ reviewerId: reviewer.auditorId, round, candidates: Object.freeze(views), instruction: "return_typed_issue_operations_with_evidence_ids" as const });
     const presented = new Map(selected.filter(({ candidate }) => views.some(({ candidateId }) => candidateId === candidate.candidateId)).map(({ candidate }) => [candidate.candidateId, candidate]));
     return { reviewer, views, reasons, request, presented };
@@ -58,7 +71,11 @@ export async function runPeerReview(initialBoard: ConsensusBoard, dependencies: 
   return Object.freeze({ board, consensus, operations: Object.freeze(operations), dispatches: Object.freeze(dispatches), rounds: maximumRounds });
 }
 
-function selectionReason(candidate: ConsensusCandidate, policy: ConsensusPolicy, round: number, reviewerIndex: number, auditorCount: number): string | null {
+export function canReview(candidate: ConsensusCandidate, reviewerId: string): boolean {
+  return peerClaims(candidate, reviewerId).length > 0;
+}
+
+function selectionReason(candidate: ConsensusCandidate, policy: ConsensusPolicy, round: number, reviewerIndex: number, reviewerOrder: readonly ConsensusAuditor[]): string | null {
   const dispositions = new Set(candidate.votes.map(({ disposition }) => disposition)); const disputed = dispositions.size > 1 || dispositions.has("needs_verification") || candidate.counterEvidence.length > 0 || (candidate.objections ?? []).some(({ resolvedBy }) => resolvedBy === null); const unresolved = candidate.status === "open" || candidate.status === "needs_verification";
   if (round === 2 && !(candidate.lastChangedRound >= 1 || disputed)) return null;
   if (round === 3 && !unresolved) return null;
@@ -66,7 +83,11 @@ function selectionReason(candidate: ConsensusCandidate, policy: ConsensusPolicy,
   if (policy.name === "full") return "full_policy";
   if (policy.name === "minimal") return disputed || isHighRisk(candidate) || (candidate.claimFindingIds ?? candidate.sourceFindingIds).length === 1 || candidate.lowConfidence === true ? "minimal_risk_or_dispute" : null;
   if (isHighRisk(candidate)) return "risk_weighted_all_auditors";
-  return reviewerIndex < Math.min(policy.quorum, auditorCount) ? "risk_weighted_quorum" : null;
+  if (reviewerIndex < policy.quorum) return "risk_weighted_quorum";
+  const reviewer = reviewerOrder[reviewerIndex];
+  if (reviewer === undefined || !canReview(candidate, reviewer.auditorId)) return null;
+  const eligibleBefore = reviewerOrder.slice(0, reviewerIndex).filter(peer => canReview(candidate, peer.auditorId)).length;
+  return eligibleBefore < policy.quorum ? "risk_weighted_quorum" : null;
 }
 function view(candidate: ConsensusCandidate, reviewerId: string, rng: ReviewRng): ReviewCandidateView {
   const claims = peerClaims(candidate, reviewerId);

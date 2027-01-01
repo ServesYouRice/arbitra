@@ -108,6 +108,25 @@ describe("peer review rounds", () => {
     expect(requests.flatMap(({ candidates }) => candidates.map(({ candidateId }) => candidateId))).not.toContain("C-stable"); expect(requests.every(({ candidates }) => candidates.map(({ candidateId }) => candidateId).includes("C-changed"))).toBe(true);
   });
 
+  it.each([2, 3])("fills the quorum from eligible peers for every sole author position among %i reviewers", async count => {
+    const pool = auditors.slice(0, count);
+    const low = { severity: "low", blocker: false, category: "DOCUMENTATION" } as const;
+    const sole = pool.map(({ auditorId }) => candidate({ ...low, candidateId: auditorId,
+      claimFindingIds: [`${auditorId}/1`], sourceFindingIds: pool.map(peer => `${peer.auditorId}/1`) }));
+    const current = board(...sole, candidate({ ...low, candidateId: "shared" }), candidate({ candidateId: "high" }));
+    const requests: PeerReviewRequest[] = [];
+    const rng = new FixtureRng("every position");
+    const order = rng.forActivity("peer-review:1:reviewers").shuffle(pool).map(peer => peer.auditorId);
+    const { dispatches } = await peerReviewRound(current, DEFAULT_CONSENSUS_POLICY, 1, { auditors: pool, rng, runtime: {
+      async review(request) { requests.push(request); return []; },
+    } });
+    const reviewers = (id: string) => dispatches.filter(entry => entry.candidateIds.includes(id)).map(entry => entry.reviewerId);
+    for (const author of order) expect(reviewers(author)).toEqual(order.filter(id => id !== author));
+    expect(reviewers("shared")).toEqual(order.slice(0, 2));
+    expect(reviewers("high")).toEqual(order);
+    expect(requests.every(request => request.candidates.every(entry => entry.candidateId !== request.reviewerId && entry.peerSources.length > 0))).toBe(true);
+  });
+
   it("implements full, risk-weighted, and minimal selection", async () => {
     const low = candidate({ candidateId: "C-low", severity: "low", blocker: false, category: "DOCUMENTATION", sourceFindingIds: ["auditor-a/LOW", "auditor-b/LOW"], lowConfidence: false });
     const counts = async (policy: ConsensusPolicy) => (await peerReviewRound(board(low), policy, 1, { auditors, rng: new FixtureRng(policy.name), runtime: { async review() { return []; } } })).dispatches.filter(({ candidateIds }) => candidateIds.length > 0).length;
