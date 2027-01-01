@@ -37,7 +37,7 @@ const SUGGESTED_QUESTIONS = [
 ] as const;
 afterEach(async () => { await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
 
-async function fixture(options: { secondFile?: boolean; supplements?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; threeIssues?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; emptyFirstReview?: boolean; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; clusteringFault?: "refusal" | "invalid" | "limit" | "provider"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; wrongModeOnce?: boolean; shortId?: "planner" | "plan-answers" | "restart"; planQuestion?: boolean; outlineOnly?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; beforeVerification?: () => Promise<void>; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; limitGroup?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; singleVote?: "accept" | "reject"; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; issueCritique?: "linked" | "missing" | "explicit"; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two" | "resolved"; severeRejection?: "REJECTED" | "CONFIRMED"; omitQuestionOnce?: boolean; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; placeRisk?: boolean; undecidedPlace?: string; invalidPlace?: string; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; answerLimit?: "fresh" | "recorded" | "singleton"; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" | "contradictory" } = {}) {
+async function fixture(options: { secondFile?: boolean; supplements?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; threeIssues?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; emptyFirstReview?: boolean; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; clusteringFault?: "refusal" | "invalid" | "limit" | "provider"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; wrongModeOnce?: boolean; shortId?: "planner" | "plan-answers" | "restart"; planQuestion?: boolean; outlineOnly?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; beforeVerification?: () => Promise<void>; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; limitGroup?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; singleVote?: "accept" | "reject"; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; fiveBlockers?: boolean; issueCritique?: "linked" | "missing" | "explicit"; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two" | "resolved"; severeRejection?: "REJECTED" | "CONFIRMED"; omitQuestionOnce?: boolean; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; placeRisk?: boolean; undecidedPlace?: string; invalidPlace?: string; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; answerLimit?: "fresh" | "recorded" | "singleton"; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" | "contradictory" } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "arbitra-model-run-")); directories.push(directory);
   const manyIssues = options.largePeerContext === true || options.largePlannerContext === true;
   // A cited line that names a function another file defines: the question is handed that definition.
@@ -414,6 +414,10 @@ async function fixture(options: { secondFile?: boolean; supplements?: boolean; r
       const blocking = options.revision !== undefined && (input.plan.title !== "Revised plan" && !(input.plan.rolloutConcerns ?? []).includes("Revised plan") || options.revision === "still_blocking");
       output = { summary: "Fixture critique", items: options.largeCriticContext === true || blocking ? [{ id: "local-1", category: "weak_verification", blocking, summary: "Fixture mapped feedback", taskIds: options.issueCritique === "linked" || options.issueCritique === "missing" ? [] : [taskId],
         issueIds: options.issueCritique === undefined ? [] : [input.canonicalIssues[0]?.candidateId] }] : [] };
+      if (options.fiveBlockers) {
+        const critique = output as { items: object[] };
+        critique.items = Array.from({ length: 5 }, (_, n) => ({ ...critique.items[0], id: `local-${n + 1}`, summary: `Check validation ${n + 1}` }));
+      }
     } else throw new Error("UNKNOWN_FIXTURE_STAGE");
     const asked = requests[at];
     if (options.wrongModeOnce && asked?.stage === "planner" && requests.filter(request => request.stage === "planner").length === 1) output = { ...(output as object), mode: "testing" };
@@ -3180,6 +3184,39 @@ describe("composed model audits", () => {
       expect(critiqueInputs[0]?.validation.map(entry => entry.id)).toEqual(mode === "linked" ? ["VAL-001", "VAL-002"] : ["VAL-001"]);
       expect(run.state).toBe("COMPLETED");
     }
+  });
+
+  it("builds repository text once across five blocking critique checks", async () => {
+    const { create, config } = await fixture({ secondFile: true, fiveBlockers: true, revision: "still_blocking", critiqueVerdict: "DOES_NOT_HOLD" });
+    const execution = config.workflow["modelExecution"] as { roles: Record<string, string>; maximumParallelCalls: number };
+    execution.roles["critiqueChecker"] = "auditor-b";
+    execution.maximumParallelCalls = 5;
+    const requests = vi.spyOn(ModelHarness.prototype, "invoke");
+    const joins = new Map<string, number>();
+    type Pipeline = { context: { snapshot: { files: { path: string; lines: string[] }[] } }; repository(): unknown };
+    const prototype = ModelAuditPipeline.prototype as unknown as Pipeline;
+    const original = prototype.repository;
+    const repository = vi.spyOn(prototype, "repository").mockImplementation(function (this: Pipeline) {
+      // Snapshot arrays are frozen. Count only their joins during this synchronous call.
+      const files = new Map(this.context.snapshot.files.map(file => [file.lines, file.path]));
+      const joinLines = Array.prototype.join;
+      Array.prototype.join = function (this: string[], separator?: string) {
+        const path = files.get(this);
+        if (path !== undefined) joins.set(path, (joins.get(path) ?? 0) + 1);
+        return joinLines.call(this, separator);
+      };
+      try { return original.call(this); }
+      finally { Array.prototype.join = joinLines; }
+    });
+    onTestFinished(() => { requests.mockRestore(); repository.mockRestore(); });
+    const core = create(); const result = await core.run(config);
+    const events = []; for await (const event of core.events(result.runId)) events.push(event);
+    expect(result.state, JSON.stringify(events.at(-1))).toBe("COMPLETED");
+    const checks = requests.mock.calls.map(([input]) => input).filter(input => input.activityId.startsWith("critique-check/"));
+    expect(checks).toHaveLength(5);
+    const bodies = checks.map(({ activityId, messages }) => JSON.stringify({ activityId, messages })).sort();
+    expect(createHash("sha256").update(JSON.stringify(bodies)).digest("hex")).toBe("1ec54ded2c3cbe20415f71722a77a2d4de69ba909fb54a46421b221dd26984cd");
+    expect(Object.fromEntries(joins)).toEqual({ "a.ts": 1, "b.ts": 1 });
   });
 
   it("checks each blocking critique with the critique checker and revises only for the items that hold", async () => {

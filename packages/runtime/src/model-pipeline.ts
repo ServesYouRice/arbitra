@@ -1350,7 +1350,7 @@ export class ModelAuditPipeline {
     const { plan, modelCalls } = await planner.run({
       projectContext: { ...projectContext, unresolvedPeerOperations: conflicts },
       canonicalIssues: accepted,
-      repositoryContext: this.context.snapshot.files.map(({ path, lines }) => ({ ref: path, trust: "repo", content: lines.join("\n") })),
+      repositoryContext: this.repository().map(({ path, content }) => ({ ref: path, trust: "repo", content })),
       constraints: [AUDIT_PLAN_CONSTRAINT], workflowGoal: "Resolve accepted issues while preserving intended behavior.", premiseReport: planPremise,
     });
     if (plan.mode !== "audit" || JSON.stringify(plan.premiseReport) !== JSON.stringify(planPremise)) throw new Error("MODEL_PLAN_PROVENANCE_MISMATCH");
@@ -1791,7 +1791,12 @@ export class ModelAuditPipeline {
     const bar = SEVERITY_ORDER[this.#planScope()?.minimumSeverity ?? "informational"] ?? 4;
     return issues.issues.filter((issue) => isPlannable(issue) && (SEVERITY_ORDER[issue.severity] ?? 5) <= bar);
   }
-  private repository() { return this.context.snapshot.files.map(({ path, lines }) => ({ path, content: lines.join("\n"), trust: "untrusted_data" })); }
+  /** The snapshot belongs to this run. Keep the full text available for refits without copying it for each checker. */
+  #repository: readonly { readonly path: string; readonly content: string; readonly trust: "untrusted_data" }[] | undefined;
+  private repository() {
+    return this.#repository ??= Object.freeze(this.context.snapshot.files.map(({ path, lines }) =>
+      Object.freeze({ path, content: lines.join("\n"), trust: "untrusted_data" as const })));
+  }
   /** Whether a stage can be sent: within the size stages are packed to, or (`asRequired`) by the steps a stage
    * that has to be sent may fall back on. Grouping decisions ask the first; a last check before giving up, the second.
    * `withCitedSource` also asks that the stage carries the source its input cites, whole or as an excerpt. */
