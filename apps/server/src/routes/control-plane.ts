@@ -1,7 +1,7 @@
 import { assertResumeBody } from "@arbitra/schemas/http-control-plane";
 import { ROUTE_INVENTORY } from "./inventory.js";
 import { redactSecrets } from "@arbitra/security/redaction";
-import { streamSse, type SseReply } from "../sse.js";
+import { EventStreams, type SseReply } from "../sse.js";
 
 type Handler = (request: { body?: unknown; params?: Record<string, string>; query?: unknown }, reply: unknown) => Promise<unknown> | unknown;
 export interface RouteServer { route(options: { method: string; url: string; schema: unknown; handler: Handler }): void }
@@ -12,7 +12,7 @@ export interface ControlPlaneCore {
   runs: { list(): Promise<unknown>; overview(id: string): Promise<unknown>; estimate(body: unknown): Promise<unknown>; preflight(body: unknown): Promise<unknown>; start(body: unknown): Promise<unknown>; status(id: string): Promise<unknown>; resume(id: string, body?: unknown): Promise<unknown>; takeOver(id: string, body: unknown): Promise<unknown>; events(id: string): AsyncIterable<unknown>; cancel(id: string): Promise<unknown>; respondCheckpoint(id: string, checkpointId: string, body: unknown): Promise<unknown>; artifacts(id: string): Promise<unknown>; artifact(id: string, artifactId: string): Promise<unknown> };
 }
 
-export function registerControlPlaneRoutes(server: RouteServer, core: ControlPlaneCore, schemas: HttpSchemas): void {
+export function registerControlPlaneRoutes(server: RouteServer, core: ControlPlaneCore, schemas: HttpSchemas, streams = new EventStreams()): void {
   const route = (method: string, url: string, handler: Handler): void => { const schema = schemas[`${method} ${url}`]; if (schema === undefined) throw new Error(`MISSING_HTTP_SCHEMA:${method} ${url}`); server.route({ method, url, schema, handler: redactHandler(handler) }); };
   route("GET", "/configurations", () => core.configurations.list());
   route("POST", "/configurations", ({ body }) => core.configurations.save(body));
@@ -35,7 +35,7 @@ export function registerControlPlaneRoutes(server: RouteServer, core: ControlPla
     return core.runs.resume(required(params, "id"), body);
   });
   route("POST", "/runs/:id/take-over", ({ params, body }) => core.runs.takeOver(required(params, "id"), body));
-  route("GET", "/runs/:id/events", async ({ params }, reply) => streamSse(reply as SseReply, guardedEvents(core.runs.events(required(params, "id")))));
+  route("GET", "/runs/:id/events", async ({ params }, reply) => streams.send(reply as SseReply, guardedEvents(core.runs.events(required(params, "id")))));
   route("POST", "/runs/:id/cancel", ({ params }) => core.runs.cancel(required(params, "id")));
   // Generic human checkpoints are durable run state owned by the orchestrator; the route
   // forwards the versioned decision and keeps no checkpoint state of its own.
@@ -57,6 +57,16 @@ export function assertNoSecretEgress<T>(value: T): T {
   return value;
 }
 
-async function* guardedEvents(events: AsyncIterable<unknown>): AsyncIterable<unknown> {
-  for await (const event of events) yield assertNoSecretEgress(event);
+// Forward return directly. An async generator queues it behind an outstanding next().
+function guardedEvents(events: AsyncIterable<unknown>): AsyncIterable<unknown> {
+  return { [Symbol.asyncIterator]() {
+    const iterator = events[Symbol.asyncIterator]();
+    return {
+      async next() {
+        const event = await iterator.next();
+        return event.done ? event : { done: false as const, value: assertNoSecretEgress(event.value) };
+      },
+      async return() { return iterator.return?.() ?? { done: true, value: undefined }; },
+    };
+  } };
 }

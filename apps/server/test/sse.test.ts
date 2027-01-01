@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
-import { streamSse, type SseReply } from "../src/sse.js";
+import { EventStreams, streamSse, type SseReply } from "../src/sse.js";
 
 describe("SSE lifecycle", () => {
   it("waits for socket backpressure and removes its listeners", async () => {
@@ -21,6 +21,23 @@ describe("SSE lifecycle", () => {
     expect(read).toBe(2); expect(ended).toHaveBeenCalledOnce();
     expect(socket.listenerCount("drain")).toBe(0); expect(socket.listenerCount("close")).toBe(0);
     expect(chunks.at(-1)).toBe("event: end\ndata: {}\n\n");
+  });
+
+  it("ends streams arriving during shutdown without polling or sending a completion frame", async () => {
+    const streams = new EventStreams();
+    const closing = streams.close();
+    const socket = new EventEmitter();
+    const next = vi.fn(() => new Promise<IteratorResult<unknown>>(() => {}));
+    const returned = vi.fn(() => new Promise<IteratorResult<unknown>>(() => {}));
+    const write = vi.fn(() => true);
+    const end = vi.fn();
+    await streams.send({ header() {}, raw: { write, end, on: socket.on.bind(socket), off: socket.off.bind(socket) } },
+      { [Symbol.asyncIterator]() { return { next, return: returned }; } });
+    await closing;
+    expect(next).not.toHaveBeenCalled();
+    expect(returned).toHaveBeenCalledOnce();
+    expect(write).not.toHaveBeenCalled();
+    expect(end).toHaveBeenCalledOnce();
   });
 
   it("releases a subscriber when the client leaves during an idle stream", async () => {

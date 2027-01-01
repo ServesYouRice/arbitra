@@ -1,3 +1,4 @@
+import { Agent, get } from "node:http";
 import { serveWebApp } from "../src/web-app.js";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -205,6 +206,54 @@ it("denies framing on HTML, JSON and refusal responses", async () => {
       expect(response.headers["content-security-policy"]).toBe("frame-ancestors 'none'");
     }
   } finally { await app.close(); await rm(web, { recursive: true, force: true }); }
+});
+
+it.each([1, 12, "paused"] as const)("closes open event subscriptions on shutdown (%s)", async count => {
+  const service = core();
+  const returned = vi.fn(() => new Promise<IteratorResult<unknown>>(() => {}));
+  const pending = new Promise<IteratorResult<unknown>>(() => {});
+  service.runs.events = () => ({ [Symbol.asyncIterator]() {
+    let first = true;
+    return { return: returned, async next() {
+      if (first) { first = false; return { done: false, value: { step: 1 } }; }
+      if (count === "paused") return { done: false, value: { step: "a ".repeat(64 * 1024) } };
+      return pending;
+    } };
+  } });
+  const app = buildServer(service);
+  const agent = new Agent({ keepAlive: true });
+  const url = await app.listen({ host: DEFAULT_SERVER_HOST, port: 0 });
+  const streams = count === "paused" ? 1 : count;
+  const bodies = Array<string>(streams).fill("");
+  const ended: Promise<void>[] = [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.all(bodies.map((_, index) => new Promise<void>((resolve, reject) => {
+      get(url + "/runs/run-1/events", { agent }, response => {
+        ended.push(new Promise<void>(finish => response.once("end", finish)));
+        response.on("data", (chunk: Buffer) => {
+          bodies[index] += chunk.toString();
+          if (count === "paused") response.pause();
+          resolve();
+        });
+      }).on("error", reject);
+    })));
+    if (count === "paused") await new Promise(resolve => setTimeout(resolve, 150));
+    const close = async () => {
+      await app.close();
+      if (count !== "paused") await Promise.all(ended);
+    };
+    await Promise.race([close(), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("SSE shutdown timed out")), 1500); })]);
+    expect(returned).toHaveBeenCalledTimes(streams);
+    for (const body of bodies) {
+      expect(body).toContain('data: {"step":1}');
+      expect(body).not.toContain("event: end");
+    }
+  } finally {
+    clearTimeout(timer);
+    agent.destroy();
+    app.server.closeAllConnections();
+  }
 });
 
 it("keeps early stream failures as JSON and sends only fixed error codes after the first frame", async () => {

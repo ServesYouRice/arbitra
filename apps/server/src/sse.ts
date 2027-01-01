@@ -1,9 +1,30 @@
 export interface SseReply {
-  raw: { write(chunk: string): boolean; end(): void; on(event: "close" | "drain", listener: () => void): void; off?(event: "close" | "drain", listener: () => void): void; writeHead?(status: number, headers: Record<string, string>): unknown };
+  raw: { readonly writableFinished?: boolean; destroy?(): unknown; write(chunk: string): boolean; end(): void; on(event: "close" | "drain", listener: () => void): void; off?(event: "close" | "drain", listener: () => void): void; writeHead?(status: number, headers: Record<string, string>): unknown };
   header(name: string, value: string): void;
   hijack?(): unknown;
 }
 export const SSE_HEADERS: Readonly<Record<string, string>> = Object.freeze({ "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
+/** Each response gets its own signal. Closing the HTTP server does not cancel the underlying run. */
+export class EventStreams {
+  readonly #active = new Map<AbortController, Promise<void>>();
+  #closing = false;
+
+  async send(reply: SseReply, events: AsyncIterable<unknown>): Promise<void> {
+    const controller = new AbortController();
+    if (this.#closing) controller.abort();
+    const stream = streamSse(reply, events, controller.signal);
+    this.#active.set(controller, stream);
+    try { await stream; }
+    finally { this.#active.delete(controller); }
+  }
+
+  async close(): Promise<void> {
+    this.#closing = true;
+    for (const controller of this.#active.keys()) controller.abort();
+    await Promise.allSettled(this.#active.values());
+  }
+}
+
 /**
  * Stream an async iterable as Server-Sent Events.
  *
@@ -60,8 +81,14 @@ export async function streamSse<T>(reply: SseReply, events: AsyncIterable<T>, si
     signal?.removeEventListener("abort", close);
     reply.raw.off?.("close", socketClose);
     reply.raw.off?.("drain", drained);
-    if (!finished) void Promise.resolve(iterator.return?.()).catch(() => undefined);
-    if (!socketClosed && (started || closed)) reply.raw.end();
+    if (!finished) void Promise.resolve().then(() => iterator.return?.()).catch(() => undefined);
+    if (!socketClosed && (started || closed)) {
+      reply.raw.end();
+      // A paused client can keep buffered writes pending past end(). Bound only that response.
+      if (signal?.aborted && !reply.raw.writableFinished) {
+        setTimeout(() => { if (!reply.raw.writableFinished) reply.raw.destroy?.(); }, 250).unref();
+      }
+    }
   }
 }
 export function yieldEventLoop(): Promise<void> { return new Promise((resolve) => setImmediate(resolve)); }

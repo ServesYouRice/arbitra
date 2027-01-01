@@ -1,3 +1,4 @@
+import { EventStreams } from "./sse.js";
 import Fastify, { type FastifyInstance, type RouteOptions } from "fastify";
 import type { IncomingHttpHeaders } from "node:http";
 import { HTTP_ROUTE_SCHEMAS } from "@arbitra/schemas/http-control-plane";
@@ -48,15 +49,17 @@ export function buildServer(core: ServerCore, schemas: HttpSchemas = HTTP_ROUTE_
     void reply.code(statusCode).send({ statusCode, error: "REQUEST_FAILED", message: secret ? "HTTP_SECRET_EGRESS_BLOCKED" : failure.message });
   });
   const adapter: RouteServer = { route(options) { app.route(options as RouteOptions); } };
-  registerAll(adapter, core, schemas);
+  const streams = new EventStreams();
+  app.addHook("preClose", async () => streams.close());
+  registerAll(adapter, core, schemas, streams);
   return app;
 }
 export async function startServer(server: ListeningRouteServer, core: ServerCore, schemas: HttpSchemas = HTTP_ROUTE_SCHEMAS, options: { host?: string; port?: number } = {}): Promise<void> {
   registerAll(server, core, schemas);
   await server.listen({ host: assertLoopbackHost(options.host ?? DEFAULT_SERVER_HOST), port: options.port ?? DEFAULT_SERVER_PORT });
 }
-function registerAll(server: RouteServer, core: ServerCore, schemas: HttpSchemas): void {
-  registerControlPlaneRoutes(server, core, schemas);
+function registerAll(server: RouteServer, core: ServerCore, schemas: HttpSchemas, streams?: EventStreams): void {
+  registerControlPlaneRoutes(server, core, schemas, streams);
   if (core.evaluation !== undefined) registerEvaluationRoutes(server, core.evaluation, schemas);
   if (core.traces !== undefined) registerTraceRoutes(server, core.traces, schemas);
   if (core.requirements !== undefined) registerRequirementsRoutes(server, core.requirements, schemas);
