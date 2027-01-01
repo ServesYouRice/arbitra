@@ -77,9 +77,9 @@ export function choicesOf(suggestion: QuestionSuggestion): readonly string[] {
   return [...new Set([suggestion.answer, ...suggestion.alternatives].map((answer) => answer.trim()).filter((answer) => answer !== ""))];
 }
 
-/** The choice a written answer is, when it is one of them word for word (case and surrounding space aside). */
-function choiceOf(choices: readonly string[] | undefined, text: string): number | undefined {
-  const index = (choices ?? []).findIndex((choice) => choice.trim().toLowerCase() === text.trim().toLowerCase());
+/** Only checker agreement folds case. Operator decisions may name case-sensitive paths or identifiers. */
+function choiceOf(choices: readonly string[] | undefined, text: string, source: "checker" | "operator"): number | undefined {
+  const index = (choices ?? []).findIndex((choice) => source === "checker" ? choice.trim().toLowerCase() === text.trim().toLowerCase() : choice.trim() === text.trim());
   return index < 0 ? undefined : index;
 }
 
@@ -93,7 +93,7 @@ export function questionEntries(questions: readonly UnresolvedQuestion[], check?
     const offered = choicesOf(suggestion);
     const checked = check?.status === "answered" ? check.answers?.find(({ questionId }) => questionId === id) : undefined;
     if (checked === undefined) return { id, question, blastRadius, suggestion: { answer: suggestion.answer, reason: suggestion.reason }, choices: offered, acceptable: false };
-    const known = checked.choice !== null && checked.choice < offered.length ? checked.choice : choiceOf(offered, checked.answer);
+    const known = checked.choice !== null && checked.choice < offered.length ? checked.choice : choiceOf(offered, checked.answer, "checker");
     const choices = known === undefined ? [...offered, checked.answer.trim()] : offered;
     const at = known ?? offered.length;
     const entry: QuestionCheck = { answer: choices[at] ?? checked.answer, reason: checked.reason, choice: at, blastRadius: checked.blastRadius, agrees: at === 0, ...(check?.profile === undefined ? {} : { profile: check.profile }) };
@@ -175,7 +175,7 @@ export class PlanQuestionsCheckpoint {
         if (chosen === undefined) throw Object.assign(new Error(`PLAN_QUESTION_CHOICE_INVALID: ${id} lists ${choices?.length ?? 0} answers to choose from; write the answer instead`), { statusCode: 400 });
         return { questionId: id, answer: chosen, how: answer.choice === 0 ? "as_suggested" : "chosen_otherwise" };
       }
-      const index = choiceOf(choices, answer.answer);
+      const index = choiceOf(choices, answer.answer, "operator");
       return index === undefined ? { questionId: id, answer: answer.answer.trim(), how: "written" } : { questionId: id, answer: choices?.[index] ?? answer.answer.trim(), how: index === 0 ? "as_suggested" : "chosen_otherwise" };
     });
     const recorded: RecordedAnswers = { version: response.version, answers };

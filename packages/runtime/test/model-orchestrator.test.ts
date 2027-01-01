@@ -1059,10 +1059,10 @@ describe("composed model audits", () => {
     await core.respondCheckpoint(result.runId, "plan-questions", { version: pending.version, answers: [{ questionId: "Q-null", answer: "Default to zero, and warn." }, { questionId: "Q-log", answer: "  do not LOG it. " }] });
     const resumed = create(); await resumed.resume(result.runId);
     expect((await resumed.wait(result.runId)).state).toBe("COMPLETED");
-    expect(operatorAnswers.map(({ answer }) => answer)).toEqual(["Default to zero, and warn.", "Do not log it."]);
+    expect(operatorAnswers.map(({ answer }) => answer)).toEqual(["Default to zero, and warn.", "do not LOG it."]);
     const descriptor = (await resumed.artifacts(result.runId)).find(({ kind }) => kind === "plan-question-resolutions");
     const rounds = JSON.parse((await resumed.artifact(result.runId, descriptor?.artifactId ?? "") as { content: string }).content) as { rounds: { answers: Record<string, unknown>[] }[] };
-    expect(rounds.rounds[0]?.answers).toMatchObject([{ questionId: "Q-null", how: "written" }, { questionId: "Q-log", how: "chosen_otherwise" }]);
+    expect(rounds.rounds[0]?.answers).toMatchObject([{ questionId: "Q-null", how: "written" }, { questionId: "Q-log", answer: "do not LOG it.", how: "written" }]);
     expect(rounds.rounds[0]?.answers.some((answer) => "together" in answer || "check" in answer)).toBe(false);
   });
 

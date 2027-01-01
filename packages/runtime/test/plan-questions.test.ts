@@ -28,6 +28,7 @@ describe("the plan's questions as the checkpoint asks them", () => {
       { questionId: "Q-5", choice: null, answer: " throw a rangeerror. ", reason: "Callers catch it.", blastRadius: "low" },
     ]));
     expect(entries.map(({ id, acceptable, check }) => [id, acceptable, check?.agrees])).toEqual([["Q-1", true, true], ["Q-2", false, true], ["Q-3", false, true], ["Q-4", false, false], ["Q-5", true, true]]);
+    expect(entries[4]?.check).toMatchObject({ choice: 0, answer: "Throw a RangeError.", agrees: true });
     expect(entries[3]).toMatchObject({ choices: ["Throw a RangeError.", "Clamp to the bounds."], check: { choice: 1, answer: "Clamp to the bounds.", reason: "Input is noisy.", profile: "gpt" } });
   });
 
@@ -52,6 +53,21 @@ async function checkpoint(questions: readonly UnresolvedQuestion[], check?: (ver
 }
 
 describe("answers to the plan's questions", () => {
+  it("stores case-sensitive operator text and recognizes only exact choices", async () => {
+    const { points, record } = await checkpoint(["Q-1", "Q-2", "Q-3"].map(id => ({
+      ...question(id, "low"), suggestion: { answer: "Config.json", alternatives: ["Other.json"], reason: "Use project defaults" },
+    })));
+    const saved = await points.respond({ version: record.version, answers: [
+      { questionId: "Q-1", answer: "  config.json " }, { questionId: "Q-2", answer: " Config.json " }, { questionId: "Q-3", answer: "Other.json" },
+    ] });
+    expect(saved.answers).toEqual([
+      { questionId: "Q-1", answer: "config.json", how: "written" },
+      { questionId: "Q-2", answer: "Config.json", how: "as_suggested" },
+      { questionId: "Q-3", answer: "Other.json", how: "chosen_otherwise" },
+    ]);
+    expect(await points.answers(record.version)).toEqual(saved);
+  });
+
   it("takes together the questions marked acceptable, one by one the rest, and records how each was given", async () => {
     const { points, record } = await checkpoint([question("Q-1", "low"), question("Q-2", "high"), question("Q-3", "low", ["Clamp.", "Wrap around."])], (version) => answered(version, [
       { questionId: "Q-1", choice: 0, answer: "Throw.", reason: "Callers catch it.", blastRadius: "low" },
