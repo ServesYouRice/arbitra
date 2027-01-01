@@ -1624,15 +1624,21 @@ export class ModelAuditPipeline {
     const bar = SEVERITY_ORDER[minimum] ?? 4;
     const inScope = (severity: string) => (SEVERITY_ORDER[severity] ?? 5) <= bar;
     type Seed = { readonly candidateId: string; readonly severity: ConsensusCandidate["severity"] };
-    type Operation = { readonly type: string; readonly authorId: string; readonly candidateId?: string; readonly severity?: string; readonly reason?: string; readonly candidate?: Seed; readonly candidates?: readonly Seed[] };
+    type Operation = { readonly operationId: string; readonly type: string; readonly authorId: string; readonly candidateId?: string; readonly severity?: string; readonly reason?: string; readonly candidate?: Seed; readonly candidates?: readonly Seed[] };
     const operations = await readStage<readonly Operation[]>(this.context.store, "board-operations");
+    const approvers = new Map<string, string[]>();
+    for (const { conflict, selection, round, votes } of await this.#recorded<ModelPeerBoard["resolvedConflicts"]>("peer-operation-resolutions") ?? []) {
+      // Older runs without recorded votes keep the single-author fallback.
+      if (votes === undefined || agreedConflictResolution(votes, this.context.auditors, this.context.policy) !== selection) continue;
+      approvers.set(`resolution:${conflictId(conflict)}:${round}`, votes.map(({ reviewerId }) => reviewerId));
+    }
     const found = new Map(operations.flatMap(({ candidate, candidates }) => [...(candidate === undefined ? [] : [candidate]), ...(candidates ?? [])]).map(({ candidateId, severity }) => [candidateId, severity]));
     const record: { candidateId: string; foundAs: string; loweredTo: string; by: string; reason: string }[] = [];
     for (const candidate of Object.values(convergence.board.candidates)) {
       const initial = found.get(candidate.candidateId);
       if (initial === undefined || !inScope(initial) || inScope(candidate.severity)) continue;
       const lowering = operations.filter(({ type, candidateId, severity }) => type === "change_severity" && candidateId === candidate.candidateId && severity !== undefined && !inScope(severity));
-      const by = [...new Set(lowering.map(({ authorId }) => authorId))];
+      const by = [...new Set(lowering.flatMap(({ authorId, operationId }) => authorId === "peer-resolution" ? approvers.get(operationId) ?? [authorId] : [authorId]))];
       if (by.length !== 1) continue;
       restored.set(candidate.candidateId, { severity: initial });
       record.push({ candidateId: candidate.candidateId, foundAs: initial, loweredTo: candidate.severity, by: by[0] as string, reason: lowering.at(-1)?.reason ?? "" });

@@ -32,7 +32,7 @@ const SUGGESTED_QUESTIONS = [
 ] as const;
 afterEach(async () => { await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
 
-async function fixture(options: { secondFile?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; planQuestion?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" } = {}) {
+async function fixture(options: { secondFile?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; planQuestion?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two" | "resolved"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "arbitra-model-run-")); directories.push(directory);
   const manyIssues = options.largePeerContext === true || options.largePlannerContext === true;
   // A cited line that names a function another file defines: the question is handed that definition.
@@ -192,8 +192,8 @@ async function fixture(options: { secondFile?: boolean; revision?: "resolved" | 
         (output as { operations: unknown[] }).operations.push(...Object.values(input.candidates).map(({ candidateId, sources }, index) => ({ operationId: `new:supplement-${index}`, candidateId, authorId: "self", round: 1, type: "supplement_remediation", citedEvidenceIds: sources.flatMap(({ evidence }) => evidence.map(({ id }) => id)), text: `Original detail ${candidateId}: ` + "Preserve guard. ".repeat(1200) })));
       }
       // One reviewer, or two, lower every candidate to low.
-      if (options.lowerSeverity !== undefined && input.round === 1 && (request.url.includes("auditor-a") || options.lowerSeverity === "two" && request.url.includes("auditor-b"))) {
-        (output as { operations: unknown[] }).operations.push(...Object.values(input.candidates).map(({ candidateId, sources }, index) => ({ operationId: `new:lower-${index}`, candidateId, authorId: "self", round: 1, type: "change_severity", severity: "low", reason: "Fixture: only a developer path", citedEvidenceIds: sources.flatMap(({ evidence }) => evidence.map(({ id }) => id)) })));
+      if (options.lowerSeverity !== undefined && input.round === 1 && (request.url.includes("auditor-a") || options.lowerSeverity !== "one" && request.url.includes("auditor-b"))) {
+        (output as { operations: unknown[] }).operations.push(...Object.values(input.candidates).map(({ candidateId, sources }, index) => ({ operationId: `new:lower-${index}`, candidateId, authorId: "self", round: 1, type: "change_severity", severity: options.lowerSeverity === "resolved" && request.url.includes("auditor-b") ? "medium" : "low", reason: "Fixture: only a developer path", citedEvidenceIds: sources.flatMap(({ evidence }) => evidence.map(({ id }) => id)) })));
       }
       const repair = JSON.stringify(request.body).includes("PEER_VOTE_CHANGED_WITHOUT_NEW_EVIDENCE");
       reviewInputs.push({ url: request.url, repair, input: JSON.parse(user) as (typeof reviewInputs)[number]["input"] });
@@ -1887,6 +1887,27 @@ describe("composed model audits", () => {
     const merged = requests.filter(({ stage }) => stage === "clustering");
     expect(merged.length).toBeGreaterThan(0);
     expect(merged.every(({ url }) => url.includes("auditor-c"))).toBe(true);
+  });
+
+  it.each([false, true])("preserves a unanimous downgrade below plan scope (restart: %s)", async (restart) => {
+    const { create, config, failVerification, requests } = await fixture({ lowerSeverity: "resolved", conflictResolution: "proposal-1" });
+    (config.workflow["modelExecution"] as { planScope?: { minimumSeverity: string } }).planScope = { minimumSeverity: "medium" };
+    failVerification(restart);
+    let core = create();
+    const result = await core.run(config);
+    if (restart) {
+      expect(result.state).toBe("FAILED");
+      failVerification(false);
+      core = create();
+      await core.resume(result.runId);
+      expect((await core.wait(result.runId)).state).toBe("COMPLETED");
+    } else expect(result.state).toBe("COMPLETED");
+    expect(requests.filter(({ stage }) => stage === "conflict")).toHaveLength(3);
+    const artifacts = await core.artifacts(result.runId);
+    const read = async (kind: string): Promise<unknown> => JSON.parse((await core.artifact(result.runId, artifacts.find((artifact) => artifact.kind === kind)?.artifactId ?? "") as { content: string }).content);
+    expect(await read("board-operations")).toContainEqual(expect.objectContaining({ type: "change_severity", severity: "low", authorId: "peer-resolution" }));
+    expect(await read("canonical-issues")).toMatchObject({ issues: [{ severity: "low" }] });
+    expect(artifacts.some(({ kind }) => kind === "severity-restored")).toBe(false);
   });
 
   it.each([["one", "high"], ["two", "low"]] as const)("keeps an issue in the plan's scope unless two reviewers lower it below: lowered by %s", async (lowered, severity) => {
