@@ -1724,6 +1724,21 @@ describe("composed model audits", () => {
     expect(value.issues.every(({ counterEvidence, verificationSupplements }) => counterEvidence.length === 1 && verificationSupplements.includes("Exercise both branches."))).toBe(true);
   });
 
+  it.each([0, 1])("verifies with two finders and no usable votes after %i rounds", async maxConsensusRounds => {
+    // Only the absent third finder would vote.
+    const { create, config, reviewInputs, verificationInputs } = await fixture({ singleVote: "accept" });
+    const core = create();
+    const result = await core.run(runConfigSchema.parse({ ...config, maxConsensusRounds, workflow: { ...config.workflow, preset: "audit-two-finders" } }));
+    expect(result.state).toBe("COMPLETED");
+    expect(reviewInputs).toHaveLength(2 * maxConsensusRounds);
+    expect(verificationInputs.length).toBeGreaterThan(0);
+    const artifact = (await core.artifacts(result.runId)).find(entry => entry.kind === "consensus-state");
+    const state = JSON.parse((await core.artifact(result.runId, artifact?.artifactId ?? "") as { content: string }).content) as unknown;
+    expect(state).toMatchObject({ consensus: { auditorCount: 2, candidates: [maxConsensusRounds === 0
+      ? { outcome: "non_consensus", reason: "No peer-review round was run; only verification checks this issue." }
+      : { outcome: "needs_verification", reason: "Two-auditor material disagreement has no majority semantics." }] } });
+  });
+
   it.each([false, true])("verifies after the sole eligible vote without repeating review (supplements %s)", async supplements => {
     const { create, config, reviewInputs, verificationInputs } = await fixture({ soleFinder: "auditor-b", unanimousReview: true, supplements, secondFile: supplements });
     const core = create();

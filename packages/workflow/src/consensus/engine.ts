@@ -49,13 +49,13 @@ function decide(candidate: ConsensusCandidate, policy: ConsensusPolicy, auditors
   let outcome: ConsensusOutcome; let reason: string;
   if (auditors.length === 1) { outcome = "single_source"; reason = "One auditor: consensus stage is skipped."; }
   else if ((candidate.unresolvedOperationIds?.length ?? 0) > 0) { outcome = "needs_verification"; reason = "Conflicting peer operations require targeted verification; original claims remain active."; }
+  // Observed live (a comments service, October 23): with no review round, all 150 candidates said review rounds were exhausted.
+  else if (exhausted && unreviewed) { outcome = "non_consensus"; reason = "No peer-review round was run; only verification checks this issue."; }
   else if (auditors.length === 2 && (verification.length > 0 || accepts.length !== 2 && rejects.length !== 2)) { outcome = "needs_verification"; reason = "Two-auditor material disagreement has no majority semantics."; }
   else if (blockingObjection) { outcome = "needs_verification"; reason = "An unresolved high-risk evidence-backed objection requires targeted verification."; }
   else if (verification.length > 0 || candidate.counterEvidence.length > 0 && accepts.length > 0) { outcome = "needs_verification"; reason = "Evidence is incomplete or conflicting."; }
   else if (evidenceBackedAccept.length >= policy.quorum && (!isHighRisk(candidate) || representedGroups.size >= policy.minimumIndependentGroupsForHighRisk)) { outcome = "accepted"; reason = "Evidence-backed acceptance met quorum and independence policy with no blocking objection."; }
   else if (evidenceBackedReject.length >= policy.quorum && evidenceBackedAccept.length === 0) { outcome = "rejected"; reason = "Evidence-backed rejection met quorum with no significant supported dissent."; }
-  // Observed live (a comments service, October 23): with no review round, all 150 candidates said review rounds were exhausted.
-  else if (exhausted && unreviewed) { outcome = "non_consensus"; reason = "No peer-review round was run; only verification checks this issue."; }
   else if (exhausted) { outcome = "non_consensus"; reason = "Review rounds exhausted without policy convergence."; }
   else { outcome = "needs_verification"; reason = "Consensus requirements are not yet satisfied."; }
   const dissent = [...latest.values()].filter(({ disposition }) => outcome === "accepted" ? disposition !== "accept" : outcome === "rejected" ? disposition !== "reject" : true);

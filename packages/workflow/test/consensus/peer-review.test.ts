@@ -19,6 +19,15 @@ describe("consensus semantics", () => {
     expect(computeConsensus(board(candidate()), DEFAULT_CONSENSUS_POLICY, { auditors, round: 0, maximumRounds: 0 }).candidates[0]).toMatchObject({ outcome: "non_consensus", reason: "No peer-review round was run; only verification checks this issue.", coverage: { reviewedBy: [], missingReviewers: [] } });
     expect(computeConsensus(board(candidate()), DEFAULT_CONSENSUS_POLICY, { auditors, round: 3 }).candidates[0]).toMatchObject({ outcome: "non_consensus", reason: "Review rounds exhausted without policy convergence." });
   });
+  it("distinguishes disabled two-auditor review from an empty round or opposing votes", () => {
+    const pair = auditors.slice(0, 2);
+    const decide = (issue: ConsensusCandidate, round: number) => computeConsensus(board(issue), DEFAULT_CONSENSUS_POLICY, { auditors: pair, round, maximumRounds: round }).candidates[0];
+    expect(decide(candidate(), 0)).toMatchObject({ outcome: "non_consensus", reason: "No peer-review round was run; only verification checks this issue." });
+    expect(decide(candidate({ unresolvedOperationIds: ["conflict"] }), 0)).toMatchObject({ outcome: "needs_verification", escalateToVerification: true });
+    for (const votes of [[], [vote("auditor-a", "accept"), vote("auditor-b", "reject")]]) {
+      expect(decide(candidate({ votes }), 1)).toMatchObject({ outcome: "needs_verification", reason: "Two-auditor material disagreement has no majority semantics.", escalateToVerification: true });
+    }
+  });
   it("skips consensus for one auditor and labels findings single-source", () => { const state = computeConsensus(board(candidate()), DEFAULT_CONSENSUS_POLICY, { auditors: auditors.slice(0, 1), round: 0 }); expect(requiredAt(state.candidates, 0).outcome).toBe("single_source"); });
   it("routes two-auditor material disagreement to verification without inventing a majority", () => { const state = computeConsensus(board(candidate({ votes: [vote("auditor-a", "accept"), vote("auditor-b", "reject")] })), DEFAULT_CONSENSUS_POLICY, { auditors: auditors.slice(0, 2), round: 1 }); expect(state.candidates[0]).toMatchObject({ outcome: "needs_verification", supportCount: 1, reviewDenominator: 2 }); });
   it("requires high-risk support across independence groups and preserves dissent", () => {
