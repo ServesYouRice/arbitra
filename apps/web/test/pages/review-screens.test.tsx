@@ -187,6 +187,41 @@ describe("Finding 16 · Running view: retry time, remaining budget, and no empty
 });
 
 describe("Finding 17 · Blocking decisions above Save, draft plans, and compact Plan tab", () => {
+  it.each([
+    ["pending", "Reading the completion check"],
+    ["failed", "The completion check could not be read"],
+    ["running", "Reading the completion check"],
+    ["missing", "The completion check was not recorded"],
+    ["blocking_critic_feedback", "Draft plan"],
+    ["degraded_critic_coverage", "Draft plan"],
+    ["question", "Draft plan"],
+  ])("shows the audit plan with a %s completion check", async (scenario, title) => {
+    stubBrowser();
+    const clean = { ...(ARTIFACT_CONTENT["plan-ir"] as Readonly<Record<string, unknown>>), unresolvedQuestions: [] };
+    stubControlPlane({
+      "GET /runs/run-1": resource(),
+      "GET /runs/run-1/overview": () => {
+        if (scenario === "pending") return new Promise(() => {});
+        if (scenario === "failed" || scenario === "question") return new Response("{}", { status: 503 });
+        if (scenario === "running") return overview({ state: "RUNNING", gate: null });
+        return overview({ gate: scenario === "missing" ? null : { status: "failed", reasons: [scenario] } });
+      },
+      "GET /runs/run-1/metrics": metrics(),
+      "GET /handoff/runs/run-1": { saved: [] },
+      ...artifactRoutes("run-1", { ...ARTIFACT_CONTENT, "plan-ir": scenario === "question" ? ARTIFACT_CONTENT["plan-ir"] : clean }),
+    });
+    visit("?run=run-1");
+    render(<App />);
+    if (scenario === "pending") {
+      expect(await screen.findByText("loading the run")).toBeTruthy();
+      expect(screen.queryByText(/The plan is ready/)).toBeNull();
+      return;
+    }
+    const card = await screen.findByRole("region", { name: /1 task for 1 issue/ });
+    await waitFor(() => expect(within(card).getByRole("heading").textContent).toContain(title));
+    expect(within(card).getByRole("button", { name: "Save the plan into the project" })).toBeTruthy();
+  });
+
   it("shows 'The plan is ready' above 'Needs you' when review is complete with no blockers or coverage gaps", async () => {
     stubBrowser();
     const cleanPlan = { ...(ARTIFACT_CONTENT["plan-ir"] as Readonly<Record<string, unknown>>), unresolvedQuestions: [] };

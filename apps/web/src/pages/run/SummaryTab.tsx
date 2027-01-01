@@ -35,6 +35,7 @@ export interface SummaryProps {
   readonly mode: Mode;
   readonly run: RunResource | null;
   readonly overview: RunOverview | null;
+  readonly overviewError: string | null;
   readonly artifacts: readonly ArtifactDescriptor[];
   readonly recordsLoaded: boolean;
   readonly recordsError: string | null;
@@ -369,10 +370,14 @@ function AuditDone(props: SummaryProps): ReactElement {
   const confirmed = metrics.metrics?.confirmedYield ?? null;
   const data = useStageData(props, Date.now());
   const questions = plan.value?.unresolvedQuestions.filter(({ blocking }) => blocking).length ?? 0;
-  const reasons = overview?.gate?.reasons ?? [];
-  const draft = isDraftPlan({ state: props.run?.state ?? overview?.state ?? null, questions, reasons });
+  // A refresh can retain the overview from before the run completed.
+  const failed = props.overviewError !== null || overview?.problem != null;
+  const reasons = !failed && overview?.state === "COMPLETED" ? overview.gate?.reasons : undefined;
+  const draft = questions > 0 ? true : reasons === undefined ? null : isDraftPlan({ state: "COMPLETED", questions, reasons });
+  const unknownTitle = failed ? "The completion check could not be read"
+    : overview?.state === "COMPLETED" ? "The completion check was not recorded" : "Reading the completion check";
   // Blocking decisions and coverage gaps appear above Save so the operator sees them before exporting.
-  const attentionFirst = questions > 0 || reasons.includes("blocking_critic_feedback") || reasons.includes("degraded_coverage") || reasons.includes("degraded_critic_coverage") || reasons.some((code) => !KNOWN_GATE_REASONS.has(code));
+  const attentionFirst = questions > 0 || reasons?.some((code) => code === "blocking_critic_feedback" || code === "degraded_coverage" || code === "degraded_critic_coverage" || !KNOWN_GATE_REASONS.has(code));
   const planner = props.run?.workflow?.nodes.some(({ id }) => id === "planner");
   const noPlan = planner === true ? "This run wrote no plan: it found no issue that needs one."
     : planner === false ? "This run’s steps did not include writing a plan." : "This run wrote no plan.";
@@ -381,7 +386,7 @@ function AuditDone(props: SummaryProps): ReactElement {
       <Problem detail={props.recordsError}>The run’s records could not be read.</Problem>
       <button className="button" type="button" onClick={props.onChanged}>Retry records</button>
     </div>}
-    {plan.value !== null ? <PlanCard runId={runId} plan={plan.value} questions={questions} draft={draft} scripted={overview?.executor === "scripted"} />
+    {plan.value !== null ? <PlanCard runId={runId} plan={plan.value} questions={questions} draft={draft} unknownTitle={unknownTitle} scripted={overview?.executor === "scripted"} />
       : props.recordsError !== null ? null
       : !props.recordsLoaded ? <p className="state" role="status">reading the run’s records</p>
       : plan.state === "error" ? <Problem detail={plan.error}>The plan could not be read.</Problem>
@@ -404,16 +409,16 @@ function AuditDone(props: SummaryProps): ReactElement {
 const KNOWN_GATE_REASONS = new Set(["unresolved_issues", "blocking_plan_questions", "blocking_critic_feedback", "degraded_coverage", "degraded_critic_coverage"]);
 
 /** What only the person can do now, plus coverage gaps, each a link to where it is handled. */
-function NeedsYou({ runId, questions, confirmed, reasons }: { readonly runId: string; readonly questions: number; readonly confirmed: ConfirmedYield | null; readonly reasons: readonly string[] }): ReactElement {
+function NeedsYou({ runId, questions, confirmed, reasons }: { readonly runId: string; readonly questions: number; readonly confirmed: ConfirmedYield | null; readonly reasons: readonly string[] | undefined }): ReactElement {
   const items: { readonly text: string; readonly tab: RunTab; readonly action: string; readonly verdict?: Verdict }[] = [
     ...(questions > 0 ? [{ text: `${counted(questions, "question")} only you can answer, before the tasks`, tab: "plan" as const, action: "Answer" }] : []),
     // The saved plan checks each after its tasks, as part of the work, and records its result (plan-export.ts).
     ...(confirmed !== null && confirmed.unsettled > 0 ? [{ text: `${counted(confirmed.unsettled, "issue")} the check could not settle: the plan checks them after its tasks`, tab: "issues" as const, action: "See them", verdict: "unsettled" as const }] : []),
-    ...(reasons.includes("blocking_critic_feedback") ? [{ text: "An objection to the plan that its revision does not answer", tab: "plan" as const, action: "Read it" }] : []),
-    ...(reasons.includes("degraded_coverage") ? [{ text: "Coverage is incomplete: not every part in scope was read in full", tab: "issues" as const, action: "See limits" }] : []),
-    ...(reasons.includes("degraded_critic_coverage") ? [{ text: "The plan review could not cover the whole plan", tab: "plan" as const, action: "Read it" }] : []),
+    ...(reasons?.includes("blocking_critic_feedback") ? [{ text: "An objection to the plan that its revision does not answer", tab: "plan" as const, action: "Read it" }] : []),
+    ...(reasons?.includes("degraded_coverage") ? [{ text: "Coverage is incomplete: not every part in scope was read in full", tab: "issues" as const, action: "See limits" }] : []),
+    ...(reasons?.includes("degraded_critic_coverage") ? [{ text: "The plan review could not cover the whole plan", tab: "plan" as const, action: "Read it" }] : []),
     // Any other reason the gate failed is not work the plan names: it is said as recorded, in words.
-    ...reasons.filter((code) => !KNOWN_GATE_REASONS.has(code)).map((code) => ({ text: `The gate did not pass: ${gateReasonLabel(code)}`, tab: "how-it-ran" as const, action: "See how it ran" })),
+    ...(reasons?.filter((code) => !KNOWN_GATE_REASONS.has(code)).map((code) => ({ text: `The gate did not pass: ${gateReasonLabel(code)}`, tab: "how-it-ran" as const, action: "See how it ran" })) ?? []),
   ];
   return <section aria-labelledby="needs-title" className="summary-section">
     <h2 className="panel-title" id="needs-title">Needs you</h2>

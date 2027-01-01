@@ -25,7 +25,7 @@ export function isDraftPlan({ state, questions, reasons }: { readonly state: str
  * find in the code, and the request to copy. On the Plan tab it renders as a compact action row so the first task stays
  * above the fold. Saved, the save button is gone, so a second click cannot write a second folder.
  */
-export function PlanCard({ runId, plan, questions, onPlanTab = false, draft, scripted }: { readonly runId: string; readonly plan: PersistedPlan; readonly questions: number; readonly onPlanTab?: boolean; readonly draft: boolean; readonly scripted: boolean }): ReactElement {
+export function PlanCard({ runId, plan, questions, onPlanTab = false, draft, unknownTitle, scripted }: { readonly runId: string; readonly plan: PersistedPlan; readonly questions: number; readonly onPlanTab?: boolean; readonly draft: boolean | null; readonly unknownTitle?: string; readonly scripted: boolean }): ReactElement {
   const { runs } = useApis();
   const [version, setVersion] = useState(0);
   // An event may reload the same plan as a fresh object. Only a content change invalidates the folder choice.
@@ -60,7 +60,7 @@ export function PlanCard({ runId, plan, questions, onPlanTab = false, draft, scr
   };
   const request = latest === null ? "" : `Work through ${latest.relative}/README.md in this project, one task at a time, as its AGENTS.md says.${questions > 0 ? " Ask me its questions first." : ""}`;
   const read = onPlanTab ? null : <Link className="more-link" to={{ page: "run", runId, tab: "plan", item: null }}>{latest === null ? "Read it first" : "Read the plan"}</Link>;
-  const title = `${draft ? "Draft plan" : "The plan is ready"} · ${counted(plan.tasks.length, "task")} for ${counted(plan.acceptedIssueIds.length, "issue")}`;
+  const title = `${draft === null ? unknownTitle ?? "Plan" : draft ? "Draft plan" : "The plan is ready"} · ${counted(plan.tasks.length, "task")} for ${counted(plan.acceptedIssueIds.length, "issue")}`;
   const saveButton = confirming ? <>
     {saved.loading ? <p className="state" role="status">Plan saved. Confirming the folder.</p> : <>
       {saved.error === null ? <p className="state" role="status">Plan saved. Its folder is not listed yet.</p>
