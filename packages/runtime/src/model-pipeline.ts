@@ -145,6 +145,12 @@ interface VerificationAnswers {
   readonly held: ReadonlyMap<string, readonly AuditFinding[]>;
   readonly executedChecks: ReadonlyMap<string, Awaited<ReturnType<VerificationExecutor["execute"]>>>;
 }
+function checkGaps(executedChecks: VerificationAnswers["executedChecks"]) {
+  return [...executedChecks].flatMap(([candidateId, output]) => [
+    ...output.deferredCheckIds.map((checkId) => ({ kind: "verification_check_deferred", candidateId, checkId })),
+    ...output.records.filter(({ state, result }) => state !== "completed" || result?.status !== "exited" || result.exitCode !== 0).map(({ checkId, state, result }) => ({ kind: "verification_check_incomplete_or_failed", candidateId, checkId, state, status: result?.status ?? null, exitCode: result?.exitCode ?? null })),
+  ]);
+}
 /** A model a second opinion could not be asked of, its allowance out until `until` (null: no reset was given). */
 interface SecondOpinionLimit { readonly modelProfileId: string; readonly until: string | null }
 /**
@@ -614,10 +620,7 @@ export class ModelAuditPipeline {
     await context.store.publish("verification-results", verification.results.map(({ candidateId, outcome: result, method, reason }) => ({ candidateId, result, method, ...(reason === undefined ? {} : { reason }) })));
     await context.store.publish("verification-operations", operations);
     await context.store.publish("verification-metrics", verification.metrics);
-    const executionGaps = [...executedChecks].flatMap(([candidateId, output]) => [
-      ...output.deferredCheckIds.map((checkId) => ({ kind: "verification_check_deferred", candidateId, checkId })),
-      ...output.records.filter(({ state, result }) => state !== "completed" || result?.status !== "exited" || result.exitCode !== 0).map(({ checkId, state, result }) => ({ kind: "verification_check_incomplete_or_failed", candidateId, checkId, state, status: result?.status ?? null, exitCode: result?.exitCode ?? null })),
-    ]);
+    const executionGaps = checkGaps(executedChecks);
     const clusteringGaps = await Promise.all((await context.store.listArtifacts()).filter(({ kind }) => kind.startsWith("clustering-rejected-"))
       .map(({ ref }) => context.store.artifacts.get<{ pairId: string; activityId: string; reason: string }>(ref)));
     const rejectedReviews = await Promise.all((await context.store.listArtifacts()).filter(({ kind }) => kind.startsWith("peer-review-rejected-"))
@@ -1243,7 +1246,7 @@ export class ModelAuditPipeline {
     const candidateFindings = Object.fromEntries([...variantsById].map(([candidateId, finding]) => [candidateId, [finding]]));
     const execution = this.#checksExecution();
     const items = Object.values(candidates).map((candidate) => verificationItem(candidate, candidateFindings[candidate.candidateId] ?? [], candidate.severity, execution !== undefined));
-    const { verification, operations, notAsked } = await this.#askVerifier({ candidateFindings, candidates, severityOf: ({ severity }) => severity, operationConflicts: [], round: 0, groupsKind: "variant-verification-groups" }, items, signal);
+    const { verification, operations, notAsked, executedChecks } = await this.#askVerifier({ candidateFindings, candidates, severityOf: ({ severity }) => severity, operationConflicts: [], round: 0, groupsKind: "variant-verification-groups" }, items, signal);
     if (notAsked.length > 0) await store.publish("variant-verification-questions-not-asked", notAsked);
     const results = verification.results.map(({ candidateId, outcome: result, method, reason }) => ({ candidateId, result, method, ...(reason === undefined ? {} : { reason }) }));
     await store.publish("variant-verification-results", results);
@@ -1258,7 +1261,17 @@ export class ModelAuditPipeline {
     const added = variants.issues.filter(isPlannable);
     const addedIds = new Set(added.map(({ candidateId }) => candidateId));
     const unanswered = records.filter(({ status }) => status === "unanswered").length;
-    const issues = withAddedIssues(base.canonicalIssues, added, [...(added.length === 0 ? [] : [`variant_search_issues_added:${added.length}`]), ...(unanswered === 0 ? [] : [`variant_search_batches_unanswered:${unanswered}`])]);
+    // Coverage includes every check, even when its variant never joins the issue set.
+    const gaps = checkGaps(executedChecks);
+    const contextLimited = verification.metrics.contextLimitedItemIds.length;
+    const issues = withAddedIssues(base.canonicalIssues, added, [
+      ...(added.length === 0 ? [] : [`variant_search_issues_added:${added.length}`]),
+      ...(unanswered === 0 ? [] : [`variant_search_batches_unanswered:${unanswered}`]),
+      ...records.flatMap(record => record.limitations.map(limitation => `variant_search:${limitation}`)),
+      ...(gaps.length === 0 ? [] : [`variant_search_unexamined_surfaces:${gaps.length}`]),
+      ...(notAsked.length === 0 ? [] : [`variant_search_verification_questions_not_asked:${notAsked.length}`]),
+      ...(contextLimited === 0 ? [] : [`variant_search_verification_question_exceeds_context:${contextLimited}`]),
+    ], gaps);
     const joined = [...variantsById].filter(([candidateId]) => addedIds.has(candidateId)).map(([, finding]) => finding);
     await store.publish("source-findings", [...base.sourceFindings, ...joined.map((finding) => ({ ...finding, status: "open" }))]);
     await store.publish("verification-results", [...base.verificationResults, ...results.filter(({ candidateId }) => addedIds.has(candidateId))]);

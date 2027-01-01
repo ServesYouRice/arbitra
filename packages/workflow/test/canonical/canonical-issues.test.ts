@@ -82,6 +82,9 @@ describe("canonical issue projection", () => {
     expect(joined.summary).toEqual({ ...base.summary, sourceFindingCount: 3, singleSourceCount: 3 });
     expect(joined.limitations).toEqual(["auditor_kind:model_auditors", "single_source_issues_planned_without_second_auditor:2", "variant_search_issues_added:1"]);
     expect(joined.coverage).toEqual(base.coverage);
+    expect(base.coverage.complete).toBe(true);
+    const gap = { kind: "verification_check_deferred", candidateId: "V-2" };
+    expect(withAddedIssues(base, [], [], [gap]).coverage).toEqual({ ...base.coverage, complete: false, unexaminedSurfaces: [gap] });
     expect(() => withAddedIssues(base, base.issues.slice(0, 1), [])).toThrow("DUPLICATE_CANONICAL_ISSUE:C-1");
   });
 });

@@ -103,14 +103,16 @@ export function canonicaliseIssues(board: CanonicalisationBoard, verification: r
 
 /**
  * The set with more issues after it, such as the variants the search proposed and verification confirmed. The set's
- * coverage stays as it was; its counts, its retained minority and the limitation that counts planned single-source
+ * coverage retains existing gaps and includes any new ones. Its counts, its retained minority and the limitation that counts planned single-source
  * issues are taken again over every issue, and `limitations` are added to its own.
  */
-export function withAddedIssues(set: CanonicalIssueSet, added: readonly CanonicalIssue[], limitations: readonly string[]): CanonicalIssueSet {
+export function withAddedIssues(set: CanonicalIssueSet, added: readonly CanonicalIssue[], limitations: readonly string[], addedSurfaces: readonly unknown[] = []): CanonicalIssueSet {
   const known = new Set(set.issues.map(({ candidateId }) => candidateId));
   for (const { candidateId } of added) { if (known.has(candidateId)) throw new Error(`DUPLICATE_CANONICAL_ISSUE:${candidateId}`); known.add(candidateId); }
   const issues = [...set.issues, ...added];
-  return Object.freeze({ ...set, issues: Object.freeze(issues), minorityFindingIds: Object.freeze(minorityOf(issues)),
+  const coverage = addedSurfaces.length === 0 ? set.coverage : Object.freeze({ ...set.coverage, complete: false,
+    unexaminedSurfaces: Object.freeze([...set.coverage.unexaminedSurfaces, ...addedSurfaces]) });
+  return Object.freeze({ ...set, coverage, issues: Object.freeze(issues), minorityFindingIds: Object.freeze(minorityOf(issues)),
     limitations: Object.freeze([...new Set([...set.limitations.filter((limitation) => !limitation.startsWith(`${SINGLE_SOURCE_PLANNED_COUNT}:`)), ...limitations, ...singleSourcePlanned(issues)])].sort()),
     summary: summaryOf(issues, set.summary.auditorCount) });
 }

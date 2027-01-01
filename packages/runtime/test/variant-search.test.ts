@@ -1,10 +1,11 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { runConfigSchema, type RunConfig } from "@arbitra/schemas/config.js";
 import { planIRSchema } from "@arbitra/schemas/plan.js";
 import type { HttpRequest, HttpResponse } from "@arbitra/providers/transport-contract.js";
+import { VerificationExecutor } from "../src/verification-execution.js";
 import { Orchestrator } from "../src/orchestrator.js";
 import { readStage } from "../src/pipeline.js";
 import { RunStore } from "../src/run-store.js";
@@ -30,7 +31,7 @@ afterEach(async () => { await Promise.all(directories.splice(0).map((path) => rm
 const line = (name: string) => `export const parse${name} = (text: string) => JSON.parse(text);`;
 type Body = Record<string, unknown>;
 
-async function fixture(options: { readonly variantSearch?: boolean; readonly failVariantCheckOnce?: boolean; readonly searcherFault?: "unknown_issue" | "output_limit" | "quota"; readonly highOnly?: boolean; readonly overlap?: "low-first" | "high-first" | "different" } = {}) {
+async function fixture(options: { readonly gaps?: boolean; readonly variantSearch?: boolean; readonly failVariantCheckOnce?: boolean; readonly searcherFault?: "unknown_issue" | "output_limit" | "quota"; readonly highOnly?: boolean; readonly overlap?: "low-first" | "high-first" | "different" } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "arbitra-variant-search-")); directories.push(directory);
   for (const name of ["A", "B", "C", "D", "E"]) await writeFile(join(directory, `${name.toLowerCase()}.ts`), `${line(name)}\n`, "utf8");
   const example = runConfigSchema.parse(JSON.parse(await readFile(new URL("../../../examples/audit-balanced.json", import.meta.url), "utf8")));
@@ -69,7 +70,7 @@ async function fixture(options: { readonly variantSearch?: boolean; readonly fai
     if (system.startsWith("Audit the supplied")) {
       calls.push({ stage: "discovery", url: request.url });
       const auditorId = /Every sourceFindingId must start with (.+)\/ and be unique/u.exec(system)?.[1] ?? "";
-      reply = text({ findings: [auditorId.startsWith("auditor-a") ? finding(`${auditorId}/1`, "a.ts", "Unchecked JSON.parse") : finding(`${auditorId}/1`, "c.ts", "Parse without a guard")], truncated: false, unexaminedDueToBudget: [], limitations: [] });
+      reply = text({ findings: [auditorId.startsWith("auditor-a") ? finding(`${auditorId}/1`, "a.ts", "Unchecked JSON.parse") : finding(`${auditorId}/1`, "c.ts", "Parse without a guard", options.gaps ? "medium" : "high")], truncated: false, unexaminedDueToBudget: [], limitations: [] });
     } else if (system.startsWith("Classify the relationship")) {
       // The two finders' reports read alike, so merging asks about them: one line in two files, each its own defect.
       calls.push({ stage: "merging", url: request.url });
@@ -92,7 +93,7 @@ async function fixture(options: { readonly variantSearch?: boolean; readonly fai
         reply = text({ findings: options.overlap === "low-first" ? [low, high] : [high, low], limitations: [] });
       }
       else reply = text({ findings: [finding(`${prefix}1`, "b.ts", "The same unchecked parse", "high", seed), finding(`${prefix}2`, "c.ts", "The same unchecked parse", "high", seed),
-        finding(`${prefix}3`, "d.ts", "The same unchecked parse", "high", seed), finding(`${prefix}4`, "e.ts", "The same unchecked parse", "medium", seed), finding(`${prefix}5`, "a.ts", "The same unchecked parse", "high", seed)], limitations: [] });
+        finding(`${prefix}3`, "d.ts", "The same unchecked parse", "high", seed), finding(`${prefix}4`, "e.ts", "The same unchecked parse", "medium", seed), finding(`${prefix}5`, "a.ts", "The same unchecked parse", "high", seed)], limitations: options.gaps ? ["Skipped generated sources"] : [] });
     } else if (system.startsWith("Answer the single")) {
       const parsed = JSON.parse(user) as { request: { question: string; context: { citedContext: { evidenceId: string }[] } } };
       calls.push({ stage: "verification", url: request.url, question: parsed.request.question });
@@ -162,6 +163,34 @@ describe("the variant search", () => {
     expect(planned.map(({ candidateId }) => candidateId).sort()).toEqual([seed.candidateId, variant.candidateId].sort());
     expect(JSON.stringify(await setup.read(core, run.runId, "implementation"))).toContain(variant.candidateId);
     expect((await setup.read<{ limitations: string[] }>(core, run.runId, "canonical-issues")).limitations).toContain("variant_search_issues_added:1");
+  });
+
+  it("keeps base coverage and reports variant gaps even for a variant that did not join", async () => {
+    const setup = await fixture({ gaps: true });
+    const execution = { driver: "docker", image: `local/node@sha256:${"a".repeat(64)}`, maximumRuns: 1,
+      checks: ["failed", "deferred"].map(id => ({ id, sourcePaths: ["a.ts", "e.ts"], executable: "/bin/node", arguments: ["test.js"] })) };
+    const checks = vi.spyOn(VerificationExecutor.prototype, "execute").mockImplementation(async (_, policy, paths) => ({
+      deferredCheckIds: paths.includes("a.ts") || paths.includes("e.ts") ? ["deferred"] : [],
+      records: paths.includes("e.ts") ? [{ id: "failed", checkId: "failed", state: "completed", result: { driver: "docker", image: policy.image,
+        checkId: "failed", isolation: "read_only_snapshot_no_network", status: "exited", cleanupCompleted: true, exitCode: 1, stdout: "", stderr: "", stopped: null } }] : [],
+    }));
+    onTestFinished(() => { checks.mockRestore(); });
+    const core = setup.create();
+    const run = await core.run({ ...setup.config, verification: { ...setup.config.verification, maxModelQuestionsPerRound: 1, execution } });
+    expect(run.state).toBe("COMPLETED");
+    type SetData = { coverage: { complete: boolean; unexaminedSurfaces: unknown[] }; limitations: string[]; issues: Issue[] };
+    const { canonicalIssues: base } = await setup.read<{ canonicalIssues: SetData }>(core, run.runId, "variant-search-base");
+    const final = await setup.read<SetData>(core, run.runId, "canonical-issues");
+    const omitted = await setup.read<{ candidateId: string }[]>(core, run.runId, "variant-verification-questions-not-asked");
+    expect(omitted).toHaveLength(1);
+    const candidateId = omitted[0]?.candidateId;
+    expect(final.issues.some(issue => issue.candidateId === candidateId)).toBe(false);
+    expect(base.coverage.unexaminedSurfaces).toHaveLength(1);
+    expect(final.coverage.unexaminedSurfaces).toEqual([...base.coverage.unexaminedSurfaces,
+      { kind: "verification_check_deferred", candidateId, checkId: "deferred" },
+      { kind: "verification_check_incomplete_or_failed", candidateId, checkId: "failed", state: "completed", status: "exited", exitCode: 1 }]);
+    expect(final.coverage.complete).toBe(false);
+    expect(final.limitations).toEqual(expect.arrayContaining([...base.limitations, "variant_search:Skipped generated sources", "variant_search_verification_questions_not_asked:1", "variant_search_unexamined_surfaces:2"]));
   });
 
   it("resumes without searching a finished batch again, and searches from the issues it started with", async () => {
