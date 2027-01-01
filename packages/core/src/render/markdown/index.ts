@@ -85,6 +85,7 @@ export function renderTask(task: ManifestTask, writeScope: readonly string[], re
   return markdownFile([
     `# ${inlineCode(task.id)}`,
     `> **Trust warning.** ${TRUST_WARNING}`,
+    ...(task.blockingQuestionId === undefined ? [] : [`**Not ready.** Resolve ${inlineCode(task.blockingQuestionId)} in the unresolved questions before starting work.`]),
     frameUntrusted(task.title),
     "## Goal", frameUntrusted(task.goal.objective),
     "## Done when", task.goal.doneWhen.map(frameUntrusted).join("\n\n"),
@@ -101,7 +102,7 @@ export function renderTask(task: ManifestTask, writeScope: readonly string[], re
     "## Acceptance", task.acceptanceCriteria.map(frameUntrusted).join("\n\n"),
     "## Verification",
     ...prose("### Preconditions", task.verification.preconditions),
-    ...(commands ? [commands] : ["No command proves this task. Carry out each check below and record what it showed as the task's evidence."]),
+    ...(task.blockingQuestionId !== undefined ? ["Verification is pending task expansion."] : commands ? [commands] : ["No command proves this task. Carry out each check below and record what it showed as the task's evidence."]),
     ...(commands && checks.length ? ["Carry out the checks below in addition to running the commands."] : []),
     ...prose("### Checks", checks),
     "## Rollback", (task.rollbackPlan ?? []).map(frameUntrusted).join("\n\n"),

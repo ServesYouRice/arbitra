@@ -22,6 +22,7 @@ export interface ManifestTask {
   readonly invariants?: readonly string[];
   readonly outOfScope?: readonly string[];
   readonly acceptanceCriteria: readonly string[];
+  readonly blockingQuestionId?: string;
   readonly verification: { readonly preconditions?: readonly string[]; readonly commands: readonly ManifestCommand[]; readonly checks?: readonly string[] };
   readonly rollbackPlan?: readonly string[];
   readonly escalateIf?: readonly string[];
@@ -66,7 +67,7 @@ export interface ImplementationManifest {
     readonly acceptance: readonly { readonly id: string; readonly assertion: string }[];
     readonly outOfScope?: readonly string[];
   };
-  readonly unresolvedQuestions?: readonly { readonly id: string; readonly question?: string; readonly statement?: string; readonly blastRadius?: string }[];
+  readonly unresolvedQuestions?: readonly { readonly id: string; readonly question?: string; readonly statement?: string; readonly blocking?: boolean; readonly blastRadius?: string }[];
   readonly issues?: readonly ManifestIssue[];
   readonly validation: readonly { readonly id: string; readonly assertion: string; readonly evidence?: readonly string[]; readonly addresses?: readonly string[] }[];
   readonly phases?: readonly { readonly id: string; readonly title: string; readonly goal?: string }[];
@@ -86,7 +87,9 @@ export function assertImplementationManifest(value: ImplementationManifest): voi
     // A task is proven by a command or, where none can prove it, by checks its executor reads for. Observed live (a
     // handbook and its deployment repository, November 28, 2026): 7 of 104 tasks edit Markdown only and carry checks and
     // no command, and the whole handoff was refused over the first.
-    if (task.verification.commands.length === 0 && verificationChecks(task).length === 0) throw new Error(`TASK_WITHOUT_VERIFICATION:${task.id}`);
+    if (task.blockingQuestionId !== undefined && task.blockingQuestionId === `expansion-${task.id}/not-expanded`
+      && value.unresolvedQuestions?.some(question => question.id === task.blockingQuestionId && question.blocking === true)) continue;
+    if (task.blockingQuestionId !== undefined || (task.verification.commands.length === 0 && verificationChecks(task).length === 0)) throw new Error(`TASK_WITHOUT_VERIFICATION:${task.id}`);
   }
 }
 

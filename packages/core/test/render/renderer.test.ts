@@ -102,6 +102,30 @@ describe("deterministic implementation renderer", () => {
     }
   });
 
+  it("renders a blocked outline without selecting it or granting writes", () => {
+    const [task] = fixture.tasks;
+    if (!task) throw new Error("missing task");
+    const question = { id: "expansion-TASK-001/not-expanded", question: "How should this be implemented?", blocking: true };
+    const outline = { ...task, blockingQuestionId: question.id, verification: { commands: [], checks: [] } };
+    const manifest = { ...fixture, unresolvedQuestions: [question], tasks: [outline, { ...task, id: "TASK-002" }] };
+    const tree = renderImplementation(manifest, { effectiveWriteScopes: options.effectiveWriteScopes });
+    const contract = tree["tasks/TASK-001/task.md"];
+    expect(contract).toContain("Not ready");
+    expect(contract).toContain(question.id);
+    expect(contract).toContain("Empty — this task is display-only.");
+    expect(contract).not.toContain("Carry out each check");
+    expect(tree["AGENTS.md"]).toContain("TASK-002");
+    expect(tree["tasks/TASK-002/task.md"]).toContain("## Verification");
+    const blocked = renderImplementation({ ...manifest, tasks: [outline] }, options);
+    for (const path of ["AGENTS.md", "CLAUDE.md", "GEMINI.md"]) {
+      expect(blocked[path]).toContain("No task is ready");
+      expect(blocked[path]).not.toContain("TASK-001");
+    }
+    for (const unresolvedQuestions of [[], [{ ...question, blocking: false }], [{ ...question, id: "unrelated" }]]) {
+      expect(() => renderImplementation({ ...manifest, unresolvedQuestions }, options)).toThrow("TASK_WITHOUT_VERIFICATION:TASK-001");
+    }
+  });
+
   it("takes a task its checks prove when no command can, and refuses one with neither", () => {
     const withVerification = (verification: ImplementationManifest["tasks"][number]["verification"]): ImplementationManifest => ({ ...fixture, tasks: fixture.tasks.map((task) => task.id === "TASK-001" ? { ...task, verification } : task) });
     const tree = renderImplementation(withVerification({ preconditions: [], commands: [], checks: ["Read the changed passage <script>.", "  "] }), options);

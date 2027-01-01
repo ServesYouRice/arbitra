@@ -1601,11 +1601,14 @@ export class ModelAuditPipeline {
         reproduceFirst: planned.has(issue.candidateId) };
     });
     const plannedIds = listed.filter(({ status }) => status === "planned").map(({ id }) => id);
+    const blocking = new Set(plan.unresolvedQuestions.filter(question => question.blocking).map(question => question.id));
     const manifest: ImplementationManifest & { readonly planIR: PlanIR } = {
       manifestVersion: "1.0.0", run: { runId: store.runId, mode: "audit", repository: this.context.snapshot.root, scopeKind: this.config.scope.kind,
         snapshot: { files: this.context.snapshot.files.map(({ path }) => path) }, metrics: { modelCalls: null, tokens: null, cost: null, note: "Actual provider activity is recorded in run traces. Tests have not been executed." } },
       requirements: { assumptions: [], ambiguities: [], acceptance: [] }, unresolvedQuestions: plan.unresolvedQuestions, issues: listed, validation: plan.validationContract.validation,
-      tasks: plan.tasks.map(({ estimatedTurns, ...task }) => ({ ...task, phase: "implementation", ...(estimatedTurns === null ? {} : { estimatedTurns }),
+      tasks: plan.tasks.map(({ estimatedTurns, ...task }) => ({ ...task, phase: "implementation",
+        ...(blocking.has(`expansion-${task.id}/not-expanded`) ? { blockingQuestionId: `expansion-${task.id}/not-expanded` } : {}),
+        ...(estimatedTurns === null ? {} : { estimatedTurns }),
         verification: { ...task.verification, commands: task.verification.commands.map((command) => ({ ...command, executionPolicy: "requires_approval" })) } })),
       planIR: plan,
       progressSchema: { type: "object", additionalProperties: false, required: ["taskId", "status"], properties: {

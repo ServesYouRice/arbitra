@@ -23,7 +23,7 @@ export function renderImplementation(manifest: ImplementationManifest, options: 
 
   emit("manifest.json", `${stableJson(manifest)}\n`);
   emit("README.md", renderReadme(manifest));
-  const selectedScope = scopes.get(selected.id) ?? { write: [], read: [] };
+  const selectedScope = (selected && scopes.get(selected.id)) ?? { write: [], read: [] };
   emit("AGENTS.md", renderAgentEntrypoint(manifest, selected, selectedScope.write, selectedScope.read));
   if (options.adapters?.includes("claude")) emit("CLAUDE.md", renderProviderAdapter("Claude Code", selected));
   if (options.adapters?.includes("gemini")) emit("GEMINI.md", renderProviderAdapter("Gemini", selected));
@@ -56,16 +56,20 @@ export function writeImplementation(tree: RenderedTree, directory: string): void
   }
 }
 
-function selectTask(manifest: ImplementationManifest, selected?: string): ManifestTask {
-  const task = selected === undefined ? [...manifest.tasks].sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0)[0] : manifest.tasks.find(({ id }) => id === selected);
-  if (task === undefined) throw new Error(`UNKNOWN_SELECTED_TASK:${selected ?? "none"}`);
-  return task;
+function selectTask(manifest: ImplementationManifest, selected?: string): ManifestTask | undefined {
+  if (selected !== undefined || manifest.tasks.length === 0) {
+    const task = manifest.tasks.find(({ id }) => id === selected);
+    if (task === undefined) throw new Error(`UNKNOWN_SELECTED_TASK:${selected ?? "none"}`);
+    // An explicit selection never authorizes switching to another task.
+    return task.blockingQuestionId === undefined ? task : undefined;
+  }
+  return manifest.tasks.filter(task => task.blockingQuestionId === undefined).sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0)[0];
 }
 
 function scopeFor(task: ManifestTask, options: RenderOptions, issueIds: ReadonlySet<string>): { write: readonly string[]; read: readonly string[] } {
   const excluded = task.filesNotToTouch ?? [];
   const proposed = task.scope.likelyFiles;
-  const write = unique((options.effectiveWriteScopes[task.id] ?? []).filter((path) => safeRelative(path) && proposed.some((pattern) => matches(pattern, path)) && !excluded.some((pattern) => matches(pattern, path))));
+  const write = task.blockingQuestionId !== undefined ? [] : unique((options.effectiveWriteScopes[task.id] ?? []).filter((path) => safeRelative(path) && proposed.some((pattern) => matches(pattern, path)) && !excluded.some((pattern) => matches(pattern, path))));
   const proposedRead = options.effectiveReadScopes?.[task.id] ?? task.readFirst;
   const documents = (task.addresses.issues ?? []).filter(id => issueIds.has(id)).map(id => `implementation/issues/${id}.md`);
   const read = unique([...proposedRead, ...documents].filter(safeRelative));

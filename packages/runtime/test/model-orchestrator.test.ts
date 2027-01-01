@@ -34,7 +34,7 @@ const SUGGESTED_QUESTIONS = [
 ] as const;
 afterEach(async () => { await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
 
-async function fixture(options: { secondFile?: boolean; supplements?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; planQuestion?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; limitGroup?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; singleVote?: "accept" | "reject"; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two" | "resolved"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" } = {}) {
+async function fixture(options: { secondFile?: boolean; supplements?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; planQuestion?: boolean; outlineOnly?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; limitGroup?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; singleVote?: "accept" | "reject"; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two" | "resolved"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "arbitra-model-run-")); directories.push(directory);
   const manyIssues = options.largePeerContext === true || options.largePlannerContext === true;
   // A cited line that names a function another file defines: the question is handed that definition.
@@ -311,6 +311,15 @@ async function fixture(options: { secondFile?: boolean; supplements?: boolean; r
         traceability: { ...planTemplate.traceability, issueToValidation: acceptedIssueIds.map((issueId) => ({ issueId, validationIds: ["VAL-001"] })) }, premiseReport: input.premiseReport,
         ...(options.planQuestion === true ? { unresolvedQuestions: [{ id: "Q-null", question: "Throw or default when the value is null?", blocking: true, blastRadius: "high" }] } : {}),
         ...(options.suggestedQuestions === true ? { unresolvedQuestions: SUGGESTED_QUESTIONS } : {}) };
+      if (options.outlineOnly) {
+        const question = { id: "expansion-TASK-001/not-expanded", question: "How should it be carried out?", blocking: true, blastRadius: "high" };
+        const plan = output as ReturnType<typeof planIRSchema.parse>;
+        output = { ...plan, unresolvedQuestions: [question], tasks: plan.tasks.map(task => ({
+          ...task, filesNotToTouch: [], readFirst: [], context: [`Not expanded: see question ${question.id}.`], invariants: [], outOfScope: [],
+          implementationGuidance: [], acceptanceCriteria: [], verification: { preconditions: [], commands: [], checks: [] },
+          rollbackPlan: [], escalateIf: [], expectedEvidence: [], estimatedTurns: null,
+        })) };
+      }
     } else if (system.startsWith("Revise the supplied Plan IR to apply the operator's answers")) {
       requests.push({ stage: "plan-answers", url: request.url });
       const input = JSON.parse(user) as { plan: ReturnType<typeof planIRSchema.parse>; operatorAnswers: { questionId: string; question: string; answer: string }[] };
@@ -2743,6 +2752,19 @@ describe("composed model audits", () => {
         expect(requests.filter(({ stage }) => stage === "revision")).toHaveLength(1);
       }
     }
+  });
+
+  it("hands off an unexpanded outline as blocked with its question", async () => {
+    const { create, config } = await fixture({ outlineOnly: true });
+    const core = create();
+    const result = await core.run(config);
+    const artifacts = await core.artifacts(result.runId);
+    expect(artifacts.some(({ kind }) => kind === "implementation-unavailable")).toBe(false);
+    const tree = JSON.parse((await core.artifact(result.runId, artifacts.find(({ kind }) => kind === "implementation")?.artifactId ?? "") as { content: string }).content) as Record<string, string>;
+    expect(tree["AGENTS.md"]).toContain("No task is ready");
+    expect(tree["tasks/TASK-001/task.md"]).toContain("expansion-TASK-001/not-expanded");
+    expect(tree["tasks/TASK-001/task.md"]).toContain("Not ready");
+    expect(Object.keys(tree).some(path => path.startsWith("issues/"))).toBe(true);
   });
 
   it("hands off the final plan with each issue's evidence, a failing test first, and a result to report", async () => {
