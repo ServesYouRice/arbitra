@@ -474,8 +474,15 @@ function prompt(task: ExportTask, issues: ReadonlyMap<string, ExportIssue>, all:
   const own = new Set([...task.addresses.validation ?? [], ...task.addresses.issues.flatMap((id) => cited.links.get(id) ?? [])]);
   const checks = [...new Set(text.match(/\bVAL-\d+\b/gu) ?? [])].map((id) => cited.validation.get(id)).filter((entry): entry is ExportValidation => entry !== undefined)
     .map(({ id, assertion, evidence }) => `- ${id}${own.has(id) ? "" : " (cited for reference, not one of this task's checks)"}: ${assertion}${evidence.length === 0 ? "" : `\n  Evidence: ${evidence.join("; ")}`}`);
-  const questions = [...cited.questions.values()].filter(({ id }) => new RegExp(`${id.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}(?![\\w-])`, "u").test(text))
-    .map(({ id, question, blocking }) => `- ${id}${blocking ? " (blocking: the README asks it first)" : ""}: ${question}`);
+  const questions = [...cited.questions.values()].filter(({ id }) => new RegExp(`${id.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}(?![\\w-])`, "u").test(text));
+  const blocking = questions.filter(entry => entry.blocking);
+  const optional = questions.filter(entry => !entry.blocking);
+  const instructions = [
+    ...(blocking.length === 0 ? [] : ["Blocking questions", "Stop before changing code and ask the person you are working with to decide each unanswered question. Follow their answers.",
+      ...blocking.map(({ id, question, suggestion }) => `- ${id}: ${question}${suggestion === undefined ? "" : `\n  Suggestion only, undecided: ${suggestion.answer}`}`)]),
+    ...(optional.length === 0 ? [] : ["Nonblocking questions", "Follow the person's answers. For each unanswered nonblocking question, use the default below or the one stated in the question, if any.",
+      ...optional.map(({ id, question, suggestion }) => `- ${id}: ${question}${suggestion === undefined ? "" : `\n  Default if unanswered: ${suggestion.answer}`}`)]),
+  ];
   const list = (items: readonly string[]) => items.length === 0 ? "- none" : items.map((item) => `- ${item}`).join("\n");
   const section = (tag: string, body: string) => `<${tag}>\n${body}\n</${tag}>`;
   const fixes = task.addresses.issues.map((id) => issues.get(id)).filter((issue): issue is ExportIssue => issue !== undefined)
@@ -505,7 +512,7 @@ function prompt(task: ExportTask, issues: ReadonlyMap<string, ExportIssue>, all:
     section("constraints", `Do not change:\n${list([...task.filesNotToTouch, ...task.outOfScope])}\n\nKeep true:\n${list(task.invariants)}`), "",
     ...(task.addresses.issues.length === 0 ? [] : [section("reproduce_first", `For ${task.addresses.issues.length === 1 ? "the issue" : "each issue"} this task fixes (${task.addresses.issues.map((id) => `\`${id}\``).join(", ")}): ${REPRODUCE_FIRST}`), ""]),
     section("steps", [premiseStep(premises), ...task.implementationGuidance.length === 0 ? ["Make the smallest change that meets the success criteria."] : task.implementationGuidance].map((step, index) => `${index + 1}. ${step}`).join("\n")), "",
-    ...(questions.length === 0 ? [] : [section("open_questions", `If the person you are working with has answered one, follow the answer; otherwise take the default it states.\n${questions.join("\n")}`), ""]),
+    ...(questions.length === 0 ? [] : [section("open_questions", instructions.join("\n")), ""]),
     ...(checks.length === 0 ? [] : [section("validation", checks.join("\n")), ""]),
     section("success_criteria", list([...task.goal.doneWhen, ...task.acceptanceCriteria])), "",
     section("verify", `${list([...task.verification.preconditions, ...task.verification.checks])}${commands === "" ? "" : `\n\n${commands}`}\n\n${END_TO_END}`), "",

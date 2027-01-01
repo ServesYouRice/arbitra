@@ -16,6 +16,37 @@ const task = (id: string, capability: "frontier" | "balanced" | "fast", dependsO
   verification: { preconditions: [], commands: [{ command: "npm test", expectedExitCode: 0, executionPolicy: "requires_approval" }], checks: [] }, rollbackPlan: [],
 });
 
+it("separates blocking decisions from defaults in a standalone task prompt", async () => {
+  const repository = await mkdtemp(join(tmpdir(), "arbitra-plan-export-"));
+  try {
+    const suggestion = (answer: string) => ({ answer, reason: "Existing convention", alternatives: [] });
+    const content = {
+      "plan-ir": { title: "Plan", tasks: [{ ...task("TASK-1", "frontier"), context: ["See Q-1, Q-2 and Q-3."] }], unresolvedQuestions: [
+        { id: "Q-1", question: "Which route?", blocking: true, blastRadius: "high", suggestion: suggestion("North") },
+        { id: "Q-2", question: "Which colour?", blocking: false, blastRadius: "low", suggestion: suggestion("Ocean blue") },
+        { id: "Q-3", question: "Which host?", blocking: true, blastRadius: "high" },
+      ] },
+      "canonical-issues": { issues: [{ candidateId: "C-1", severity: "high", disposition: "accepted", claim: { title: "A defect", description: "It breaks." } }] },
+    };
+    const orchestrator = {
+      overview: async () => ({ repository, workflowId: "audit-deep" }), repositoryMatches: async () => true, modules: async () => [],
+      artifacts: async () => Object.keys(content).map((kind) => ({ kind, artifactId: kind })),
+      artifact: async (_runId: string, id: keyof typeof content) => ({ content: JSON.stringify(content[id]) }),
+    } as unknown as Orchestrator;
+    const { directory } = await exportPlan(orchestrator, "run-12345678-abcd");
+    const prompt = await readFile(join(directory, "prompts", "1-strong-model", "01-TASK-1.md"), "utf8");
+    const section = prompt.split("<open_questions>")[1]?.split("</open_questions>")[0] ?? "";
+    const [blocking, nonblocking] = section.split("Nonblocking questions");
+    expect(blocking).toContain("Stop before changing code and ask the person");
+    expect(blocking).toContain("Which host?");
+    expect(blocking).toContain("Suggestion only, undecided: North");
+    expect(blocking).not.toContain("default");
+    expect(nonblocking).toContain("Which colour?");
+    expect(nonblocking).toContain("Default if unanswered: Ocean blue");
+    expect(await readFile(join(directory, "AGENTS.md"), "utf8")).toContain("ask the person you are working with before starting");
+  } finally { await rm(repository, { recursive: true, force: true }); }
+});
+
 it("shows what the verifier said in an unsure check's prompt, and reads an issue set saved before it said anything", async () => {
   // Observed on the real-project runs (October 2026): a "cannot tell" outcome carried no reason, so checking one meant reading its tool trace.
   const repository = await mkdtemp(join(tmpdir(), "arbitra-plan-export-"));
