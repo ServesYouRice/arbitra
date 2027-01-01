@@ -363,12 +363,22 @@ export class ModelAuditPipeline {
     const conflictVotes = new Map<string, ConflictResolutionVote>();
     let { candidates, candidateFindings } = issueBoard.view();
     let consensus: ConsensusState = initial.consensus;
+    const refreshConsensus = (round: number) => {
+      // Consensus is still counted over every finder: one left out is a reviewer missing, not one fewer auditor.
+      consensus = computeConsensus({ candidates }, context.policy, { auditors: context.auditors, round, maximumRounds: context.maximumRounds });
+      candidates = Object.fromEntries(Object.entries(candidates).map(([id, candidate]) => {
+        const outcome = consensus.candidates.find(({ candidateId }) => candidateId === id)?.outcome;
+        return [id, { ...candidate, status: outcome === "accepted" || outcome === "rejected" ? outcome : "needs_verification" }];
+      }));
+    };
     // A finder left out reviews nothing; its findings are reviewed by the others.
     const reviewers = this.#reviewers();
     for (let round = 1; round <= context.maximumRounds && reviewers.length > 1 && Object.keys(candidates).length > 0; round += 1) {
       if (round > 1 && issueBoard.conflicts.length > 0) {
         await this.resolveConflicts(issueBoard, round, signal, conflictVotes);
         ({ candidates, candidateFindings } = issueBoard.view());
+        // The projection reflects the last vote. Select from consensus on the refreshed board instead.
+        refreshConsensus(round - 1);
       }
       // An incremental run whose peer-review identity matches its base presents the base's views, so they can be reused.
       const rng = new SeededRng(this.#peerReviewSeed ?? context.store.runId);
@@ -480,12 +490,7 @@ export class ModelAuditPipeline {
         const prior = previous[id];
         return [id, prior !== undefined && candidateSignature(prior) === candidateSignature(candidate) ? { ...candidate, lastChangedRound: prior.lastChangedRound } : candidate];
       }));
-      // Consensus is still counted over every finder: one left out is a reviewer missing, not one fewer auditor.
-      consensus = computeConsensus({ candidates }, context.policy, { auditors: context.auditors, round, maximumRounds: context.maximumRounds });
-      candidates = Object.fromEntries(Object.entries(candidates).map(([id, candidate]) => {
-        const outcome = consensus.candidates.find(({ candidateId }) => candidateId === id)?.outcome;
-        return [id, { ...candidate, status: outcome === "accepted" || outcome === "rejected" ? outcome : "needs_verification" }];
-      }));
+      refreshConsensus(round);
       await context.store.publish(`peer-review-round-${round}`, { board: { candidates }, lineage: issueBoard.view().board, consensus, dispatches: review.dispatches, conflicts: issueBoard.conflicts, resolvedConflicts: issueBoard.resolvedConflicts });
       if (consensus.candidates.every(({ outcome }) => outcome === "accepted" || outcome === "rejected")) break;
     }
