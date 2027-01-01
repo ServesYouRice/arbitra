@@ -64,7 +64,7 @@ describe("verification subgraph", () => {
       { sink: { async append() {} }, model: { async verify({ candidateId }) { requests.push(candidateId); return { outcome: "CONFIRMED", evidenceIds: ["ev-1"], artifactRefs: [], activityId: "model", confidence: 0.9 }; } } });
     expect(requests).toEqual(["C-1"]);
     expect(run.results.map(({ outcome }) => outcome)).toEqual(["CONFIRMED", "STILL_NEEDS_VERIFICATION", "CONFIRMED"]);
-    expect(run.metrics).toMatchObject({ itemCount: 3, modelCalls: 1, resolvedDisputes: 2 });
+    expect(run.metrics).toMatchObject({ itemCount: 3, modelCalls: 1, resolvedDisputes: 2, questionLimitedItemIds: ["C-2"] });
   });
 
   it("leaves an item unverified when its question cannot fit, and spends no model question on it", async () => {

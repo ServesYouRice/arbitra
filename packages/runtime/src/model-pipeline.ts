@@ -745,7 +745,8 @@ export class ModelAuditPipeline {
     const windowed = new Set<string>();
     const windowFor = (activityId: string, candidateIds: readonly string[], checker: string): NonNullable<SourceOptions["window"]> | undefined => !windows || candidateIds.some(severe) || this.config.models[checker]?.supports.tools !== true ? undefined
       : (path, content, cited) => { const window = sourceWindow(path, content, cited); if (window !== undefined) windowed.add(activityId); return window; };
-    const question = (request: ModelVerificationRequest, findings: readonly AuditFinding[] = candidateFindings[request.candidateId] ?? [], activityId = `verification/${request.candidateId}/question`, wholeFiles = false) => {
+    const questionId = (candidateId: string) => `verification/${candidateId}/question`;
+    const question = (request: ModelVerificationRequest, findings: readonly AuditFinding[] = candidateFindings[request.candidateId] ?? [], activityId = questionId(request.candidateId), wholeFiles = false) => {
       const names = neutralNames(); const presented = names.present(request, findings);
       const known = new Set(presented.request.context.citedContext.map(({ evidenceId }) => evidenceId));
       const checker = checkerOf(request.candidateId);
@@ -1067,7 +1068,8 @@ export class ModelAuditPipeline {
         // already reads, while the files it reads stay within a bound and the call fits.
         group: async (requests) => {
           // Questions go in the order of the files they cite, so neighbours share the most of their start.
-          if (perCall <= 1) { spare -= requests.length; return (cacheLayout ? byCitedFiles(requests) : requests).map((request) => [request]); }
+          spare -= requests.length;
+          if (perCall <= 1) return (cacheLayout ? byCitedFiles(requests) : requests).map((request) => [request]);
           // From 1.2.0: only questions of one checker whose cited files strongly overlap, the same primary file first
           // (verification-groups.ts), while a call that carries their files whole fits. The calls go out in the order
           // of the files they cite, as single questions do, so neighbours share the most of their start.
@@ -1081,7 +1083,6 @@ export class ModelAuditPipeline {
             const ordered = placed.map((group) => ({ group: group.map(({ request }) => request), paths: [...new Set(group.flatMap(({ candidateId }) => pathsOf(candidateId)))].sort((a, b) => a.localeCompare(b)) }))
               .sort((a, b) => byPathLists(a.paths, b.paths)).map(({ group }) => group);
             await context.store.publish(scope.groupsKind, ordered.map((group) => ({ candidateIds: group.map(({ candidateId }) => candidateId), activityId: group.length === 1 ? question(group[0] as ModelVerificationRequest).activityId : groupQuestion(group).activityId })));
-            spare -= ordered.length;
             return ordered;
           }
           const groups: ModelVerificationRequest[][] = []; const taken = new Set<string>();
@@ -1099,7 +1100,6 @@ export class ModelAuditPipeline {
             groups.push(group);
           }
           await context.store.publish(scope.groupsKind, groups.map((group) => ({ candidateIds: group.map(({ candidateId }) => candidateId), activityId: group.length === 1 ? question(group[0] as ModelVerificationRequest).activityId : groupQuestion(group).activityId })));
-          spare -= groups.length;
           return groups;
         },
         verifyGroup: async (requests) => {
@@ -1108,6 +1108,7 @@ export class ModelAuditPipeline {
         },
       },
     });
+    for (const candidateId of verification.metrics.questionLimitedItemIds) notAsked.push({ candidateId, activityId: questionId(candidateId) });
     // What each question was handed beside the files its candidate cites, so a later run can set it against the tool calls.
     if (cacheLayout && perCall <= 1) await context.store.publish(scope.groupsKind.replace("groups", "related-source"), items.map(({ candidateId }) => {
       const supplied = withoutRelated.has(candidateId) ? undefined : relatedOf(candidateId, candidateFindings[candidateId] ?? []);

@@ -37,7 +37,7 @@ const SUGGESTED_QUESTIONS = [
 ] as const;
 afterEach(async () => { await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
 
-async function fixture(options: { secondFile?: boolean; supplements?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; clusteringFault?: "refusal" | "invalid" | "limit" | "provider"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; shortId?: "planner" | "plan-answers" | "restart"; planQuestion?: boolean; outlineOnly?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; beforeVerification?: () => Promise<void>; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; limitGroup?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; singleVote?: "accept" | "reject"; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two" | "resolved"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; placeRisk?: boolean; undecidedPlace?: string; invalidPlace?: string; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; answerLimit?: "fresh" | "recorded" | "singleton"; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" | "contradictory" } = {}) {
+async function fixture(options: { secondFile?: boolean; supplements?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; threeIssues?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; clusteringFault?: "refusal" | "invalid" | "limit" | "provider"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; shortId?: "planner" | "plan-answers" | "restart"; planQuestion?: boolean; outlineOnly?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; beforeVerification?: () => Promise<void>; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; limitGroup?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; singleVote?: "accept" | "reject"; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two" | "resolved"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; placeRisk?: boolean; undecidedPlace?: string; invalidPlace?: string; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; answerLimit?: "fresh" | "recorded" | "singleton"; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" | "contradictory" } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "arbitra-model-run-")); directories.push(directory);
   const manyIssues = options.largePeerContext === true || options.largePlannerContext === true;
   // A cited line that names a function another file defines: the question is handed that definition.
@@ -166,7 +166,7 @@ async function fixture(options: { secondFile?: boolean; supplements?: boolean; r
       if (manyIssues) {
         const envelope = output as { findings: Record<string, unknown>[] };
         const original = envelope.findings[0];
-        envelope.findings = Array.from({ length: 4 }, (_, index) => ({ ...original, severity: options.severities?.[index] ?? original?.["severity"], sourceFindingId: `${auditorId}/${index + 1}`, title: `Null claim ${index}`, recommendedFix: `${index}: ` + "Check guard. ".repeat(options.packedPeerContext === true ? 600 : options.largePeerContext === true ? 750 : 1), locations: [{ id: `${auditorId}-L${index}`, path: "a.ts", startLine: index + 1, endLine: index + 1 }], evidence: [{ id: `${auditorId}-E${index}`, text: "const value = null;", locationIds: [`${auditorId}-L${index}`] }] }));
+        envelope.findings = Array.from({ length: options.threeIssues === true ? 3 : 4 }, (_, index) => ({ ...original, severity: options.severities?.[index] ?? original?.["severity"], sourceFindingId: `${auditorId}/${index + 1}`, title: `Null claim ${index}`, recommendedFix: `${index}: ` + "Check guard. ".repeat(options.packedPeerContext === true ? 600 : options.largePeerContext === true ? 750 : 1), locations: [{ id: `${auditorId}-L${index}`, path: "a.ts", startLine: index + 1, endLine: index + 1 }], evidence: [{ id: `${auditorId}-E${index}`, text: "const value = null;", locationIds: [`${auditorId}-L${index}`] }] }));
       }
       if (options.soleFinder !== undefined && options.soleFinder !== auditorId) (output as { findings: unknown[] }).findings = [];
     } else if (system.startsWith("Compare the supplied candidate pair")) {
@@ -2449,10 +2449,39 @@ describe("composed model audits", () => {
     expect(ranking.map(({ candidateId }) => candidateId)).toEqual(ranking.map(({ candidateId }) => candidateId).sort((a, b) => a.localeCompare(b)));
   });
 
+  it.each(["group", "single", "unlimited"] as const)("accounts for each first question in the question allowance: %s", async mode => {
+    const { create, config, verificationInputs } = await fixture(mode === "group"
+      ? { ambiguousClustering: true, verificationByPlace: true, placeBesideMerge: true }
+      : { largePeerContext: true, threeIssues: true });
+    const core = create();
+    const result = await core.run({ ...config, verification: { ...config.verification, reaskMergedPlaces: "always", maxQuestionsPerCall: mode === "group" ? 2 : 1,
+      ...(mode === "unlimited" ? {} : { maxModelQuestionsPerRound: 2 }) } });
+    expect(result.state).toBe("COMPLETED");
+    const artifacts = await core.artifacts(result.runId);
+    const read = async <T>(kind: string) => JSON.parse((await core.artifact(result.runId, artifacts.find(artifact => artifact.kind === kind)?.artifactId ?? "") as { content: string }).content) as T;
+    expect(verificationInputs).toHaveLength(mode === "unlimited" ? 3 : 2);
+    const omitted = artifacts.filter(({ kind }) => kind === "verification-questions-not-asked");
+    expect(omitted).toHaveLength(mode === "unlimited" ? 0 : 1);
+    if (mode === "unlimited") return;
+    const skipped = await read<{ candidateId: string; activityId: string }[]>("verification-questions-not-asked");
+    if (mode === "group") {
+      expect((await read<{ candidateIds: string[] }[]>("verification-groups")).map(group => group.candidateIds.length)).toEqual([2]);
+      expect(skipped).toHaveLength(3);
+      expect(skipped.every(entry => entry.activityId.includes("/place/"))).toBe(true);
+    } else {
+      const results = await read<{ candidateId: string; result: string; reason?: string }[]>("verification-results");
+      const missing = results.filter(result => !verificationInputs.some(input => input.candidateId === result.candidateId));
+      expect(missing).toMatchObject([{ result: "STILL_NEEDS_VERIFICATION", reason: expect.stringContaining("limit on verification questions") }]);
+      expect(skipped).toEqual(missing.map(({ candidateId }) => ({ candidateId, activityId: `verification/${candidateId}/question` })));
+      const { limitations } = await read<{ limitations: string[] }>("canonical-issues");
+      expect(limitations.filter(value => value.startsWith("verification_question"))).toEqual(["verification_questions_not_asked:1"]);
+    }
+  });
+
   it.each([
     ["the re-asks of a rejected merge's places", { ambiguousClustering: true, verificationByPlace: true }, { reaskMergedPlaces: "always" }, 2, 2],
     ["a second opinion", { severeRejection: "CONFIRMED" }, { secondOpinion: "severe_rejections" }, 1, 1],
-    ["a failed group's questions asked one at a time", { largePeerContext: true, invalidGroupVerification: true }, { maxQuestionsPerCall: 3 }, 4, 1],
+    ["a failed group's questions asked one at a time", { largePeerContext: true, invalidGroupVerification: true }, { maxQuestionsPerCall: 3 }, 4, 3],
   ] as const)("keeps %s within the run's question limit", async (_, options, settings, limit, notAsked) => {
     // Self-audit (October 19, 2026): only each candidate's first question counted against `maxModelQuestionsPerRound`.
     const { create, config, requests } = await fixture(options);
@@ -2461,9 +2490,10 @@ describe("composed model audits", () => {
     expect(result.state, JSON.stringify(events.at(-1))).toBe("COMPLETED");
     const artifacts = await core.artifacts(result.runId);
     const read = async <T>(kind: string) => JSON.parse((await core.artifact(result.runId, artifacts.find((artifact) => artifact.kind === kind)?.artifactId ?? "") as { content: string }).content) as T;
-    // A failed group was one question; its repairs are not questions.
-    const groupCalls = artifacts.filter(({ kind }) => kind.startsWith("verification-group-split-")).length;
-    expect(requests.filter(({ stage }) => stage === "verification").length + groupCalls).toBe(limit);
+    // Count every question in a failed group once, excluding repairs to the same reply.
+    const grouped = "invalidGroupVerification" in options ? (await read<{ candidateIds: string[] }[]>("verification-groups")).filter(group => group.candidateIds.length > 1) : [];
+    expect(artifacts.filter(({ kind }) => kind.startsWith("verification-group-split-"))).toHaveLength(grouped.length);
+    expect(requests.filter(({ stage }) => stage === "verification").length + grouped.flatMap(group => group.candidateIds).length).toBe(limit);
     expect(await read<unknown[]>("verification-questions-not-asked")).toHaveLength(notAsked);
     expect((await read<{ limitations: string[] }>("canonical-issues")).limitations).toContain(`verification_questions_not_asked:${notAsked}`);
   });

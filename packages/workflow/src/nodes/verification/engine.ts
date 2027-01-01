@@ -26,20 +26,21 @@ export interface VerificationResult { readonly candidateId: string; readonly out
  * `modelCalls` counts model answers by item (a grouped question answers each of its items once); `modelQuestionCalls`
  * counts the questions asked. Neither counts provider calls: retries and repairs are in the activity records.
  */
-export interface VerificationRunMetrics { readonly itemCount: number; readonly resolvedDisputes: number; readonly modelCalls: number; readonly modelQuestionCalls: number; readonly deferredItemIds: readonly string[]; readonly contextLimitedItemIds: readonly string[]; readonly rungDistribution: Readonly<Record<VerificationMethod, number>> }
+export interface VerificationRunMetrics { readonly itemCount: number; readonly resolvedDisputes: number; readonly modelCalls: number; readonly modelQuestionCalls: number; readonly deferredItemIds: readonly string[]; readonly questionLimitedItemIds: readonly string[]; readonly contextLimitedItemIds: readonly string[]; readonly rungDistribution: Readonly<Record<VerificationMethod, number>> }
 
 export function escalateToVerification(issue: VerificationIssue): boolean { return (issue.severity === "critical" || issue.severity === "high") && issue.objections.some((objection) => objection.citesLocation && objection.evidenceType !== "speculation" && objection.resolvedBy === null); }
 
-interface PreparedItem { readonly item: VerificationItem; readonly ladder: Awaited<ReturnType<typeof runDeterministicLadder>>; readonly request: ModelVerificationRequest | null; readonly contextLimited: boolean }
+interface PreparedItem { readonly item: VerificationItem; readonly ladder: Awaited<ReturnType<typeof runDeterministicLadder>>; readonly request: ModelVerificationRequest | null; readonly questionLimited: boolean; readonly contextLimited: boolean }
 
 /** The deterministic rungs of one item, and the model question it is asked when they settle nothing. */
-async function prepareItem(item: VerificationItem, tools: VerificationTools, allowModelCall: boolean, model: VerificationModel | undefined): Promise<PreparedItem> {
+async function prepareItem(item: VerificationItem, tools: VerificationTools, allowModelCall: boolean, model: VerificationModel | undefined, exhausted = false): Promise<PreparedItem> {
   if (item.citedEvidenceIds.length === 0 || item.question.trim() === "" || item.question.includes("\n")) throw new Error("INVALID_VERIFICATION_ITEM");
   const ladder = await runDeterministicLadder(item, tools);
-  const request: ModelVerificationRequest | null = ladder.resolved !== null || !allowModelCall || model === undefined ? null
+  const questionLimited = exhausted && allowModelCall && model !== undefined && ladder.resolved === null;
+  const request: ModelVerificationRequest | null = exhausted || ladder.resolved !== null || !allowModelCall || model === undefined ? null
     : Object.freeze({ candidateId: item.candidateId, question: item.question, context: Object.freeze({ claim: item.claim, citedContext: item.citedContext, deterministicAttempts: Object.freeze(ladder.attempts.map(({ method: attemptedMethod, artifactRefs: refs, evidenceIds: ids }) => Object.freeze({ method: attemptedMethod, artifactRefs: refs, evidenceIds: ids }))) }) });
   const contextLimited = request !== null && await model?.fits?.(request) === false;
-  return { item, ladder, request, contextLimited };
+  return { item, ladder, request, contextLimited, questionLimited };
 }
 
 /** Records one prepared item's outcome: the rung that settled it, the model's answer, or neither. */
@@ -50,6 +51,7 @@ async function settleItem(prepared: PreparedItem, response: ModelVerificationRes
   else if (response !== null) {
     validateModelResponse(response); outcome = response.outcome; method = "single_model_question"; evidenceIds = response.evidenceIds; artifactRefs = response.artifactRefs; toolCallIds = Object.freeze([]); activityId = response.activityId; confidence = response.confidence; reason = response.reason; modelCalls = 1;
   } else { outcome = "STILL_NEEDS_VERIFICATION"; method = ladder.attempts.at(-1)?.method ?? "bounded_deterministic_check"; evidenceIds = item.citedEvidenceIds; artifactRefs = Object.freeze(ladder.attempts.flatMap(({ artifactRefs: refs }) => refs)); toolCallIds = Object.freeze(ladder.attempts.flatMap(({ toolCallIds: ids }) => ids)); activityId = ladder.attempts.at(-1)?.activityId ?? `verification:${item.candidateId}`; confidence = null; }
+  if (prepared.questionLimited) reason = "The first question was not asked because the run’s limit on verification questions was reached.";
   const operation = operationFor(item, dependencies.round, outcome, method, evidenceIds.length === 0 ? item.citedEvidenceIds : evidenceIds, artifactRefs, toolCallIds, activityId, confidence, reason); await dependencies.sink.append(operation);
   return Object.freeze({ candidateId: item.candidateId, outcome, method, ...(reason === undefined ? {} : { reason }), operation, attempts: ladder.attempts, modelCalls, contextLimited });
 }
@@ -72,7 +74,7 @@ export async function verifyItems(items: readonly VerificationItem[], tools: Ver
   // recorded in item order. Observed live (P20 pilot): fifty items one after another, each waiting for the last.
   const prepared: PreparedItem[] = []; let assigned = 0;
   for (const item of selected) {
-    const entry = await prepareItem(item, tools, config.allowModelCall && assigned < maximumModelCalls, dependencies.model);
+    const entry = await prepareItem(item, tools, config.allowModelCall, dependencies.model, assigned >= maximumModelCalls);
     if (entry.request !== null && !entry.contextLimited) assigned += 1;
     prepared.push(entry);
   }
@@ -94,7 +96,7 @@ export async function verifyItems(items: readonly VerificationItem[], tools: Ver
   const results: VerificationResult[] = [];
   for (const entry of prepared) results.push(await settleItem(entry, responses.get(entry.item.candidateId) ?? null, { sink: dependencies.sink, round: config.round }));
   const distribution = Object.fromEntries((["cited_lines", "symbol_or_call_path", "route_config_middleware", "dependency_or_import_path", "allowlisted_safe_test", "bounded_deterministic_check", "single_model_question"] as VerificationMethod[]).map((method) => [method, results.filter((result) => result.method === method).length])) as Record<VerificationMethod, number>;
-  return Object.freeze({ results: Object.freeze(results), metrics: Object.freeze({ itemCount: results.length, resolvedDisputes: results.filter(({ outcome }) => outcome !== "STILL_NEEDS_VERIFICATION").length, modelCalls: results.reduce((sum, result) => sum + result.modelCalls, 0), modelQuestionCalls: groups.length, deferredItemIds: Object.freeze(deferred), contextLimitedItemIds: Object.freeze(results.filter(({ contextLimited }) => contextLimited).map(({ candidateId }) => candidateId)), rungDistribution: Object.freeze(distribution) }) });
+  return Object.freeze({ results: Object.freeze(results), metrics: Object.freeze({ itemCount: results.length, resolvedDisputes: results.filter(({ outcome }) => outcome !== "STILL_NEEDS_VERIFICATION").length, modelCalls: results.reduce((sum, result) => sum + result.modelCalls, 0), modelQuestionCalls: groups.length, deferredItemIds: Object.freeze(deferred), questionLimitedItemIds: Object.freeze(prepared.filter(entry => entry.questionLimited).map(entry => entry.item.candidateId)), contextLimitedItemIds: Object.freeze(results.filter(({ contextLimited }) => contextLimited).map(({ candidateId }) => candidateId)), rungDistribution: Object.freeze(distribution) }) });
 }
 
 function operationFor(item: VerificationItem, round: number, outcome: VerificationOutcome, method: VerificationMethod, evidenceIds: readonly string[], artifactRefs: readonly string[], toolCallIds: readonly string[], activityId: string, confidence: number | null, reason: string | undefined): VerificationIssueOperation { const type = outcome === "CONFIRMED" ? "accept" : outcome === "REJECTED" ? "reject" : "needs_verification"; return Object.freeze({ operationId: `verification:${round}:${item.candidateId}`, candidateId: item.candidateId, authorId: "verification", round, type, citedEvidenceIds: Object.freeze([...evidenceIds]), reason: `Verification ${outcome.toLocaleLowerCase("en-US")} via ${method}.`, verification: Object.freeze({ result: outcome, method, evidenceIds: Object.freeze([...evidenceIds]), artifactRefs: Object.freeze([...artifactRefs]), toolCallIds: Object.freeze([...toolCallIds]), activityId, confidence, ...(reason === undefined ? {} : { reason }) }) }); }
