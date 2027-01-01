@@ -1,7 +1,7 @@
 import { access, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { processTerminated, writeStandInExecutable, type StandInScenario } from "@arbitra/harness/native/stand-in.js";
 import { loadActivityTraces } from "@arbitra/persistence/trace.js";
 import { runConfigSchema, type RunConfig } from "@arbitra/schemas/config.js";
@@ -246,6 +246,68 @@ describe("native Testing writer", () => {
     expect((await f.workspace.verificationInput(f.task.id)).writes).toEqual([]);
     expect((await traces(f)).map(({ outcome, error }) => [outcome, error?.code])).toEqual([["error", "NATIVE_HARNESS_INTERRUPTED"]]);
     f.partitions.release(f.lease); await f.workspace.close();
+  });
+
+  it.each(["permanent", "transient", "crash", "harness", "collection"] as const)("saves native results before scratch cleanup: %s", async mode => {
+    const f = await fixture({ steps: mode === "harness" ? [{ exit: 9 }] : mode === "collection" ? [{ silent: "session.ts", content: "changed" }] : [{ write: "session.test.ts", content: written }] });
+    const artifact = async (prefix: string) => {
+      const entry = (await f.store.listArtifacts()).find(item => item.kind.startsWith(prefix));
+      return entry && f.store.artifacts.get<{ state?: string }>(entry.ref);
+    };
+    const states: (string | undefined)[] = [];
+    let scratch = "";
+    const host = { ...f.host, removeDirectory: async (directory: string) => {
+      if (!scratch) roots.push(directory);
+      scratch = directory;
+      states.push((await artifact("native-writer-run-"))?.state);
+      if (mode !== "transient" || states.length <= 2) throw new Error("busy");
+      await rm(directory, { recursive: true, force: true });
+    }, lifecycle: { collected: async () => { if (mode === "crash") throw new Error("CRASH_AFTER_COLLECTION"); } } };
+    const failure = mode === "harness" ? "NATIVE_HARNESS_CRASHED:9" : mode === "collection" ? "NATIVE_HARNESS_WRITE_OUTSIDE_LEASE:session.ts" : null;
+    if (mode === "crash") await expect(f.invoke(f, { host })).rejects.toThrow("CRASH_AFTER_COLLECTION");
+    else expect((await f.invoke(f, { host })).limitations).toEqual(failure ? [`native_harness_failure:${failure}`] : []);
+    expect(states[0]).toBe(failure ? "finished" : "collected");
+    expect(await artifact("native-writer-events-")).toMatchObject({ failure });
+    expect(await traces(f)).toHaveLength(1);
+    if (mode === "transient") {
+      expect(states).toHaveLength(3);
+      expect(await artifact("native-writer-cleanup-")).toBeUndefined();
+      expect(await exists(scratch)).toBe(false);
+    } else {
+      expect(await artifact("native-writer-cleanup-")).toMatchObject({ code: "NATIVE_HARNESS_CLEANUP_FAILED", directory: scratch });
+      expect(await exists(scratch)).toBe(true);
+    }
+    if (failure) {
+      expect((await f.workspace.verificationInput(f.task.id)).writes).toEqual([]);
+      return;
+    }
+    expect((await budget(f)).reservations[0]?.usage).toMatchObject({ inputTokens: 120, outputTokens: 40 });
+    expect((await f.workspace.verificationInput(f.task.id)).writes).toHaveLength(mode === "crash" ? 0 : 1);
+    f.partitions.release(f.lease);
+    const restarted = await f.create();
+    await rm(f.report);
+    expect(await recoverNativeWriterResources(f.store)).toBe(mode === "transient" ? 0 : 1);
+    expect((await f.invoke(restarted)).limitations).toEqual([]);
+    expect((await restarted.workspace.verificationInput(f.task.id)).writes).toHaveLength(1);
+    expect(await exists(f.report)).toBe(false);
+    expect((await budget(f)).reservations).toHaveLength(1);
+    expect(await traces(f)).toHaveLength(1);
+  });
+
+  it("keeps the single charge if interrupted just after usage is recorded", async () => {
+    const f = await fixture({ steps: [{ write: "session.test.ts", content: written }] });
+    const publish = f.store.publish.bind(f.store);
+    const spy = vi.spyOn(f.store, "publish").mockImplementation(async (kind, value, node) => {
+      if (kind.startsWith("native-writer-events-")) throw new Error("HOST_STOPPED");
+      return publish(kind, value, node);
+    });
+    await expect(f.invoke(f)).rejects.toThrow("HOST_STOPPED");
+    spy.mockRestore();
+    f.partitions.release(f.lease);
+    const restarted = await f.create();
+    expect((await f.invoke(restarted)).limitations).toEqual(["native_harness_failure:NATIVE_HARNESS_INTERRUPTED"]);
+    expect((await budget(f)).reservations).toEqual([expect.objectContaining({ usage: expect.objectContaining({ inputTokens: 120, outputTokens: 40 }) })]);
+    expect(await f.store.tokenBudgetBackend().load()).toMatchObject({ charged: 160 });
   });
 
   it("admits collected changes exactly once after a crash between collection and admission", async () => {

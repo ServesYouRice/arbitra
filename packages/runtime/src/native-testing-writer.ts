@@ -77,6 +77,7 @@ export interface NativeWriterHost {
   /** Host environment the executable path and credential are read from. Defaults to `process.env`. */
   readonly environment?: Readonly<Record<string, string | undefined>>;
   readonly processes?: NativeProcessPort;
+  readonly removeDirectory?: (directory: string) => Promise<void>;
   /** Crash-injection points for recovery tests; production composition passes none. */
   readonly lifecycle?: { readonly dispatched?: (handle: NativeScratchHandle) => Promise<void>; readonly collected?: () => Promise<void> };
 }
@@ -133,7 +134,7 @@ export async function nativeTestingWriter(store: RunStore, config: RunConfig, ac
   const traceBase = { store, activityId, profile, support, tools, settings };
   if (existing?.state === "dispatched") {
     // The host stopped while the native process ran. Nothing it produced is trusted or admitted.
-    await removeScratch(existing.handle);
+    await cleanup(store, existing, options.host?.removeDirectory);
     const result = failureResult("NATIVE_HARNESS_INTERRUPTED");
     await recordTrace({ ...traceBase, version: existing.harness.version, outcome: "error", failure: "NATIVE_HARNESS_INTERRUPTED", usage: null, toolCalls: 0, toolErrors: 0, durationMs: 0, inputRefs: [], outputRef: null });
     await save({ ...existing, state: "finished", failure: "NATIVE_HARNESS_INTERRUPTED", result });
@@ -166,6 +167,7 @@ export async function nativeTestingWriter(store: RunStore, config: RunConfig, ac
   const startedAt = Date.now();
   let failure: string | null = null; let usage: HarnessUsage | null = null; let changes: NativeChange[] = []; let text: string | null = null;
   const events: HarnessEvent[] = []; let cancelled = false;
+  let collected: NativeRunJournal;
   try {
     await options.host?.lifecycle?.dispatched?.(handle);
     const work = join(directory, "work");
@@ -199,21 +201,21 @@ export async function nativeTestingWriter(store: RunStore, config: RunConfig, ac
       try { changes = await collectChanges(work, pinned, lease, partitions); }
       catch (error) { failure = error instanceof Error ? error.message : String(error); }
     }
+    if (usage !== null) await activities.recordExternalUsage(activityId, reservationId, usage);
+    const eventsArtifact = await store.publish(`native-writer-events-${identity}`, { activityId, harness: dispatched.harness, events, failure }, "testing-execution");
+    const toolErrors = events.filter((event) => event.type === "tool_result" && !event.result.ok).length;
+    await recordTrace({ ...traceBase, version, outcome: cancelled ? "cancelled" : failure === null ? "success" : "error", failure, usage,
+      toolCalls: events.filter(({ type }) => type === "tool_call").length, toolErrors, durationMs: Math.max(0, Date.now() - startedAt), inputRefs: [pinned.ref], outputRef: eventsArtifact.ref.relativePath });
+    if (failure !== null) {
+      const result = failureResult(failure);
+      await save({ ...dispatched, state: "finished", failure, usage, result });
+      if (cancelled) throw new Error("NATIVE_WRITER_CANCELLED");
+      return result;
+    }
+    collected = await save({ ...dispatched, state: "collected", changes, failure: null, usage, result: parseResult(text) });
   } finally {
-    await removeScratch(handle);
+    await cleanup(store, dispatched, options.host?.removeDirectory);
   }
-  if (usage !== null) await activities.recordExternalUsage(activityId, reservationId, usage);
-  const eventsArtifact = await store.publish(`native-writer-events-${identity}`, { activityId, harness: dispatched.harness, events, failure }, "testing-execution");
-  const toolErrors = events.filter((event) => event.type === "tool_result" && !event.result.ok).length;
-  await recordTrace({ ...traceBase, version, outcome: cancelled ? "cancelled" : failure === null ? "success" : "error", failure, usage,
-    toolCalls: events.filter(({ type }) => type === "tool_call").length, toolErrors, durationMs: Math.max(0, Date.now() - startedAt), inputRefs: [pinned.ref], outputRef: eventsArtifact.ref.relativePath });
-  if (failure !== null) {
-    const result = failureResult(failure);
-    await save({ ...dispatched, state: "finished", failure, usage, result });
-    if (cancelled) throw new Error("NATIVE_WRITER_CANCELLED");
-    return result;
-  }
-  const collected = await save({ ...dispatched, state: "collected", changes, failure: null, usage, result: parseResult(text) });
   await options.host?.lifecycle?.collected?.();
   return admit(collected);
 
@@ -235,7 +237,7 @@ export async function recoverNativeWriterResources(store: RunStore): Promise<num
   for (const descriptor of await store.listArtifacts()) {
     if (!descriptor.kind.startsWith("native-writer-run-")) continue;
     const journal = await store.artifacts.get<NativeRunJournal>(descriptor.ref);
-    if (await removeScratch(journal.handle)) removed += 1;
+    if (await cleanup(store, journal)) removed += 1;
   }
   return removed;
 }
@@ -305,16 +307,36 @@ async function probeNativeVersion({ executable, prefixArguments }: NativeExecuta
   } finally { await rm(directory, { recursive: true, force: true }); }
 }
 
+/** A busy scratch tree must not erase a saved result or block replay. Invalid handles still fail closed. */
+async function cleanup(store: RunStore, journal: NativeRunJournal, removeDirectory?: NativeWriterHost["removeDirectory"]): Promise<boolean> {
+  try { return await removeScratch(journal.handle, removeDirectory); }
+  catch (error) {
+    if (!(error instanceof Error) || error.message !== "NATIVE_HARNESS_CLEANUP_FAILED") throw error;
+    const diagnostic = { code: error.message, activityId: journal.activityId, directory: journal.handle.directory };
+    // Keep this out of the writer limitations, which determine the verification outcome.
+    await store.publish(`native-writer-cleanup-${journal.handle.id}`, diagnostic, "testing-execution")
+      .catch(() => process.emitWarning(JSON.stringify(diagnostic)));
+    return false;
+  }
+}
+
 /** Removes an owned scratch directory; validates identity so a forged handle cannot delete elsewhere. */
-async function removeScratch(handle: NativeScratchHandle): Promise<boolean> {
+async function removeScratch(handle: NativeScratchHandle, removeDirectory = (directory: string) => rm(directory, { recursive: true, force: true })): Promise<boolean> {
   if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u.test(handle.id) || !isAbsolute(handle.directory) || resolve(dirname(handle.directory)) !== resolve(tmpdir())
     || !new RegExp(`^${SCRATCH_PREFIX}${handle.id}-[A-Za-z0-9]{6}$`, "u").test(basename(handle.directory))) throw new Error("INVALID_NATIVE_SCRATCH_HANDLE");
-  try { const stats = await lstat(handle.directory); if (!stats.isDirectory() || stats.isSymbolicLink()) throw new Error("UNSAFE_NATIVE_SCRATCH"); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
-  // An orphaned process from an abrupt host exit may still be writing; retry briefly.
+  // Give delayed file handles 1.55 seconds in total to close. Revalidate on each attempt.
   for (let attempt = 0; ; attempt += 1) {
-    try { await rm(handle.directory, { recursive: true, force: true }); return true; }
-    catch (error) { if (attempt >= 4) throw new Error("NATIVE_HARNESS_CLEANUP_FAILED", { cause: error }); await new Promise((wake) => setTimeout(wake, 50)); }
+    try {
+      const stats = await lstat(handle.directory);
+      if (!stats.isDirectory() || stats.isSymbolicLink()) throw new Error("UNSAFE_NATIVE_SCRATCH");
+      await removeDirectory(handle.directory);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      if (error instanceof Error && error.message === "UNSAFE_NATIVE_SCRATCH") throw error;
+      if (attempt >= 5) throw new Error("NATIVE_HARNESS_CLEANUP_FAILED", { cause: error });
+      await new Promise((wake) => setTimeout(wake, 50 * 2 ** attempt));
+    }
   }
 }
 
