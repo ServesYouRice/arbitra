@@ -16,7 +16,7 @@ import { FINDER_LEFT_OUT, ModelActivities, type ModelActivityOptions } from "./m
 import { auditProtocolDefaults, ModelProtocols, VERIFICATION_GROUPS_FROM } from "./model-protocols.js";
 import { isModelOutputRejection, ModelHarness } from "./model-harness.js";
 import { discoverWithModel, discoveryUnitSizing, groundFindings } from "./model-discovery.js";
-import { repositoryIndex } from "./repository-index.js";
+import { repositoryIndex, SNAPSHOT_GUIDANCE } from "./repository-index.js";
 import { pathsOfSeeds, reportedPlaces, VARIANT_SEARCH_ACTOR, VARIANT_SEARCH_INSTRUCTION, VARIANT_SEARCH_READ_BYTES, variantBatches, variantBatchId, variantCandidateId, variantSeeds, withoutDuplicates, type VariantFinding, type VariantSeed } from "./variant-search.js";
 import { AUDIT_PLAN_CONSTRAINT, INSTRUCTION_SHAPED_TEXT_RULE, PLAN_TEXT_RULE } from "./prompt-conventions.js";
 import { converge, readStage, type AuditContext, type ConvergenceResult } from "./pipeline.js";
@@ -1114,7 +1114,10 @@ export class ModelAuditPipeline {
     }
     const findings = new Map(base.sourceFindings.map((finding) => [finding.sourceFindingId, finding]));
     const seeds = variantSeeds(base.canonicalIssues, findings, this.#planScope()?.minimumSeverity);
-    const index = repositoryIndex(this.context.snapshot);
+    const legacyIndex = compareSemver((await this.#protocols.resolve("variant-search")).protocolVersion, "1.0.1") < 0;
+    const index = repositoryIndex(this.context.snapshot, undefined, legacyIndex);
+    const guidance = legacyIndex ? "repositoryIndex lists every file of the repository, and the read-only source tools search and read any of them"
+      : `${index === null ? "The repository may contain files outside this snapshot." : SNAPSHOT_GUIDANCE} The read-only source tools search and read snapshot files`;
     const alreadyReported = reportedPlaces(base.sourceFindings);
     const requestFor = (batch: readonly VariantSeed[]): ModelStageInput<{ findings: readonly VariantFinding[]; limitations: readonly string[] }> => {
       const batchId = variantBatchId(batch);
@@ -1125,7 +1128,7 @@ export class ModelAuditPipeline {
         // The tools read the issues' files freely and the rest of the repository up to a budget, as a discovery unit
         // reads beyond itself, so a proposal is grounded on what the search read.
         sourcePaths: paths, readBeyondSource: { maximumBytes: VARIANT_SEARCH_READ_BYTES },
-        instruction: `${VARIANT_SEARCH_INSTRUCTION} Every sourceFindingId must start with ${prefix} and be unique; variantOf is one of ${issueIds.join(", ")}. The source supplied is only the files the issues cite; repositoryIndex lists every file of the repository, and the read-only source tools search and read any of them, up to ${VARIANT_SEARCH_READ_BYTES} bytes of other files in this call.`,
+        instruction: `${VARIANT_SEARCH_INSTRUCTION} Every sourceFindingId must start with ${prefix} and be unique; variantOf is one of ${issueIds.join(", ")}. The source supplied is only the files the issues cite; ${guidance}, up to ${VARIANT_SEARCH_READ_BYTES} bytes of other files in this call.`,
         input: { repository: this.repository(), ...(index === null ? {} : { repositoryIndex: index }),
           issues: batch.map(({ issue, findings: own }) => ({ issueId: issue.candidateId, severity: issue.severity, title: issue.claim.title, description: issue.claim.description,
             findings: own.map((finding) => { const { trigger, productionImpact } = finding as Partial<{ trigger: string; productionImpact: string }>;

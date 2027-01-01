@@ -13,7 +13,7 @@ import { windowsOn } from "./source-window.js";
  * verification question carries related source and a layout for caches from targeted-verification 1.1.0 (November 1,
  * 2026), and large cited files as windows from 1.2.0 (December 26, 2026); a run pinned earlier asks as it did. Every question a plan leaves open carries a suggested answer from planner
  * 1.1.0 (November 21, 2026); a run pinned at 1.0.0 is sent the schema it was always sent. */
-export const AUDIT_PROTOCOL_DEFAULTS: Readonly<Record<string, string>> = Object.freeze({ "plan-critic": "1.1.0", planner: "1.1.0", "production-audit": "2.2.0", "targeted-verification": "1.2.0" });
+export const AUDIT_PROTOCOL_DEFAULTS: Readonly<Record<string, string>> = Object.freeze({ "plan-critic": "1.1.0", planner: "1.1.0", "production-audit": "2.2.1", "variant-search": "1.0.1", "targeted-verification": "1.2.0" });
 
 /** From this version of targeted-verification, questions share a call only over cited files that strongly overlap, a
  * claim a grouped reply leaves without a valid answer is asked again alone, and a large cited file may be sent as a

@@ -1,5 +1,6 @@
+import { snapshotRepository, type RepositorySnapshot } from "../src/repository.js";
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -40,7 +41,7 @@ interface Call { readonly paths: readonly string[]; readonly namespace: string; 
 type Body = Record<string, unknown>;
 
 /** A provider answering each turn from what it was sent; every request is kept. */
-async function harness(reply: (call: Call) => Body, source = repository) {
+async function harness(reply: (call: Call) => Body, source: RepositorySnapshot = repository) {
   const root = await mkdtemp(join(tmpdir(), "arbitra-discovery-reach-")); directories.push(root);
   const example = runConfigSchema.parse(JSON.parse(await readFile(new URL("../../../examples/audit-balanced.json", import.meta.url), "utf8")));
   const profile = example.models["auditor-a"];
@@ -84,6 +85,25 @@ async function unitScope(store: RunStore, path: string): Promise<string> {
 }
 
 describe("discovery reads beyond its unit", () => {
+  it.each(["diff", "module", "cut"])("explains snapshot limits in the compiled finder prompt for %s", async kind => {
+    const root = await mkdtemp(join(tmpdir(), "arbitra-index-")); directories.push(root);
+    await mkdir(join(root, "src"));
+    await writeFile(join(root, "src/a.ts"), "export const a = 1;");
+    await writeFile(join(root, "other.ts"), "export const b = 2;");
+    const snapshot = kind === "cut" ? { root, files: Array.from({ length: 40 }, (_, i) => fileOf(`src/${"x".repeat(120)}${i}.ts`, ["export {};"])) }
+      : await snapshotRepository(root, 10, kind === "module" ? { scope: { kind: "module", modules: ["src"], plainFolder: true } }
+        : { scope: { kind: "diff", diffMode: "working_tree" }, git: { run: async (_, args) => args[0] === "diff" ? "src/a.ts" : "" } });
+    const { store, model, requests } = await harness(() => answer([]), snapshot);
+    const protocol = await new ModelProtocols(store, {}, undefined, AUDIT_PROTOCOL_DEFAULTS).resolve("production-audit");
+    await discoverWithModel({ auditorId: "auditor-a", modelProfileId: "auditor-a", snapshot, activities: { ...perFile(model), estimateInitialTokens: () => 10_000 }, store, signal: new AbortController().signal, maximumInputTokens: 15_000, protocol });
+    const prompt = JSON.stringify(requests[0]?.body);
+    expect(prompt).not.toMatch(/(?:lists )?every file (?:of the repository|with its line count)/iu);
+    expect(prompt).toContain("files this audit reads");
+    expect(prompt).toContain("may still exist");
+    if (kind === "cut") expect(prompt).toMatch(/omittedFiles[^a-z]{1,15}:[1-9]/u);
+    else expect(prompt).not.toContain("other.ts");
+  });
+
   it("reads the server a client unit calls, cites both sides, and the finding passes validation", async () => {
     const { store, requests, model } = await harness(({ paths, namespace, toolOutputs }) => {
       if (paths[0] !== "client/api.ts") return answer([]);
@@ -98,7 +118,7 @@ describe("discovery reads beyond its unit", () => {
     expect(delivered).toHaveLength(1);
     expect(delivered[0]).not.toContain("PATH_OUTSIDE_THIS_CALL");
     expect(delivered[0]).toContain("x-operator-token");
-    // Every unit carries the index of the whole repository, ahead of its own files.
+    // Every unit carries the snapshot index, ahead of its own files.
     const first = (requests[0]?.body as { input: { role?: string; content?: string }[] }).input.find(({ role }) => role === "user")?.content ?? "";
     expect(Object.keys(JSON.parse(first) as object)).toEqual(["trust", "repositoryIndex", "files"]);
     expect((JSON.parse(first) as { repositoryIndex: { directories: unknown } }).repositoryIndex.directories).toEqual({ client: ["api.ts 3: deleteRoom"], server: ["rooms.ts 4: deleteRoomHandler"] });
@@ -162,6 +182,9 @@ describe("discovery reads beyond its unit", () => {
     const [left = "", right = ""] = prompts;
     let shared = 0; while (shared < left.length && left[shared] === right[shared]) shared += 1;
     const files = left.indexOf("\\\"files\\\"");
+    // Existing pins retain the original instruction and header for byte-identical reuse.
+    expect(left).toContain("repositoryIndex lists every file of the repository");
+    expect(left).toContain("Every file of the repository, by directory");
     expect(left.indexOf("repositoryIndex")).toBeGreaterThan(0);
     expect(files).toBeGreaterThan(left.indexOf("rooms.ts 4: deleteRoomHandler"));
     expect(shared).toBeGreaterThanOrEqual(files);
@@ -246,11 +269,11 @@ describe("a run whose discovery was pinned before production-audit 2.0.0", () =>
     await expect(assertDiscoveryResumable(store, ["auditor-a", "auditor-b"])).resolves.toBeUndefined();
   });
 
-  it("is not a new run's: a new run pins 2.2.0 and its discovery proceeds", async () => {
+  it("is not a new run's: a new run pins 2.2.1 and its discovery proceeds", async () => {
     const root = await mkdtemp(join(tmpdir(), "arbitra-discovery-current-")); directories.push(root);
     const store = new RunStore(root, "run-new");
     const pinned = await new ModelProtocols(store, {}, undefined, AUDIT_PROTOCOL_DEFAULTS).resolve("production-audit");
-    expect(pinned.protocolVersion).toBe("2.2.0");
+    expect(pinned.protocolVersion).toBe("2.2.1");
     expect(pinned.content).toContain("Read before concluding");
     await expect(assertDiscoveryResumable(store, ["auditor-a"])).resolves.toBeUndefined();
   });

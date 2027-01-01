@@ -2,7 +2,7 @@ import { posix } from "node:path";
 import type { RepositorySnapshot } from "./repository.js";
 
 /**
- * A compact map of the whole repository that every discovery unit carries: each file with its line count and its
+ * A compact map of the audit snapshot that every discovery unit carries: each file with its line count and its
  * exported or top-level symbols, grouped by directory. A unit audits its own files, and with the map it can see what
  * lies outside them and read it through the snapshot tools. Observed live (nextra, October 23, 2026): 52 limitations
  * said a caller was "not supplied", and 8 of 97 discovery calls used a tool.
@@ -28,13 +28,16 @@ const MAXIMUM_SYMBOLS_PER_FILE = 12;
 const MAXIMUM_SYMBOL_LENGTH = 48;
 /** Declarations start a line, so only its head is searched: a minified line can be half a megabyte. */
 const LINE_HEAD = 240;
-const FORMAT = "Every file of the repository, by directory, as \"name lines: symbols\": its line count, then its exported or top-level declarations (+N counts those left out). Read any of them with the source tools.";
+// Keep the serialized header size stable so the same files and symbols fit.
+const LEGACY_FORMAT = "Every file of the repository, by directory, as \"name lines: symbols\": its line count, then its exported or top-level declarations (+N counts those left out). Read any of them with the source tools.";
+const FORMAT = "The files this audit reads, by directory, with line counts and top-level symbols (+N omitted). Unlisted files may still exist. If omittedFiles is present, the audit read more files than printed here.";
+export const SNAPSHOT_GUIDANCE = "Use repositoryIndex to find related files this audit reads. Unlisted files may still exist in the repository. If omittedFiles is present, more snapshot files were read than listed.";
 
 /**
  * Every file with its line count first; then symbols are added a rank at a time (each file's first, then each file's
  * second, up to twelve) while they fit. When even the files do not fit, the first that do are listed, in path order.
  */
-export function repositoryIndex(snapshot: RepositorySnapshot, maximumBytes = REPOSITORY_INDEX_MAXIMUM_BYTES): RepositoryIndex | null {
+export function repositoryIndex(snapshot: RepositorySnapshot, maximumBytes = REPOSITORY_INDEX_MAXIMUM_BYTES, legacyFormat = false): RepositoryIndex | null {
   // By directory, the repository's top first, so each directory's files sit together.
   const key = (path: string) => `${posix.dirname(path) === "." ? "" : posix.dirname(path)}\0${posix.basename(path)}`;
   const files = [...snapshot.files].sort((a, b) => key(a.path) < key(b.path) ? -1 : key(a.path) > key(b.path) ? 1 : 0).map(({ path, lines }) => ({ path, lineCount: lines.length, symbols: symbolsOf(path, lines).slice(0, 64) }));
@@ -53,7 +56,7 @@ export function repositoryIndex(snapshot: RepositorySnapshot, maximumBytes = REP
       entries.push(entry(index, shown[index] ?? 0));
       directories.set(directory, entries);
     }
-    return { format: FORMAT, directories: Object.fromEntries(directories), ...(count < files.length ? { omittedFiles: files.length - count } : {}) };
+    return { format: legacyFormat ? LEGACY_FORMAT : FORMAT, directories: Object.fromEntries(directories), ...(count < files.length ? { omittedFiles: files.length - count } : {}) };
   };
   const size = (index: RepositoryIndex) => Buffer.byteLength(JSON.stringify(index));
   let total = size(build());

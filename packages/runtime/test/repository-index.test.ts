@@ -15,6 +15,10 @@ describe("the repository index every discovery unit carries", () => {
     const listed = Object.values(index?.directories ?? {}).flat();
     expect(listed.length + (index?.omittedFiles ?? 0)).toBe(2_000);
     expect(index?.omittedFiles).toBeGreaterThan(0);
+    expect(index?.format).toContain("files this audit reads");
+    expect(index?.format).toContain("omittedFiles");
+    expect(index?.format).not.toMatch(/every file of the repository/iu);
+    expect(index?.directories).toEqual(repositoryIndex(large, REPOSITORY_INDEX_MAXIMUM_BYTES, true)?.directories);
     expect(listed[0]).toBe("file-0000.ts 30");
     // A snapshot of ordinary size lists every file with its line count, and as many symbols as fit, a rank at a time.
     const medium = { root: "fixture", files: large.files.slice(0, 120) };

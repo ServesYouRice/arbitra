@@ -20,7 +20,7 @@ import { unframedQuote, widenToQuote } from "./evidence-grounding.js";
 import type { DiscoveryUnit, DiscoveryUnitHooks } from "./incremental-audit.js";
 import { INSTRUCTION_SHAPED_TEXT_RULE } from "./prompt-conventions.js";
 import { AGENT_INSTRUCTIONS_RULE, discoveryInstructionsInput, type AgentInstructionsInput } from "./agent-instructions.js";
-import { REPOSITORY_INDEX_KIND_PREFIX, REPOSITORY_INDEX_MAXIMUM_BYTES, repositoryIndex, type RepositoryIndex } from "./repository-index.js";
+import { SNAPSHOT_GUIDANCE, REPOSITORY_INDEX_KIND_PREFIX, REPOSITORY_INDEX_MAXIMUM_BYTES, repositoryIndex, type RepositoryIndex } from "./repository-index.js";
 import type { ReadsBeyondUnit } from "./snapshot-tools.js";
 
 /** The request protocol of a discovery without a pinned protocol. 3: units read beyond themselves and carry an index. */
@@ -340,11 +340,16 @@ function discoveryActivityId(options: ScopeOptions): string {
   return `${options.scopeId === undefined ? options.auditorId : `${options.auditorId}/${options.scopeId}`}/discovery`;
 }
 
+// Reconstruct older pinned requests byte for byte for replay and resume.
+function legacyIndex(protocol: PinnedProtocol | undefined): boolean {
+  return protocol !== undefined && compareSemver(protocol.protocolVersion, "2.2.1") < 0;
+}
+
 export async function discoverWithModel(options: ModelDiscoveryOptions): Promise<readonly SourceFinding[]> {
   assertDiscoveryProtocol(options.protocol);
   // The index is the same for every unit, and at most a quarter of what a unit may hold.
   const maximum = options.maximumInputTokens;
-  const index = repositoryIndex(options.snapshot, maximum === undefined ? REPOSITORY_INDEX_MAXIMUM_BYTES : Math.min(REPOSITORY_INDEX_MAXIMUM_BYTES, Math.floor(maximum / 4)));
+  const index = repositoryIndex(options.snapshot, maximum === undefined ? REPOSITORY_INDEX_MAXIMUM_BYTES : Math.min(REPOSITORY_INDEX_MAXIMUM_BYTES, Math.floor(maximum / 4)), legacyIndex(options.protocol));
   // The project's instructions for coding agents go with every unit too, at most an eighth of what a unit may hold.
   const instructions = discoveryInstructionsInput(options.snapshot.instructions ?? [], maximum);
   // Kept so an incremental run can send a unit it reuses the index (and instructions) this run sent it. As text: a
@@ -907,7 +912,7 @@ function discoveryRequest(options: ScopeOptions): ModelActivityRequest<ReturnTyp
         "Each finding must cite at least one location and one evidence item linked to a cited location.",
         "Evidence text must be an exact nonempty excerpt from its cited lines. Never invent paths or line numbers.",
         "Matching source text establishes a citation, not proof that a defect is confirmed. Express uncertainty in status and confidence.",
-        `The files array holds this unit's own source, which is what you audit. ${index === null ? "Every other file of the repository" : "repositoryIndex lists every file of the repository with its line count and its exported or top-level symbols; any of them"} can be read with the read-only source tools (${reading === undefined ? "repo_read_file, repo_search" : "repo_symbol, repo_read_file, repo_search"}), up to ${DISCOVERY_READ_BEYOND_UNIT_BYTES} bytes of other files in this call.`,
+        `The files array holds this unit's own source, which is what you audit. ${legacyIndex(options.protocol) ? (index === null ? "Every other file of the repository" : "repositoryIndex lists every file of the repository with its line count and its exported or top-level symbols; any of them") : `${index === null ? "The repository may contain files outside this snapshot." : SNAPSHOT_GUIDANCE} Other files in this snapshot`} can be read with the read-only source tools (${reading === undefined ? "repo_read_file, repo_search" : "repo_symbol, repo_read_file, repo_search"}), up to ${DISCOVERY_READ_BEYOND_UNIT_BYTES} bytes of other files in this call.`,
         ...(reading === undefined ? [] : ["Each turn of tools is costly, since the whole conversation is sent again with it: ask for every lookup you can already name in one reply, up to 8 names in one repo_symbol call. The last tool result of each turn carries toolTurnsLeft, the turns of tools you have left; when it is 0, reply with your final answer."]),
         ...alsoReadRules(options.alsoRead),
         ...(instructions === null ? [] : [AGENT_INSTRUCTIONS_RULE]),

@@ -1,0 +1,1 @@
+{"author": "Arbitra", "date": "2027-01-01", "rationale": "Describe the snapshot boundary and index truncation without treating an omitted path as absent from the repository.", "compatibilityNotes": ["Source Finding IR version 1", "Canonical harness version 1", "a run pinned at 2.1.0 or 2.0.0 keeps the size of its units, so it resumes with the units it recorded"]}

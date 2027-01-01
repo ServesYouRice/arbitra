@@ -107,7 +107,7 @@ describe("what the size of a discovery unit reserves for its answer", () => {
   });
 });
 
-describe("a new run, on production-audit 2.2.0", () => {
+describe("a new run, on production-audit 2.2.1", () => {
   it("gives the model with the larger output ceiling units as large as the other's, not smaller ones", async () => {
     const config = await configured();
     // The build before this one: each model's whole ceiling.
@@ -116,7 +116,7 @@ describe("a new run, on production-audit 2.2.0", () => {
     for (const auditorId of ["auditor-a", "auditor-b"] as const) { const model = earlier.process(); await earlier.discover(model, auditorId, before, discoveryUnitSizing(model, config, auditorId, before)); }
     const current = await run(config, "run-new");
     const pinned = await pin(current.store);
-    expect(pinned.protocolVersion).toBe("2.2.0");
+    expect(pinned.protocolVersion).toBe("2.2.1");
     for (const auditorId of ["auditor-a", "auditor-b"] as const) { const model = current.process(); await current.discover(model, auditorId, pinned, discoveryUnitSizing(model, config, auditorId, pinned)); }
     const count = async (from: typeof current, auditorId: string) => (await from.units(auditorId)).scopes.length;
     const [opusBefore, solBefore, opus, sol] = [await count(earlier, "auditor-a"), await count(earlier, "auditor-b"), await count(current, "auditor-a"), await count(current, "auditor-b")];
@@ -194,7 +194,7 @@ describe("a run started on an earlier build and resumed on this one", () => {
     const recorded = await earlier.units("auditor-a");
     const calls = earlier.requests.length;
     expect(calls).toBe(recorded.scopes.length);
-    // This build's default is 2.2.0, and the run's pin is read back instead.
+    // This build's default is 2.2.1, and the run's pin is read back instead.
     const pinned = await pin(earlier.store);
     expect(pinned.protocolVersion).toBe("2.1.0");
     const resumed = earlier.process(() => { throw new Error("NO_CALL_EXPECTED"); });
