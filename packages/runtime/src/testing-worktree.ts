@@ -9,8 +9,8 @@ import { runBoundedProcess, type ProcessPort } from "./test-sandbox.js";
 export interface TestingWorktreeHandle { readonly id: string; readonly directory: string; readonly snapshotDigest: string }
 export interface TestingWorktreeLifecycle { prepared(handle: TestingWorktreeHandle): Promise<void> }
 export interface TestingFileUpdate { readonly path: string; readonly expectedHash: string | null; readonly content: string }
-const MAX_FILE_BYTES = 512 * 1024;
-const MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024;
+export const MAX_FILE_BYTES = 512 * 1024;
+export const MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024;
 
 /** Owned detached Git worktree, seeded from the exact scoped snapshot. No source
  * checkout Git metadata, credentials, hooks or remotes are shared. Untrusted command

@@ -106,3 +106,46 @@ it("requires recovery after a publisher reports failure following a committed in
   expect(await f.workspace.write("a/1", next, update)).toMatchObject({ reused: false });
   f.partitions.release(next); await f.workspace.close();
 });
+
+it("checks a batch against all workspace bytes and serializes competing writers", async () => {
+  const root = await mkdtemp(join(tmpdir(), "testing-batch-")); roots.push(root);
+  const store = new RunStore(join(root, ".runs"), "run");
+  const paths = ["a.ts", "b.ts", "c.ts", "d.ts", "original.ts"];
+  const partitions = new WritePartitions([{ id: "tests", paths }]);
+  const workspace = new TestingWorkspace(store, partitions);
+  // A real worktree two bytes below the cap. Each new file fits separately.
+  const full = "x".repeat(512 * 1024);
+  const files = Array.from({ length: 64 }, (_, n) => {
+    const text = n === 0 ? full.slice(2) : full;
+    return { path: n === 0 ? "original.ts" : `seed-${n}.ts`, lines: [text], lineStartBytes: [0], byteLength: text.length };
+  });
+  handles.push(await workspace.prepare({ root, files }, new AbortController().signal));
+  const a = partitions.acquire({ taskId: "a", partitionId: "tests", paths: ["a.ts", "b.ts", "original.ts"] });
+  const b = partitions.acquire({ taskId: "b", partitionId: "tests", paths: ["c.ts", "d.ts"] });
+  const add = (path: string, content = "x") => ({ operationId: path, path, expectedHash: null, content });
+  await expect(workspace.writeBatch(a, [add("a.ts"), add("b.ts", "é")])).rejects.toThrow("TESTING_WRITE_SIZE_LIMIT");
+  const refused = await workspace.verificationInput("a");
+  expect(refused.writes).toEqual([]);
+  expect(refused.snapshot.files.map(file => file.path).sort()).toEqual(files.map(file => file.path).sort());
+  const results = await Promise.allSettled([workspace.writeBatch(a, [add("a.ts"), add("b.ts")]), workspace.writeBatch(b, [add("c.ts"), add("d.ts")])]);
+  expect(results.map(item => item.status)).toEqual(["fulfilled", "rejected"]);
+  expect((await workspace.verificationInput("b")).writes).toEqual([]);
+  // The first operation grows, but a later replacement frees exactly what it needs.
+  await workspace.writeBatch(a, [{ operationId: "grow", path: "a.ts", expectedHash: hash("x"), content: "xy" },
+    { operationId: "shrink", path: "original.ts", expectedHash: hash(full.slice(2)), content: full.slice(3) }]);
+  const final = await workspace.verificationInput("a");
+  expect(final.snapshot.files.reduce((n, file) => n + file.byteLength, 0)).toBe(32 * 1024 * 1024);
+  expect(final.writes.map(write => write.path)).toEqual(["a.ts", "b.ts", "original.ts", "a.ts"]);
+}, 30000);
+
+it("checks the last lease, conflict and per-file bound before starting a batch", async () => {
+  const f = await fixture();
+  const lease = f.partitions.acquire({ taskId: "a", partitionId: "tests", paths: ["existing.test.ts", "new.test.ts"] });
+  const first = { operationId: "first", path: "new.test.ts", expectedHash: null, content: "new" };
+  const last = { operationId: "last", path: "existing.test.ts", expectedHash: hash("original test\n"), content: "ok" };
+  const before = await f.workspace.verificationInput("a");
+  await expect(f.workspace.writeBatch(lease, [first, { ...last, path: "other.ts" }])).rejects.toThrow("WRITE_OUTSIDE_LEASE");
+  await expect(f.workspace.writeBatch(lease, [first, { ...last, expectedHash: null }])).rejects.toThrow("TESTING_WRITE_CONFLICT");
+  await expect(f.workspace.writeBatch(lease, [first, { ...last, content: "a".repeat(512 * 1024 + 1) }])).rejects.toThrow("TESTING_WRITE_SIZE_LIMIT");
+  expect(await f.workspace.verificationInput("a")).toEqual(before);
+});

@@ -294,6 +294,59 @@ describe("native Testing writer", () => {
     expect((await f.workspace.verificationInput(f.task.id)).writes).toHaveLength(mode === "exact" ? 1 : 0);
   });
 
+  it.each(["count", "exact", "resume", "legacy"] as const)("preflights the whole native batch: %s", async mode => {
+    const paths = ["first.test.ts", "last.test.ts"];
+    const f = await fixture({ steps: paths.map(write => ({ write, content: written })) }, paths);
+    f.partitions.release(f.lease);
+    const ledger = async () => {
+      const descriptor = (await f.store.listArtifacts()).find(({ kind }) => kind === "testing-workspace");
+      if (!descriptor) throw new Error("missing workspace");
+      return f.store.artifacts.get<{ writes: { path: string; state: string }[] }>(descriptor.ref);
+    };
+    // Previous interrupted attempts count against capacity but never touched files.
+    const history = Array.from({ length: mode === "count" ? 255 : 254 }, (_, n) => ({
+      operationId: `other/${n}`, taskId: "other", partitionId: "tests", path: "other.test.ts", beforeHash: null, afterHash: "a".repeat(64), state: "interrupted" }));
+    await f.store.publish("testing-workspace", { ...await ledger(), writes: history }, "testing-execution");
+    let current = await f.create();
+    const before = await current.workspace.verificationInput(f.task.id);
+    if (mode === "resume" || mode === "legacy") {
+      const publish = f.store.publish.bind(f.store);
+      const spy = vi.spyOn(f.store, "publish").mockImplementation(async (kind, value, node) => {
+        const result = await publish(kind, value, node);
+        if (kind === "testing-workspace" && (value as { writes: { state: string }[] }).writes.at(-1)?.state === "completed") throw new Error("CRASH_BETWEEN_WRITES");
+        return result;
+      });
+      await expect(f.invoke(current)).rejects.toThrow("CRASH_BETWEEN_WRITES");
+      spy.mockRestore();
+      current.partitions.release(current.lease);
+      const partial = await ledger();
+      expect(partial.writes).toHaveLength(255);
+      if (mode === "legacy") await f.store.publish("testing-workspace", { ...partial, writes: [...partial.writes, { ...history[0], operationId: "other/last" }] }, "testing-execution");
+      current = await f.create();
+    }
+    const result = await f.invoke(current);
+    const after = await current.workspace.verificationInput(f.task.id);
+    if (mode === "count" || mode === "legacy") {
+      expect(result.limitations[0]).toContain("native_harness_failure:TESTING_WRITE_ATTEMPT_LIMIT");
+      if (mode === "legacy") {
+        expect(result.limitations[0]).toContain("first.test.ts");
+        expect(after.writes.map(w => w.path)).toEqual([paths[0]]);
+      } else {
+        expect(after).toEqual(before);
+        expect((await ledger()).writes).toEqual(history);
+      }
+    } else {
+      expect(result.limitations).toEqual([]);
+      expect(after.writes.map(w => w.path)).toEqual(paths);
+      expect((await ledger()).writes).toHaveLength(256);
+    }
+    current.partitions.release(current.lease);
+    const restarted = await f.create();
+    expect(await f.invoke(restarted)).toEqual(result);
+    expect(await restarted.workspace.verificationInput(f.task.id)).toEqual(after);
+    expect((await budget(f)).reservations).toHaveLength(1);
+  });
+
   it("retains the reservation estimate for a missing cache bucket", async () => {
     const f = await fixture({ steps: [], result: { type: "result", subtype: "success", is_error: false, result: JSON.stringify({ summary: "ok", limitations: [] }),
       usage: { input_tokens: 10, cache_read_input_tokens: 2, output_tokens: 4 } } });

@@ -3,7 +3,7 @@ import { canonicalJson } from "@arbitra/core/config/config-store.js";
 import { WritePartitions, type WriteLease } from "@arbitra/security/write-partitions";
 import { type RepositorySnapshot, fileContent } from "./repository.js";
 import { RunStore } from "./run-store.js";
-import { TestingWorktree, type TestingFileUpdate, type TestingWorktreeHandle } from "./testing-worktree.js";
+import { MAX_FILE_BYTES, MAX_SNAPSHOT_BYTES, TestingWorktree, type TestingFileUpdate, type TestingWorktreeHandle } from "./testing-worktree.js";
 
 interface WriteRecord {
   readonly operationId: string; readonly taskId: string; readonly partitionId: string; readonly path: string;
@@ -17,6 +17,14 @@ interface WorkspaceRecord {
   readonly writes: readonly WriteRecord[];
 }
 const ARTIFACT = "testing-workspace";
+const MAX_WRITES = 256;
+type Operation = TestingFileUpdate & { readonly operationId: string };
+type WriteResult = Pick<WriteRecord, "path" | "beforeHash" | "afterHash"> & { reused: boolean };
+
+/** Only a deterministic preflight rejection. Publication and filesystem failures still require recovery. */
+export class TestingBatchRefusal extends Error {
+  constructor(code: string, readonly completed: readonly string[]) { super(code); }
+}
 
 /** One coordinator per run. Writes commit their intent before touching files.
  * Recovery verifies every worktree byte against the baseline plus journal, before
@@ -59,31 +67,56 @@ export class TestingWorkspace {
     });
   }
 
-  write(operationId: string, lease: WriteLease, update: TestingFileUpdate): Promise<{ path: string; beforeHash: string | null; afterHash: string; reused: boolean }> {
-    const input = Object.freeze({ ...update });
+  async write(operationId: string, lease: WriteLease, update: TestingFileUpdate): Promise<WriteResult> {
+    const [result] = await this.writeBatch(lease, [{ ...update, operationId }]);
+    if (!result) throw new Error("TESTING_WRITE_RESULT_ABSENT");
+    return result;
+  }
+
+  /** The same queue protects both capacity checks and the writes of every parallel task. */
+  writeBatch(lease: WriteLease, operations: readonly Operation[]): Promise<WriteResult[]> {
+    const inputs = operations.map(input => Object.freeze({ ...input }));
     return this.serial(async () => {
-      if (operationId.trim() === "") throw new Error("INVALID_TESTING_WRITE_OPERATION");
-      const worktree = this.ready();
-      this.partitions.assertGranted(lease, input.path);
-      await this.reconcile();
-      let record = this.record();
-      const afterHash = hash(input.content);
-      const previous = record.writes.findLast((write) => write.operationId === operationId);
-      if (previous !== undefined) {
-        if (previous.taskId !== lease.taskId || previous.partitionId !== lease.partitionId || previous.path !== input.path || previous.beforeHash !== input.expectedHash || previous.afterHash !== afterHash) throw new Error("TESTING_WRITE_OPERATION_CHANGED");
-        if (previous.state === "completed") return { path: previous.path, beforeHash: previous.beforeHash, afterHash, reused: true };
+      const snapshot = await this.reconcile();
+      const record = this.record();
+      const files = new Map(snapshot.files.map(file => [file.path, file]));
+      const ids = new Set(inputs.map(input => input.operationId));
+      const completed = record.writes.filter(w => w.state === "completed" && w.taskId === lease.taskId && ids.has(w.operationId)).map(w => w.path);
+      const refuse = (code: string): never => { throw new TestingBatchRefusal(code, completed); };
+      if (ids.size !== inputs.length || new Set(inputs.map(input => input.path)).size !== inputs.length) refuse("INVALID_TESTING_WRITE_OPERATION");
+      let total = snapshot.files.reduce((sum, file) => sum + file.byteLength, 0);
+      const pending: { input: Operation; intent: WriteRecord; delta: number }[] = [];
+      const results: WriteResult[] = [];
+      for (const input of inputs) {
+        const { operationId, path, expectedHash: beforeHash } = input;
+        if (operationId.trim() === "") refuse("INVALID_TESTING_WRITE_OPERATION");
+        try { this.partitions.assertGranted(lease, path); }
+        catch (error) { throw new TestingBatchRefusal(error instanceof Error ? error.message : "INVALID_WRITE_PATH", completed); }
+        const afterHash = hash(input.content);
+        const previous = record.writes.findLast(write => write.operationId === operationId);
+        if (previous && (previous.taskId !== lease.taskId || previous.partitionId !== lease.partitionId || previous.path !== path || previous.beforeHash !== beforeHash || previous.afterHash !== afterHash)) refuse("TESTING_WRITE_OPERATION_CHANGED");
+        const reused = previous?.state === "completed";
+        results.push({ path, beforeHash, afterHash, reused });
+        if (reused) continue;
+        if (record.writes.length + pending.length >= MAX_WRITES) refuse("TESTING_WRITE_ATTEMPT_LIMIT");
+        const actual = files.get(path);
+        if ((actual ? hash(fileContent(actual)) : null) !== beforeHash) refuse(`TESTING_WRITE_CONFLICT:${path}`);
+        if (!actual && snapshot.files.some(file => file.path.startsWith(path + "/") || path.startsWith(file.path + "/"))) refuse(`TESTING_WRITE_CONFLICT:${path}`);
+        const size = Buffer.byteLength(input.content);
+        if (size > MAX_FILE_BYTES) refuse("TESTING_WRITE_SIZE_LIMIT");
+        const delta = size - (actual?.byteLength ?? 0);
+        total += delta;
+        pending.push({ input, delta, intent: { operationId, taskId: lease.taskId, partitionId: lease.partitionId, path, beforeHash, afterHash, state: "reserved" } });
       }
-      if (record.writes.length >= 256) throw new Error("TESTING_WRITE_ATTEMPT_LIMIT");
-      const files = await worktree.snapshot();
-      const actual = files.files.find(({ path }) => path === input.path);
-      if ((actual === undefined ? null : hash(fileContent(actual))) !== input.expectedHash) throw new Error(`TESTING_WRITE_CONFLICT:${input.path}`);
-      if (Buffer.byteLength(input.content) > 512 * 1024 || files.files.reduce((sum, file) => sum + file.byteLength, 0) - (actual?.byteLength ?? 0) + Buffer.byteLength(input.content) > 32 * 1024 * 1024) throw new Error("TESTING_WRITE_SIZE_LIMIT");
-      const intent: WriteRecord = { operationId, taskId: lease.taskId, partitionId: lease.partitionId, path: input.path, beforeHash: input.expectedHash, afterHash, state: "reserved" };
-      record = { ...record, writes: [...record.writes, intent] };
-      await this.save(record);
-      const result = await worktree.write(lease, input);
-      await this.save({ ...record, writes: [...record.writes.slice(0, -1), { ...intent, state: "completed" }] });
-      return { ...result, reused: false };
+      if (total > MAX_SNAPSHOT_BYTES) refuse("TESTING_WRITE_SIZE_LIMIT");
+      // Shrink before growing so even a snapshot between writes fits on recovery.
+      for (const { input, intent } of pending.sort((a, b) => Math.min(a.delta, 0) - Math.min(b.delta, 0))) {
+        const current = this.record();
+        await this.save({ ...current, writes: [...current.writes, intent] });
+        await this.ready().write(lease, input);
+        await this.save({ ...current, writes: [...current.writes, { ...intent, state: "completed" }] });
+      }
+      return results;
     });
   }
 
@@ -124,8 +157,9 @@ export class TestingWorkspace {
     });
   }
 
-  private async reconcile(): Promise<void> {
-    const actual = new Map((await this.ready().snapshot()).files.map((file) => [file.path, hash(fileContent(file))]));
+  private async reconcile(): Promise<RepositorySnapshot> {
+    const snapshot = await this.ready().snapshot();
+    const actual = new Map(snapshot.files.map((file) => [file.path, hash(fileContent(file))]));
     const record = this.record();
     const expected = new Map(record.baseline.map(({ path, hash }) => [path, hash]));
     const writes: WriteRecord[] = []; let changed = false;
@@ -145,6 +179,7 @@ export class TestingWorkspace {
     }
     if (actual.size !== expected.size || [...expected].some(([path, digest]) => actual.get(path) !== digest)) throw new Error("TESTING_WORKSPACE_UNRECORDED_CHANGE");
     if (changed) await this.save({ ...record, writes });
+    return snapshot;
   }
   private record(): WorkspaceRecord { if (this.#record === undefined) throw new Error("TESTING_WORKSPACE_NOT_PREPARED"); return this.#record; }
   private readyWorktree(): TestingWorktree { if (this.#worktree === undefined) throw new Error("TESTING_WORKSPACE_NOT_PREPARED"); return this.#worktree; }

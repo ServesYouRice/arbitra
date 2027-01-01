@@ -1,3 +1,4 @@
+import { MAX_FILE_BYTES, MAX_SNAPSHOT_BYTES as MAX_SCRATCH_BYTES } from "./testing-worktree.js";
 import { testingBinding } from "./testing-binding.js";
 import { createHash, randomUUID } from "node:crypto";
 import { fileContent } from "./repository.js";
@@ -21,13 +22,12 @@ import { concreteWritePath, type WriteLease, type WritePartitions } from "@arbit
 import type { ModelActivities } from "./model-activities.js";
 import type { RunStore } from "./run-store.js";
 import type { TestingTaskAttempt } from "./testing-task-attempts.js";
-import type { TestingWorkspace } from "./testing-workspace.js";
+import { TestingBatchRefusal, type TestingWorkspace } from "./testing-workspace.js";
 import { conflictReason } from "./documented-behaviour.js";
 import { DOCUMENTED_BEHAVIOUR_RULE } from "./prompt-conventions.js";
 
 export const NATIVE_TESTING_WRITER_STAGE = "testing-writer";
-const MAX_FILE_BYTES = 512 * 1024;
-const MAX_SCRATCH_BYTES = 32 * 1024 * 1024;
+
 const MAX_SCRATCH_ENTRIES = 10_000;
 const MAX_RECORDED_EVENTS = 2_000;
 const DEFAULT_OUTPUT_BYTES = 16 * 1024 * 1024;
@@ -223,10 +223,16 @@ export async function nativeTestingWriter(store: RunStore, config: RunConfig, ac
 
   async function admit(journal: NativeRunJournal) {
     const result = journal.result ?? failureResult("NATIVE_HARNESS_RESULT_ABSENT");
-    for (const change of journal.changes ?? []) {
-      partitions.assertGranted(lease, change.path);
-      // Operation identity is stable across restart; completed writes are reused, not repeated.
-      await workspace.write(`native/${identity}/${change.path}`, lease, { path: change.path, expectedHash: change.beforeHash, content: change.content });
+    try {
+      await workspace.writeBatch(lease, (journal.changes ?? []).map(change => ({
+        operationId: `native/${identity}/${change.path}`, path: change.path, expectedHash: change.beforeHash, content: change.content,
+      })));
+    } catch (error) {
+      if (!(error instanceof TestingBatchRefusal)) throw error;
+      const failure = error.message + (error.completed.length ? `:already written: ${error.completed.join(", ")}` : "");
+      const refused = failureResult(failure);
+      await save({ ...journal, state: "finished", failure, result: refused });
+      return refused;
     }
     await save({ ...journal, state: "finished", result });
     return result;
