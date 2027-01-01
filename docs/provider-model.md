@@ -363,8 +363,11 @@ the handoff's issue files and a saved plan's unsure checks; issue sets saved bef
 Observed on the real-project runs (October 2026): without it, checking a "cannot tell" or
 "rejected" outcome meant reading its tool trace. A rejected candidate whose findings cite places that do not overlap
 in different files, asked alone or in a group, is asked about one place at a time, in order; the issue
-then stands for every confirmed place's findings under the first one's title (`verification-places-<id>`,
-`verification-held-findings`). Observed: a merge gave a real defect another finding's title,
+then stands for every confirmed place's findings (`verification-places-<id>`, `verification-held-findings`).
+The most severe confirmed finding supplies the title and blocker flag. Its severity is capped at
+the candidate's effective severity. If some places remain undecided or could not be checked,
+coverage lists their finding IDs alongside the confirmed issue. If none are confirmed and any
+remain undecided, the issue stays open for verification. Observed: a merge gave a real defect another finding's title,
 and the question about that title was rejected. `verification.reaskMergedPlaces: "always"` asks
 place by place within one file too; the default, `"across_files"`, does not: in the P20 pilot
 those re-asks took 10 to 16% of a panel's tokens and confirmed 7 of 50, none a planted defect.

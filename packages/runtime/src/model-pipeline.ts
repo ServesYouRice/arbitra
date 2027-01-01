@@ -141,6 +141,7 @@ interface VerificationAnswers {
   readonly operations: readonly VerificationIssueOperation[];
   readonly notAsked: readonly { readonly candidateId: string; readonly activityId: string }[];
   /** The findings a rejected merge still stands for, by candidate, once its places were asked about one at a time. */
+  readonly undecided: readonly { candidateId: string; sourceFindingIds: readonly string[] }[];
   readonly held: ReadonlyMap<string, readonly AuditFinding[]>;
   readonly executedChecks: ReadonlyMap<string, Awaited<ReturnType<VerificationExecutor["execute"]>>>;
 }
@@ -608,7 +609,7 @@ export class ModelAuditPipeline {
     // An empty decision tells progress that the total is final even when every issue is in scope.
     if (skipBelow) await context.store.publish("verification-below-plan-scope", { minimumSeverity: scope.minimumSeverity, candidateIds: skipped });
     const items = ranked.filter(({ candidate }) => !skipped.includes(candidate.candidateId)).map(({ candidate }) => verificationItem(candidate, convergence.candidateFindings[candidate.candidateId] ?? [], severityOf(candidate), execution !== undefined));
-    const { verification, operations, notAsked, held, executedChecks } = await this.#askVerifier({ candidateFindings: convergence.candidateFindings, candidates: convergence.board.candidates, severityOf, operationConflicts, round: convergence.consensus.round, groupsKind: "verification-groups" }, items, signal);
+    const { verification, operations, notAsked, held, undecided, executedChecks } = await this.#askVerifier({ candidateFindings: convergence.candidateFindings, candidates: convergence.board.candidates, severityOf, operationConflicts, round: convergence.consensus.round, groupsKind: "verification-groups" }, items, signal);
     if (notAsked.length > 0) await context.store.publish("verification-questions-not-asked", notAsked);
     await context.store.publish("verification-results", verification.results.map(({ candidateId, outcome: result, method, reason }) => ({ candidateId, result, method, ...(reason === undefined ? {} : { reason }) })));
     await context.store.publish("verification-operations", operations);
@@ -636,15 +637,21 @@ export class ModelAuditPipeline {
     const instruction = instructionRisk(context.snapshot, discoveryCoverage.map(({ auditorId, unexaminedDueToBudget }) => ({ auditorId, unexamined: unexaminedDueToBudget })),
       await readStage<readonly AuditFinding[]>(context.store, "source-findings"));
     await context.store.publish(INSTRUCTION_RISK_KIND, instruction.report);
-    const issues = canonicaliseIssues({ candidates: Object.fromEntries(Object.entries(convergence.board.candidates).map(([id, candidate]) => [id, { ...candidate, severity: severityOf(candidate), counterEvidence: boardEvidenceSchema.array().parse(candidate.counterEvidence) }])), consensus: convergence.consensus }, verified, {
+    const issues = canonicaliseIssues({ candidates: Object.fromEntries(Object.entries(convergence.board.candidates).map(([id, candidate]) => {
+      const lead = held.get(id)?.[0];
+      const effective = severityOf(candidate);
+      const severity = lead !== undefined && (SEVERITY_ORDER[lead.severity] ?? 5) > (SEVERITY_ORDER[effective] ?? 5) ? lead.severity : effective;
+      return [id, { ...candidate, severity, blocker: lead?.productionBlocker ?? candidate.blocker, counterEvidence: boardEvidenceSchema.array().parse(candidate.counterEvidence) }];
+    })), consensus: convergence.consensus }, verified, {
       securityCoverage: { degraded: true, reason: "source_snapshot_only_no_runtime_or_deployment_security_evidence" },
-      suppressionCandidates: instruction.candidates, unexaminedSurfaces: [...executionGaps, ...clusteringGaps.map(gap => ({ kind: "clustering_output_rejected", ...gap })), ...operationConflicts.map((conflict) => ({ kind: "peer_operation_conflict", conflict })), ...rejectedReviews.map(({ round, auditorId, scopeId, reason }) => ({ kind: "peer_review_output_rejected", round, auditorId, scopeId, reason })), ...verification.metrics.deferredItemIds, ...discoveryCoverage.flatMap(({ auditorId, unexaminedDueToBudget }) => unexaminedDueToBudget.map((surface) => ({ auditorId, surface })))],
+      suppressionCandidates: instruction.candidates, unexaminedSurfaces: [...executionGaps, ...undecided.map(gap => ({ kind: "verification_place_undecided", ...gap })), ...clusteringGaps.map(gap => ({ kind: "clustering_output_rejected", ...gap })), ...operationConflicts.map((conflict) => ({ kind: "peer_operation_conflict", conflict })), ...rejectedReviews.map(({ round, auditorId, scopeId, reason }) => ({ kind: "peer_review_output_rejected", round, auditorId, scopeId, reason })), ...verification.metrics.deferredItemIds, ...discoveryCoverage.flatMap(({ auditorId, unexaminedDueToBudget }) => unexaminedDueToBudget.map((surface) => ({ auditorId, surface })))],
       limitations: ["auditor_kind:model_auditors", "model_verification_is_not_executed_test_evidence", "real_model_premise_unmeasured", `findings_rejected_on_validation:${convergence.rejectedCount}`,
         ...(operationConflicts.length === 0 ? [] : [`unresolved_peer_operation_conflicts:${operationConflicts.length}`]),
         ...(clusteringGaps.length === 0 ? [] : [`clustering_output_rejected:${clusteringGaps.length}`]),
         ...(rejectedReviews.length === 0 ? [] : [`peer_review_output_rejected:${rejectedReviews.length}`]),
         ...(refusedOperations === 0 ? [] : [`peer_review_operations_refused:${refusedOperations}`]),
         ...(verification.metrics.contextLimitedItemIds.length === 0 ? [] : [`verification_question_exceeds_context:${verification.metrics.contextLimitedItemIds.length}`]),
+        ...(undecided.length === 0 ? [] : [`verification_place_undecided:${undecided.length}`]),
         ...(unansweredQuestions === 0 ? [] : [`verification_question_unanswered:${unansweredQuestions}`]),
         ...(notAsked.length === 0 ? [] : [`verification_questions_not_asked:${notAsked.length}`]),
         ...(skipped.length === 0 ? [] : [`verification_skipped_below_plan_scope:${skipped.length}`]),
@@ -863,8 +870,9 @@ export class ModelAuditPipeline {
     };
     // A rejected candidate whose findings cite places that do not overlap may have joined different defects, so
     // each place is asked about on its own, in order. The issue then stands for the findings of every place that was
-    // confirmed, under the first one's title. One extra question per place, for rejected merges only.
+    // confirmed, led by the most severe one. One extra question per place, for rejected merges only.
     const held = new Map<string, readonly AuditFinding[]>();
+    const gaps = new Map<string, string[][]>();
     const separately = async (request: ModelVerificationRequest, rejected: ModelVerificationResponse): Promise<ModelVerificationResponse> => {
       const members = candidateFindings[request.candidateId] ?? [];
       const claims = members.filter(member => member.supplement === undefined);
@@ -875,6 +883,7 @@ export class ModelAuditPipeline {
       if (this.config.verification["reaskMergedPlaces"] !== "always" && new Set(places.flatMap((findings) => findings.flatMap(({ locations }) => locations.map(({ path }) => path)))).size < 2) return rejected;
       const asked: { sourceFindingIds: readonly string[]; activityId: string; outcome: string | null }[] = [];
       const confirmed: { answer: ModelVerificationResponse; findings: readonly AuditFinding[] }[] = [];
+      const unsettled: string[][] = [];
       const originals = new Set(claims.map(member => member.sourceFindingId));
       for (const place of places) {
         // Evidence follows the claims it was submitted against. If none survive, show it at every place.
@@ -886,21 +895,26 @@ export class ModelAuditPipeline {
         const findings = [...place, ...supplements];
         const evidenceIds = new Set(findings.flatMap(({ evidence }) => evidence.map(({ id }) => id)));
         const citedContext = request.context.citedContext.filter(({ evidenceId }) => evidenceIds.has(evidenceId));
-        if (citedContext.length === 0) continue;
+        const claimIds = place.map(member => member.sourceFindingId);
+        if (citedContext.length === 0) { unsettled.push(claimIds); continue; }
         const sourceFindingIds = findings.map(({ sourceFindingId }) => sourceFindingId);
         const single = { ...request, question: verificationQuestion(place), context: { ...request.context, citedContext } };
         const stage = question(single, findings, `verification/${request.candidateId}/place/${createHash("sha256").update(JSON.stringify(sourceFindingIds)).digest("hex").slice(0, 16)}`);
-        if (!allowed(request.candidateId, stage.activityId)) continue;
+        if (!allowed(request.candidateId, stage.activityId)) { unsettled.push(claimIds); continue; }
         let answer: ModelVerificationResponse;
         try { answer = await askQuestion(single, findings, stage.activityId); }
         catch (error) { answer = await unanswered(single, stage.activityId, error); }
         asked.push({ sourceFindingIds, activityId: stage.activityId, outcome: answer.outcome });
         if (answer.outcome === "CONFIRMED") confirmed.push({ answer, findings: place });
+        else if (answer.outcome !== "REJECTED") unsettled.push(claimIds);
       }
-      await context.store.publish(`verification-places-${request.candidateId}`, { candidateId: request.candidateId, rejectedAs: rejected.activityId, asked });
+      await context.store.publish(`verification-places-${request.candidateId}`, { candidateId: request.candidateId, rejectedAs: rejected.activityId, asked, undecided: unsettled });
       const [first] = confirmed;
-      if (first === undefined) return rejected;
-      held.set(request.candidateId, confirmed.flatMap(({ findings }) => findings));
+      if (first === undefined) return unsettled.length === 0 ? rejected : { ...rejected, outcome: "STILL_NEEDS_VERIFICATION", confidence: 0,
+        reason: `The merged claim was rejected, but these findings remain unsettled: ${unsettled.flat().join(", ")}.` };
+      if (unsettled.length > 0) gaps.set(request.candidateId, unsettled);
+      held.set(request.candidateId, confirmed.flatMap(({ findings }) => findings)
+        .sort((a, b) => (SEVERITY_ORDER[a.severity] ?? 5) - (SEVERITY_ORDER[b.severity] ?? 5)));
       // Each confirmed place's reason is kept, since the issue stands for all of them.
       const reasons = [...new Set(confirmed.flatMap(({ answer }) => answer.reason === undefined ? [] : [answer.reason]))];
       return { ...first.answer, evidenceIds: [...new Set(confirmed.flatMap(({ answer }) => answer.evidenceIds))], confidence: Math.min(...confirmed.map(({ answer }) => answer.confidence)), ...(reasons.length === 0 ? {} : { reason: reasons.join(" ") }) };
@@ -1099,7 +1113,8 @@ export class ModelAuditPipeline {
       const supplied = withoutRelated.has(candidateId) ? undefined : relatedOf(candidateId, candidateFindings[candidateId] ?? []);
       return { candidateId, definitions: supplied?.definitions.length ?? 0, callers: supplied?.callers.length ?? 0, bytes: [...supplied?.definitions ?? [], ...supplied?.callers ?? []].reduce((sum, { content }) => sum + Buffer.byteLength(content), 0), leftOut: withoutRelated.has(candidateId) };
     }));
-    return { verification, operations, notAsked, held, executedChecks };
+    const undecided = verification.results.flatMap(({ candidateId }) => (gaps.get(candidateId) ?? []).map(sourceFindingIds => ({ candidateId, sourceFindingIds })));
+    return { verification, operations, notAsked, held, undecided, executedChecks };
   }
 
   /**

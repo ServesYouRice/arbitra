@@ -37,7 +37,7 @@ const SUGGESTED_QUESTIONS = [
 ] as const;
 afterEach(async () => { await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
 
-async function fixture(options: { secondFile?: boolean; supplements?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; clusteringFault?: "refusal" | "invalid" | "limit" | "provider"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; shortId?: "planner" | "plan-answers" | "restart"; planQuestion?: boolean; outlineOnly?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; beforeVerification?: () => Promise<void>; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; limitGroup?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; singleVote?: "accept" | "reject"; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two" | "resolved"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; answerLimit?: "fresh" | "recorded" | "singleton"; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" | "contradictory" } = {}) {
+async function fixture(options: { secondFile?: boolean; supplements?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; clusteringFault?: "refusal" | "invalid" | "limit" | "provider"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; shortId?: "planner" | "plan-answers" | "restart"; planQuestion?: boolean; outlineOnly?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; beforeVerification?: () => Promise<void>; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; limitGroup?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; singleVote?: "accept" | "reject"; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two" | "resolved"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; placeRisk?: boolean; undecidedPlace?: string; invalidPlace?: string; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; answerLimit?: "fresh" | "recorded" | "singleton"; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" | "contradictory" } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "arbitra-model-run-")); directories.push(directory);
   const manyIssues = options.largePeerContext === true || options.largePlannerContext === true;
   // A cited line that names a function another file defines: the question is handed that definition.
@@ -154,7 +154,7 @@ async function fixture(options: { secondFile?: boolean; supplements?: boolean; r
       if (quotaDiscovery !== null && request.url.includes(quotaDiscovery)) return { status: 429, headers: {}, body: { error: { code: "insufficient_quota", message: "You exceeded your current quota until 2099-01-01T00:00:00Z" } } };
       const auditorId = /Every sourceFindingId must start with (.+)\/ and be unique/u.exec(system)?.[1];
       const line = options.ambiguousClustering === true ? ids.indexOf(auditorId ?? "") + 1 : 1;
-      output = { findings: [{ schemaVersion: 1, sourceFindingId: `${auditorId}/1`, category: options.finding?.category ?? "CORRECTNESS", title: "Null value", severity: options.lowRisk === true ? "low" : options.finding?.severity ?? "high", status: "needs_verification", confidence: 0.5, productionBlocker: false,
+      output = { findings: [{ schemaVersion: 1, sourceFindingId: `${auditorId}/1`, category: options.finding?.category ?? "CORRECTNESS", title: options.placeRisk === true ? `Risk at ${line}` : "Null value", severity: options.placeRisk === true ? line === 1 ? "high" : line === 2 ? "low" : "medium" : options.lowRisk === true ? "low" : options.finding?.severity ?? "high", status: "needs_verification", confidence: 0.5, productionBlocker: options.placeRisk === true && line === 1,
         locations: [{ id: `${auditorId}-L1`, path: "a.ts", startLine: line, endLine: line }], evidence: [{ id: `${auditorId}-E1`, text: "const value = null;", locationIds: [`${auditorId}-L1`] }],
         problem: "Fixture null claim", recommendedFix: "Check null", productionImpact: "", trigger: "", verification: "", dependencies: [], relatedRisks: [] }], truncated: false, unexaminedDueToBudget: [], limitations: [] };
       // Beside the merge, a finding of another kind in the same file that clustering leaves on its own.
@@ -273,12 +273,13 @@ async function fixture(options: { secondFile?: boolean; supplements?: boolean; r
       // An answer that cites evidence the question did not supply is refused.
       const places: readonly string[] = input.request.question.match(/a\.ts:\d+/gu) ?? [];
       // The verifier (auditor-b) rejects; a second opinion comes from the critic's model (auditor-c).
-      const outcome = options.abstainAt !== undefined && places.includes(options.abstainAt) ? "STILL_NEEDS_VERIFICATION"
+      const outcome = places.length === 1 && places[0] === options.undecidedPlace ? "STILL_NEEDS_VERIFICATION"
+        : options.abstainAt !== undefined && places.includes(options.abstainAt) ? "STILL_NEEDS_VERIFICATION"
         : options.severeRejection !== undefined ? request.url.includes("auditor-c") ? options.severeRejection : "REJECTED"
         : options.verificationByPlace === true ? byPlace(input.request.question) : "CONFIRMED";
       // With confidenceByLine the verifier is surer the later the line it was asked about.
       const confidence = options.confidenceByLine === true ? (5 + Number(/a\.ts:(\d+)/u.exec(input.request.question)?.[1] ?? 0)) / 10 : 0.8;
-      output = { outcome, evidenceIds: options.invalidVerification === true ? ["evidence-never-supplied"] : input.request.context.citedContext.map(({ evidenceId }) => evidenceId), confidence, reason: `Fixture ${outcome} at ${places.join(", ")}.` };
+      output = { outcome, evidenceIds: options.invalidVerification === true || (places.length === 1 && places[0] === options.invalidPlace) ? ["evidence-never-supplied"] : input.request.context.citedContext.map(({ evidenceId }) => evidenceId), confidence, reason: `Fixture ${outcome} at ${places.join(", ")}.` };
     } else if (system.startsWith("Answer each of the verification questions")) {
       requests.push({ stage: "verification-group", url: request.url, ...(ceiling === undefined ? {} : { ceiling }) });
       if (options.limitGroup) return { status: 200, headers: {}, body: { stop_reason: "max_tokens", content: [{ type: "text", text: '{"answers":' }], usage: { input_tokens: 10, output_tokens: 2_000 } } };
@@ -2313,6 +2314,36 @@ describe("composed model audits", () => {
     }
     const artifact = (await core.artifacts(result.runId)).find(({ kind }) => kind === "canonical-issues");
     expect(JSON.parse((await core.artifact(result.runId, artifact?.artifactId ?? "") as { content: string }).content)).toMatchObject({ issues: [{ verificationOutcome: "REJECTED" }] });
+  });
+
+  it.each(["low", "medium", "undecided", "unanswered", "limited", "mixed", "rejected"] as const)("uses the place verdict for a rejected merge: %s", async mode => {
+    const holdingPlaces = mode === "medium" ? ["a.ts:2", "a.ts:3"] : mode === "low" || mode === "mixed" ? ["a.ts:2"] : [];
+    const { create, config, requests } = await fixture({ ambiguousClustering: true, verificationByPlace: true, placeRisk: true, holdingPlaces,
+      ...(mode === "undecided" || mode === "mixed" ? { undecidedPlace: "a.ts:3" } : {}),
+      ...(mode === "unanswered" ? { invalidPlace: "a.ts:3" } : {}) });
+    (config.workflow["modelExecution"] as { planScope?: { minimumSeverity: string } }).planScope = { minimumSeverity: "medium" };
+    const core = create();
+    const result = await core.run({ ...config, verification: { ...config.verification, reaskMergedPlaces: "always", secondOpinion: "severe_rejections",
+      ...(mode === "limited" ? { maxModelQuestionsPerRound: 2 } : {}) } });
+    expect(result.state).toBe("COMPLETED");
+    const artifacts = await core.artifacts(result.runId);
+    const read = async (kind: string): Promise<unknown> => JSON.parse((await core.artifact(result.runId, artifacts.find(artifact => artifact.kind === kind)?.artifactId ?? "") as { content: string }).content);
+    const issues = await read("canonical-issues");
+    const calls = requests.filter(({ stage }) => stage === "verification");
+    if (mode === "low" || mode === "medium") {
+      expect(issues).toMatchObject({ issues: [{ disposition: "accepted", claim: { title: mode === "low" ? "Risk at 2" : "Risk at 3" }, severity: mode, blocker: false }] });
+      if (mode === "low") expect(await read("plan-scope")).toMatchObject({ planned: [], notPlanned: [{ severity: "low" }] });
+    } else if (mode === "mixed") {
+      expect(issues).toMatchObject({ issues: [{ disposition: "accepted", sourceFindingIds: ["auditor-b/1"] }],
+        limitations: expect.arrayContaining(["verification_place_undecided:1"]),
+        coverage: { complete: false, unexaminedSurfaces: expect.arrayContaining([expect.objectContaining({ kind: "verification_place_undecided", sourceFindingIds: ["auditor-c/1"] })]) } });
+    } else if (mode === "rejected") {
+      expect(issues).toMatchObject({ issues: [{ disposition: "rejected" }] });
+      expect(calls).toHaveLength(5);
+    } else {
+      expect(issues).toMatchObject({ issues: [{ disposition: "needs_verification", verificationReason: expect.stringContaining("auditor-c/1") }] });
+      expect(calls.every(call => call.url.includes("auditor-b"))).toBe(true);
+    }
   });
 
   it("asks about each place of a rejected merge on its own when told to, and keeps the place that holds", async () => {
