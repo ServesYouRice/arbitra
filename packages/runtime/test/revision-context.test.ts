@@ -16,7 +16,7 @@ function unchanged(supplied: Supplied, extra: Partial<PlanRevisionPatch> = {}): 
     addedQuestions: [], addedValidation: [], issueToValidation: [], requirementLinks: [], planAdditions: none, ...extra };
 }
 
-async function fixture() {
+async function fixture(disjoint = false) {
   const plan = planIRSchema.parse(JSON.parse(await readFile(new URL("../../schemas/test/golden/plan-ir.valid.json", import.meta.url), "utf8")));
   const task = requiredAt(plan.tasks, 0);
   plan.tasks.push({ ...task, id: "TASK-002", scope: { ...task.scope, likelyFiles: task.scope.likelyFiles.map((path) => `other/${path}`) }, readFirst: [], implementationGuidance: ["Unchanged detailed task body"] });
@@ -25,6 +25,13 @@ async function fixture() {
   const input: { -readonly [K in keyof ModelRevisionInput]: ModelRevisionInput[K] } = { originalPlan: plan, originalGoal: "Fix accepted issue", plannerConfiguration: { modelProfileId: "planner" }, canonicalIssues: [issue], repository: [],
     blockingCritique: [{ id: "critique-1", category: "weak_verification", blocking: true, summary: "Replace task and strengthen tests", taskIds: ["TASK-001"], issueIds: [] }, { id: "critique-2", category: "weak_acceptance_criteria", blocking: true, summary: "Improve replacement acceptance", taskIds: ["TASK-001"], issueIds: [] }],
   };
+  if (disjoint) {
+    plan.acceptedIssueIds.push("C-002");
+    const other = requiredAt(plan.tasks, 1);
+    other.addresses = { ...other.addresses, issues: ["C-002"] };
+    plan.traceability.issueToValidation.push({ issueId: "C-002", validationIds: ["VAL-001"] });
+    input.canonicalIssues = [issue, { ...issue, candidateId: "C-002" }];
+  }
   const calls: PlannerStage[] = []; const artifacts = new Map<string, unknown>();
   const port = {
     async fits(stage: PlannerStage) { return stage.activityId !== "planner/revision"; },
@@ -79,8 +86,31 @@ describe("planner revision in parts", () => {
     expect(requiredAt(rechecked.calls, 0).instruction).toContain(promise);
   });
 
+  it.each(["issue", "requirement"])("preserves both additions to a shared %s link", async (kind) => {
+    const { input, port, calls } = await fixture(kind === "requirement");
+    const plan = input.originalPlan;
+    if (kind === "requirement") {
+      for (const task of plan.tasks) task.addresses.requirements = ["REQ-001"];
+      plan.traceability.requirementLinks.links.push({ requirementId: "REQ-001", taskIds: plan.tasks.map(task => task.id), validationIds: ["VAL-001"] });
+    }
+    input.blockingCritique = input.blockingCritique.map((item, index) => ({ ...item, taskIds: [requiredAt(plan.tasks, index).id] }));
+    const result = await reviseWithContext(input, { ...port, call: async stage => {
+      calls.push(stage);
+      const supplied = stage.input as Supplied & Pick<PlanRevisionPatch, "issueToValidation" | "requirementLinks">;
+      const id = supplied.nextValidationId;
+      return unchanged(supplied, {
+        addedValidation: [{ id, assertion: "Check " + id, evidence: ["test"] }],
+        ...(kind === "issue" ? { issueToValidation: supplied.issueToValidation.map(link => ({ ...link, validationIds: [...link.validationIds, id] })) }
+          : { requirementLinks: supplied.requirementLinks.map(link => ({ ...link, validationIds: [...link.validationIds, id] })) }),
+      });
+    } }, undefined, { maximumItems: 1 });
+    const links: readonly { validationIds: string[] }[] = kind === "issue" ? result.plan.traceability.issueToValidation : result.plan.traceability.requirementLinks.links;
+    expect(requiredAt(links, 0).validationIds).toEqual(["VAL-001", "VAL-002", "VAL-003"]);
+    expect(calls.map(stage => stage.activityId.split("/").at(-1)?.split(".")[0])).toEqual(["1", "2"]);
+  });
+
   it("revises disjoint tasks side by side and leaves an item that spans both for the next round", async () => {
-    const { input, port, calls } = await fixture();
+    const { input, port, calls } = await fixture(true);
     input.blockingCritique = [
       { id: "on-1", category: "weak_verification", blocking: true, summary: "Strengthen task 1", taskIds: ["TASK-001"], issueIds: [] },
       { id: "on-2", category: "weak_verification", blocking: true, summary: "Strengthen task 2", taskIds: ["TASK-002"], issueIds: [] },
@@ -122,7 +152,7 @@ describe("planner revision in parts", () => {
   });
 
   it("gives a call the questions and assertions of its tasks only, and renumbers what it adds", async () => {
-    const { input, port, calls } = await fixture();
+    const { input, port, calls } = await fixture(true);
     input.originalPlan.unresolvedQuestions.push({ id: "brief-x/Q-777", question: "Unrelated decision", blocking: false, blastRadius: "low" }, { id: "expansion-TASK-001/Q-1", question: "Scope of the guard", blocking: false, blastRadius: "low" });
     input.blockingCritique = [{ id: "on-1", category: "weak_verification", blocking: true, summary: "Q-001 is unresolved for task 1", taskIds: ["TASK-001"], issueIds: [] }, { id: "on-2", category: "weak_verification", blocking: true, summary: "Strengthen task 2", taskIds: ["TASK-002"], issueIds: [] }];
     const result = await reviseWithContext(input, { ...port, call: async (stage) => {
@@ -145,7 +175,7 @@ describe("planner revision in parts", () => {
     // Observed live (nextra, October 23, 2026): ten tasks' success criteria and expected evidence named VAL-145
     // and VAL-146, the ids their calls chose, after the assertions were renumbered to VAL-147 to VAL-163; VAL-145 and
     // VAL-146 were another task's, and the exported prompts quoted those.
-    const { input, port } = await fixture();
+    const { input, port } = await fixture(true);
     input.blockingCritique = [{ id: "on-1", category: "weak_verification", blocking: true, summary: "Strengthen task 1", taskIds: ["TASK-001"], issueIds: [] }, { id: "on-2", category: "weak_verification", blocking: true, summary: "Strengthen task 2", taskIds: ["TASK-002"], issueIds: [] }];
     const cites = (ids: readonly string[]) => `${ids.join(" and ")} pass, VAL-001 still holds, VAL-0020 is not one of them`;
     const result = await reviseWithContext(input, { ...port, call: async (stage) => {
@@ -159,7 +189,7 @@ describe("planner revision in parts", () => {
           verification: { ...task.verification, checks: [text], commands: [{ command: `pnpm test -t ${ids.join(" -t ")}`, expectedExitCode: 0, executionPolicy: "derived_repository_script" }] }, escalateIf: [text], expectedEvidence: [text] }],
         addedValidation: ids.map((id, index) => ({ id, assertion: index === 0 ? `${id} narrows VAL-001 for ${task.id}` : `${id} follows ${requiredAt(ids, 0)}`, evidence: [`a test named ${id}`] })),
         addedQuestions: [{ id: "Q-new", question: `Does ${requiredAt(ids, 0)} cover retries?`, blocking: false, blastRadius: "low" }],
-        issueToValidation: [{ issueId: "C-001", validationIds: ["VAL-001", ...ids] }],
+        issueToValidation: [{ issueId: requiredAt(task.addresses.issues, 0), validationIds: ["VAL-001", ...ids] }],
         planAdditions: { ...none, implementationStrategy: [`Check ${requiredAt(ids, 0)} before VAL-001 in ${task.id}`] },
       });
     } });
@@ -173,13 +203,13 @@ describe("planner revision in parts", () => {
       ["VAL-002", "VAL-002 narrows VAL-001 for TASK-001", ["a test named VAL-002"]], ["VAL-003", "VAL-003 narrows VAL-001 for TASK-002", ["a test named VAL-003"]], ["VAL-004", "VAL-004 follows VAL-003", ["a test named VAL-004"]]]);
     expect(result.plan.unresolvedQuestions.slice(-2).map(({ question }) => question)).toEqual(["Does VAL-002 cover retries?", "Does VAL-003 cover retries?"]);
     expect(result.plan.implementationStrategy.slice(-2)).toEqual(["Check VAL-002 before VAL-001 in TASK-001", "Check VAL-003 before VAL-001 in TASK-002"]);
-    expect(result.plan.traceability.issueToValidation).toEqual([{ issueId: "C-001", validationIds: ["VAL-001", "VAL-003", "VAL-004"] }]);
+    expect(result.plan.traceability.issueToValidation).toEqual([{ issueId: "C-001", validationIds: ["VAL-001", "VAL-002"] }, { issueId: "C-002", validationIds: ["VAL-001", "VAL-003", "VAL-004"] }]);
     // The resolutions the critic reads name the assertions as the plan does.
     expect(result.resolutions.map(({ resolution }) => resolution.split("\n")[0])).toEqual(["Added VAL-002 beside VAL-001", "Added VAL-003 and VAL-004 beside VAL-001"]);
   });
 
   it("renames a call's new tasks in everything the call writes, and leaves its references to existing ones alone", async () => {
-    const { input, port, artifacts } = await fixture();
+    const { input, port, artifacts } = await fixture(true);
     input.blockingCritique = [{ id: "on-1", category: "task_sizing", blocking: true, summary: "Split task 1", taskIds: ["TASK-001"], issueIds: [] }, { id: "on-2", category: "task_sizing", blocking: true, summary: "Split task 2", taskIds: ["TASK-002"], issueIds: [] }];
     const result = await reviseWithContext(input, { ...port, call: async (stage) => {
       const supplied = stage.input as Supplied; const task = requiredAt(supplied.selectedTasks, 0);
@@ -248,7 +278,7 @@ describe("planner revision in parts", () => {
   });
 
   it("moves a call's references to a task an earlier call of its round retired to that task's successors", async () => {
-    const { input, port } = await fixture();
+    const { input, port } = await fixture(true);
     requiredAt(input.originalPlan.tasks, 1).dependencies = { dependsOn: ["TASK-001"], blocks: [], conflictsWith: [] };
     input.originalPlan.taskGraph = [{ from: "TASK-001", to: "TASK-002" }];
     input.blockingCritique = [{ id: "on-1", category: "task_sizing", blocking: true, summary: "Replace task 1", taskIds: ["TASK-001"], issueIds: [] }, { id: "on-2", category: "weak_verification", blocking: true, summary: "Strengthen task 2", taskIds: ["TASK-002"], issueIds: [] }];
@@ -265,7 +295,7 @@ describe("planner revision in parts", () => {
   });
 
   it("leaves the items of a call open when its patch cannot be joined with an earlier one of its round", async () => {
-    const { input, port, artifacts } = await fixture();
+    const { input, port, artifacts } = await fixture(true);
     input.blockingCritique = [{ id: "on-1", category: "wrong_dependencies", blocking: true, summary: "Task 1 waits for task 2", taskIds: ["TASK-001"], issueIds: [] }, { id: "on-2", category: "wrong_dependencies", blocking: true, summary: "Task 2 waits for task 1", taskIds: ["TASK-002"], issueIds: [] }];
     const result = await reviseWithContext(input, { ...port, call: async (stage) => {
       const supplied = stage.input as Supplied; const task = requiredAt(supplied.selectedTasks, 0);

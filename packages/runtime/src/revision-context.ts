@@ -107,12 +107,16 @@ export async function reviseWithContext(input: ModelRevisionInput, port: Planner
       ...critique.taskIds.filter((id) => originalTaskIds.has(id) || baseIds.has(id)).flatMap((id) => { const descendants = baseLineage.get(id) ?? [id]; return descendants.length === 0 ? [id] : descendants; }),
       ...base.tasks.filter(({ addresses }) => addresses.issues.some((id) => critique.issueIds.includes(id))).map(({ id }) => id),
     ]);
-    const request = (batch: Batch, index: number): { readonly stage: PlannerStage; readonly scope: BatchScope } => {
-      const key = `${round + 1}.${index + 1}`;
+    const linkScope = (batch: Batch) => {
       const selectedTasks = base.tasks.filter(({ id }) => batch.taskIds.has(id));
       const retiredOriginalTasks = original.tasks.filter(({ id }) => batch.taskIds.has(id) && !baseIds.has(id));
       const issueIds = new Set([...batch.items.flatMap(({ issueIds: ids }) => ids), ...[...selectedTasks, ...retiredOriginalTasks].flatMap(({ addresses }) => addresses.issues)]);
       const requirementIds = new Set([...selectedTasks, ...retiredOriginalTasks].flatMap(({ addresses }) => addresses.requirements));
+      return { selectedTasks, retiredOriginalTasks, issueIds, requirementIds };
+    };
+    const request = (batch: Batch, index: number): { readonly stage: PlannerStage; readonly scope: BatchScope } => {
+      const key = `${round + 1}.${index + 1}`;
+      const { selectedTasks, retiredOriginalTasks, issueIds, requirementIds } = linkScope(batch);
       const scope: BatchScope = { key, critiqueIds: batch.items.map(({ id }) => id), selectedIds: batch.taskIds, issueIds, requirementIds, originalTaskIds, taskIds: baseIds, validationIds: new Set(base.validationContract.validation.map(({ id }) => id)) };
       const validationIds = new Set([...selectedTasks.flatMap(({ addresses }) => addresses.validation), ...base.traceability.issueToValidation.filter(({ issueId }) => issueIds.has(issueId)).flatMap(({ validationIds: ids }) => ids)]);
       // The header leaves out what the call reads in part (tasks, questions, validation, links) or never restates, and
@@ -152,11 +156,20 @@ export async function reviseWithContext(input: ModelRevisionInput, port: Planner
     // Rounds: an item joins the call whose tasks it shares while that call stays within its limits; an item that
     // shares tasks with two calls, or would take one past its limits, waits for the next round.
     const batches: Batch[] = []; const waiting: Critique[] = [];
+    // Each patch replaces whole links. Separate calls sharing a link must read each other's changes.
+    const scopes = new Map<Batch, ReturnType<typeof linkScope>>();
+    const overlaps = (batch: Batch, incoming: ReturnType<typeof linkScope>) => {
+      const scope = scopes.get(batch) ?? linkScope(batch);
+      scopes.set(batch, scope);
+      return [...incoming.issueIds].some(id => scope.issueIds.has(id)) || [...incoming.requirementIds].some(id => scope.requirementIds.has(id));
+    };
     for (const critique of pending) {
       const wanted = targets(critique);
-      const touching = batches.filter((batch) => wanted.size === 0 ? batch.taskIds.size === 0 : [...wanted].some((id) => batch.taskIds.has(id)));
+      const single = { items: [critique], taskIds: wanted };
+      const incoming = linkScope(single);
+      const touching = batches.filter((batch) => (wanted.size === 0 ? batch.taskIds.size === 0 : [...wanted].some((id) => batch.taskIds.has(id))) || overlaps(batch, incoming));
       const joined = touching[0];
-      if (joined === undefined) { batches.push({ items: [critique], taskIds: wanted }); continue; }
+      if (joined === undefined) { batches.push(single); continue; }
       const grown: Batch = { items: [...joined.items, critique], taskIds: new Set([...joined.taskIds, ...wanted]) };
       if (touching.length === 1 && grown.items.length <= maximumItems && taskCharacters(grown.taskIds) <= maximumTaskCharacters && await port.fits(request(grown, batches.indexOf(joined)).stage)) batches[batches.indexOf(joined)] = grown;
       else waiting.push(critique);
