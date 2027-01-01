@@ -3,8 +3,22 @@ import { describe, expect, it } from "vitest";
 import { planIRSchema, type PlanIR, type UnresolvedQuestion } from "@arbitra/schemas/plan.js";
 import type { PlannerBrief, PlannerOutline, PlannerOutlineLinks, PlannerQuestionGroups, PlannerTaskOutline } from "@arbitra/schemas/planner-composition.js";
 import type { PlannerInput } from "@arbitra/workflow/nodes/planner/node.js";
+import { traceablePlanSchema } from "../src/planner-output.js";
 import { ModelOutputLimitError, ModelRefusalError } from "../src/context-budget.js";
 import { auditPlannerRecords, planWithContext, taskOutline, type PlannerStage } from "../src/planner-context.js";
+
+it.each(["audit", "feature", "testing"] as const)("checks the requested plan mode before ordering shared writes: %s", async mode => {
+  const template = planIRSchema.parse(JSON.parse(await readFile(new URL("../../schemas/test/golden/plan-ir.valid.json", import.meta.url), "utf8")));
+  const ids = ["TASK-001", "TASK-002"];
+  const plan = { ...template, mode, tasks: ids.map(id => ({ ...template.tasks[0], id })),
+    routingRecommendations: ids.map(taskId => ({ ...template.routingRecommendations[0], taskId })) };
+  const schema = traceablePlanSchema(mode, null, template.acceptedIssueIds);
+  const returned = mode === "testing" ? "audit" : "testing";
+  expect.soft(() => schema.parse({ ...plan, mode: returned })).toThrow(`PLAN_MODE_MISMATCH: requested ${mode}, received ${returned}`);
+  const parsed = schema.parse(plan);
+  expect(parsed.mode).toBe(mode);
+  expect(parsed.taskGraph).toHaveLength(mode === "testing" ? 0 : 1);
+});
 
 async function fixture() {
   const template = planIRSchema.parse(JSON.parse(await readFile(new URL("../../schemas/test/golden/plan-ir.valid.json", import.meta.url), "utf8")));
