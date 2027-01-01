@@ -238,6 +238,7 @@ export function useRehydratedRun(api: RunApi, runId: string | null, refreshKey: 
     let retry: ReturnType<typeof setTimeout> | null = null;
     let retryMs = QUIET_FIRST_MS;
     let ownership: ReturnType<typeof setInterval> | null = null;
+    let checkingWait = false;
     let quiet = 0;
     let failures = 0;
     const listen = (): void => {
@@ -275,8 +276,11 @@ export function useRehydratedRun(api: RunApi, runId: string | null, refreshKey: 
         ended = true; stream.close();
         failures = 0;
         setError(null);
-        quiet = received.length > before ? 0 : quiet + 1;
-        const wait = listenAgainIn(state, received, quiet, Date.now());
+        const now = Date.now();
+        // A stream scheduled during a wait uses none of the quick checks after the deadline.
+        quiet = checkingWait || received.length > before ? 0 : quiet + 1;
+        checkingWait = helperWaitUntil(received) > now;
+        const wait = listenAgainIn(state, received, quiet, now);
         if (wait !== null) timer = setTimeout(() => { timer = null; if (active) listen(); }, wait);
       });
       stream.onerror = () => {
@@ -348,6 +352,13 @@ const QUIET_LISTENS = 6;
 const QUIET_FIRST_MS = 2_000;
 const QUIET_MOST_MS = 30_000;
 const LONGEST_TIMER_MS = 2_147_483_647;
+/** The helper may discover an early reset. Each look replays the event log. */
+const HELPER_WAIT_CHECK_MS = 60_000;
+
+function helperWaitUntil(events: readonly RunEvent[]): number {
+  const last = events.findLast(event => event.t === "helper_action" || event.t === "run_transition");
+  return last?.t === "helper_action" && last.action === "wait" ? Date.parse(last.until ?? "") : NaN;
+}
 
 /**
  * When to listen to a run's events again after its stream ended, in milliseconds from `now`; null when nothing will move
@@ -355,8 +366,8 @@ const LONGEST_TIMER_MS = 2_147_483_647;
  *
  * The run helper acts on a failed run and one paused for usage once its stream ends: it leaves the stop to the person,
  * or waits until a time and then resumes it, and says so in a `helper_action` event. So the page listens again in a
- * moment while the helper has yet to decide on a fresh stop, or has just resumed the run or reached its time; at the
- * time it waits for; and not at all for a cancelled, blocked or budget-paused run, a stop the helper left, or an old one
+ * moment while the helper decides on a fresh stop, just after a resume or deadline, and at least once a minute during
+ * an announced wait. It stops for a cancelled, blocked or budget-paused run, a stop the helper left, or an old one
  * it never decided on. A finished run is listened to again while its short summary is being written (`short_summary`
  * events), and in the moments after it finished, before the helper has started writing it. `quiet` counts the streams in
  * a row that brought nothing new: after a few, the page stops listening, except while a summary is being written.
@@ -372,9 +383,8 @@ export function listenAgainIn(state: string | undefined, events: readonly RunEve
     return Number.isFinite(stopped) && now - stopped < HELPER_DECIDES_MS ? soon : null;
   }
   if (decision.action === "wait") {
-    const until = Date.parse(decision.until ?? "");
-    // A browser fires a longer timer at once; the helper waits a week at most.
-    return Number.isFinite(until) && until > now ? Math.min(until - now + AFTER_HELPER_WAIT_MS, LONGEST_TIMER_MS) : soon;
+    const until = helperWaitUntil(events);
+    return Number.isFinite(until) && until > now ? Math.min(until - now + AFTER_HELPER_WAIT_MS, HELPER_WAIT_CHECK_MS, LONGEST_TIMER_MS) : soon;
   }
   return decision.action === "resume" ? soon : null;
 }

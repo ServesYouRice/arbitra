@@ -148,8 +148,8 @@ describe("live run state", () => {
       const wait = { t: "helper_action", action: "wait", reason: USAGE, kind: "resume-now", result: "The helper resumes the run a minute after the limit resets.", until: "2026-11-11T14:02:00.000Z", at: "2026-11-11T11:00:01.000Z" };
       send(1, [...paused, wait]); end(1);
       expect(screen.getByText("SUSPENDED_RATE_LIMIT:RUNNING,SUSPENDED_RATE_LIMIT,wait")).toBeTruthy();
-      // Then not until the time the helper waits for, and a little after it.
-      await act(async () => { await vi.advanceTimersByTimeAsync(Date.parse("2026-11-11T14:02:00.000Z") + AFTER_HELPER_WAIT_MS - Date.now() - 1); });
+      // The helper can resume early, hours before the original deadline.
+      await act(async () => { await vi.advanceTimersByTimeAsync(59_999); });
       expect(sources).toHaveLength(2);
       await act(async () => { await vi.advanceTimersByTimeAsync(1); });
       expect(sources).toHaveLength(3);
@@ -170,6 +170,31 @@ describe("live run state", () => {
       expect(sources).toHaveLength(4);
       expect(screen.getByText("COMPLETED:RUNNING,SUSPENDED_RATE_LIMIT,wait,resume,CREATED,RUNNING,COMPLETED,short_summary")).toBeTruthy();
       expect(sources.every(({ closed }) => closed)).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("preserves all quick checks after many quiet looks during a helper wait", async () => {
+    vi.useFakeTimers();
+    try {
+      const { send, end, sources } = fakeStreams();
+      const api = new RunApi();
+      vi.spyOn(api, "status").mockResolvedValue({ runId: "run-1", state: "FAILED", resumable: true, checkpoints: [] });
+      const view = render(<StreamFixture api={api} />);
+      const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      await advance(0);
+      const events = [{ t: "run_transition", state: "FAILED" }, { t: "helper_action", action: "wait", until: new Date(Date.now() + 8 * 60_000 + 10_000).toISOString() }];
+      for (const [i, delay] of [...Array<number>(8).fill(60_000), 10_000 + AFTER_HELPER_WAIT_MS, 2000, 4000, 8000, 16000, 30000, 30000].entries()) {
+        send(i, events); end(i);
+        await advance(delay - 1);
+        expect(sources).toHaveLength(i + 1);
+        await advance(1);
+        expect(sources).toHaveLength(i + 2);
+      }
+      send(15, events); end(15);
+      await advance(120_000);
+      expect(sources).toHaveLength(16);
+      expect(screen.getByText("FAILED:FAILED,wait")).toBeTruthy();
+      view.unmount();
     } finally { vi.useRealTimers(); }
   });
 
@@ -226,8 +251,9 @@ describe("live run state", () => {
     // A stop the helper never decided on is an old one, or one from before the helper, with no time.
     expect(listenAgainIn("FAILED", [stop("FAILED", "2026-11-11T10:58:00.000Z")], 0, now)).toBeNull();
     expect(listenAgainIn("FAILED", [{ t: "run_transition", runId: "run-1", state: "FAILED" }], 0, now)).toBeNull();
-    // At the time the helper waits for; soon once it is past, and after its resume.
-    expect(listenAgainIn("SUSPENDED_RATE_LIMIT", [stop("SUSPENDED_RATE_LIMIT"), helper("wait", "2026-11-11T12:00:30.000Z")], 0, now)).toBe(3_600_000 + AFTER_HELPER_WAIT_MS);
+    // Look during long waits and preserve the grace period on short ones.
+    expect(listenAgainIn("SUSPENDED_RATE_LIMIT", [stop("SUSPENDED_RATE_LIMIT"), helper("wait", "2026-11-11T12:00:30.000Z")], 0, now)).toBe(60_000);
+    expect(listenAgainIn("SUSPENDED_RATE_LIMIT", [stop("SUSPENDED_RATE_LIMIT"), helper("wait", "2026-11-11T11:00:40.000Z")], 99, now)).toBe(10_000 + AFTER_HELPER_WAIT_MS);
     expect(listenAgainIn("SUSPENDED_RATE_LIMIT", [stop("SUSPENDED_RATE_LIMIT"), helper("wait", "2026-11-11T11:00:00.000Z")], 1, now)).toBe(4_000);
     expect(listenAgainIn("FAILED", [stop("FAILED"), helper("resume")], 0, now)).toBe(2_000);
     // A stop the helper left, or whose resume was refused, waits for the person.
