@@ -128,6 +128,31 @@ describe("peer review rounds", () => {
     expect(dispatches.flatMap(entry => Object.values(entry.reasons)).every(reason => reason === "unvoted")).toBe(true);
   });
 
+  it("uses assignments only for coverage and preserves legacy consensus without them", () => {
+    const current = board(candidate({ votes: [vote("auditor-a", "accept"), vote("auditor-b", "accept")] }));
+    const context = { auditors, round: 1 };
+    const legacy = requiredAt(computeConsensus(current, DEFAULT_CONSENSUS_POLICY, context).candidates, 0);
+    expect(legacy.coverage.missingReviewers).toEqual(["auditor-c"]);
+    const chosen = new Map([["C-1", new Set(["auditor-a", "auditor-b"])]]);
+    for (const assignments of [chosen, new Map<string, Set<string>>()]) {
+      expect(computeConsensus(current, DEFAULT_CONSENSUS_POLICY, { ...context, assignments }).candidates)
+        .toEqual([{ ...legacy, coverage: { ...legacy.coverage, missingReviewers: [] } }]);
+    }
+  });
+
+  it("inherits missing reviewers through a merge and split without inventing reviewers", async () => {
+    const low = { severity: "low", blocker: false, category: "DOCUMENTATION" } as const;
+    const current = board(candidate({ ...low, candidateId: "left", sourceFindingIds: ["auditor-a/1"] }),
+      candidate({ ...low, candidateId: "right", sourceFindingIds: ["auditor-b/1"] }));
+    const result = await runPeerReview(current, { auditors, policy: { ...DEFAULT_CONSENSUS_POLICY, quorum: 1 }, maximumRounds: 1,
+      rng: new FixtureRng("lineage"), runtime: { async review() { return []; } },
+      async apply() { return board(candidate({ ...low, candidateId: "merged", parentCandidateIds: ["left", "right"] }),
+        candidate({ ...low, candidateId: "child", parentCandidateIds: ["merged"] })); } });
+    const selected = [...new Set(result.dispatches.filter(row => row.candidateIds.length > 0).map(row => row.reviewerId))].sort();
+    expect(selected.length).toBeLessThan(3);
+    expect(result.consensus.candidates.map(entry => entry.coverage.missingReviewers)).toEqual([selected, selected]);
+  });
+
   it("round two sends only changed or disputed delta candidates", async () => {
     const changed = candidate({ candidateId: "C-changed", lastChangedRound: 1 }); const stable = candidate({ candidateId: "C-stable", status: "accepted", lastChangedRound: 0 }); const requests: PeerReviewRequest[] = [];
     await peerReviewRound(board(changed, stable), DEFAULT_CONSENSUS_POLICY, 2, { auditors, rng: new FixtureRng("delta"), runtime: { async review(request) { requests.push(request); return []; } } });

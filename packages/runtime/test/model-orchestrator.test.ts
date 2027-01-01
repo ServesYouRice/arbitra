@@ -1676,6 +1676,7 @@ describe("composed model audits", () => {
     const canonical = artifacts.find(({ kind }) => kind === "canonical-issues");
     const value = JSON.parse((await core.artifact(result.runId, canonical?.artifactId ?? "") as { content: string }).content) as { limitations: string[]; coverage: { complete: boolean } };
     expect(value.limitations.some((limitation) => limitation.startsWith("peer_review_output_rejected:"))).toBe(true);
+    expect(value).toMatchObject({ issues: [{ coverage: { missingReviewers: ["auditor-c"] } }] });
     expect(value.coverage.complete).toBe(false);
   });
 
@@ -1803,6 +1804,21 @@ describe("composed model audits", () => {
     expect(reviews.every(entry => !entry.url.includes("auditor-a"))).toBe(true);
   });
 
+  it("preserves selected-only coverage after a restart at verification", async () => {
+    const setup = await fixture({ lowRisk: true });
+    setup.failVerification(true);
+    const run = await setup.create().run(runConfigSchema.parse({ ...setup.config, consensusPolicy: "risk_weighted", maxConsensusRounds: 1 }));
+    expect(run.state).toBe("FAILED");
+    setup.failVerification(false);
+    const resumed = setup.create();
+    await resumed.resume(run.runId);
+    expect((await resumed.wait(run.runId)).state).toBe("COMPLETED");
+    const canonical = (await resumed.artifacts(run.runId)).find(entry => entry.kind === "canonical-issues");
+    const set = JSON.parse((await resumed.artifact(run.runId, canonical?.artifactId ?? "") as { content: string }).content);
+    expect(set).toMatchObject({ issues: [{ coverage: { missingReviewers: [] } }] });
+    expect(set.issues[0].coverage.reviewedBy).toHaveLength(2);
+  });
+
   it("dispatches low-risk reviews according to policy and records selection provenance", async () => {
     for (const [consensusPolicy, count] of [["full", 3], ["risk_weighted", 2], ["minimal", 0]] as const) {
       const { create, config, requests } = await fixture({ lowRisk: true });
@@ -1815,6 +1831,10 @@ describe("composed model audits", () => {
       const artifact = await core.artifact(result.runId, round.artifactId) as { content: string };
       const recorded = JSON.parse(artifact.content) as { dispatches: { candidateIds: string[] }[] };
       expect(recorded.dispatches.filter(({ candidateIds }) => candidateIds.length > 0)).toHaveLength(count);
+      const canonical = (await core.artifacts(result.runId)).find(entry => entry.kind === "canonical-issues");
+      const set = JSON.parse((await core.artifact(result.runId, canonical?.artifactId ?? "") as { content: string }).content);
+      expect.soft(set).toMatchObject({ issues: [{ coverage: { missingReviewers: [] } }] });
+      expect.soft(set.limitations).not.toContain("incomplete_peer_review_coverage");
     }
   });
 

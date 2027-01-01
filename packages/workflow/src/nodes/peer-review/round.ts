@@ -9,6 +9,28 @@ export interface PeerReviewRuntime { review(request: PeerReviewRequest): Promise
 export interface RoundDispatchRecord { readonly round: number; readonly reviewerId: string; readonly candidateIds: readonly string[]; readonly reasons: Readonly<Record<string, string>>; readonly peerPresentation: Readonly<Record<string, readonly PresentedPeerSource[]>> }
 export interface PeerReviewRoundResult { readonly operations: readonly PeerIssueOperation[]; readonly dispatches: readonly RoundDispatchRecord[] }
 
+/** Keep assignments across rounds, including those of retired parents, independently of votes. */
+export function recordReviewAssignments(assignments: Map<string, Set<string>>, dispatches: readonly RoundDispatchRecord[],
+  candidates: Readonly<Record<string, { readonly parentCandidateIds?: readonly string[] }>>): void {
+  for (const { reviewerId, candidateIds } of dispatches) for (const id of candidateIds) {
+    const selected = assignments.get(id) ?? new Set<string>();
+    selected.add(reviewerId);
+    assignments.set(id, selected);
+  }
+  const visited = new Set<string>();
+  const inherit = (id: string): void => {
+    if (visited.has(id)) return;
+    visited.add(id);
+    for (const parent of candidates[id]?.parentCandidateIds ?? []) {
+      inherit(parent);
+      const selected = assignments.get(id) ?? new Set<string>();
+      for (const reviewer of assignments.get(parent) ?? []) selected.add(reviewer);
+      assignments.set(id, selected);
+    }
+  };
+  for (const id of Object.keys(candidates)) inherit(id);
+}
+
 export async function peerReviewRound(board: ConsensusBoard, policy: ConsensusPolicy, round: number, dependencies: { readonly auditors: readonly ConsensusAuditor[]; readonly runAuditors?: readonly ConsensusAuditor[]; readonly rng: ReviewRng; readonly runtime: PeerReviewRuntime }): Promise<PeerReviewRoundResult> {
   if (!Number.isSafeInteger(round) || round < 1 || round > 3) throw new Error("PEER_REVIEW_ROUND_OUT_OF_RANGE");
   if (dependencies.auditors.length <= 1) return Object.freeze({ operations: Object.freeze([]), dispatches: Object.freeze([]) });
@@ -40,8 +62,9 @@ export async function peerReviewRound(board: ConsensusBoard, policy: ConsensusPo
   // They are dispatched together and each runs to its end; the replies are then checked and recorded in the
   // reviewer order, so the round does not depend on which reviewer answers first. Observed live (P20 pilot):
   // three reviewers on three providers took 17, 61 and 56 minutes one after another.
+  for (const { reviewer, views, reasons } of prepared) dispatches.push(Object.freeze({ round, reviewerId: reviewer.auditorId, candidateIds: Object.freeze(views.map(({ candidateId }) => candidateId)), reasons: Object.freeze(reasons), peerPresentation: Object.freeze(Object.fromEntries(views.map(({ candidateId, peerSources }) => [candidateId, peerSources]))) }));
   const settled = await Promise.allSettled(prepared.map(({ views, request }) => views.length === 0 ? Promise.resolve<readonly PeerIssueOperation[]>([]) : dependencies.runtime.review(request)));
-  for (const [index, { reviewer, views, reasons, presented }] of prepared.entries()) {
+  for (const [index, { reviewer, presented }] of prepared.entries()) {
     const outcome = settled[index];
     if (outcome === undefined) throw new Error("PEER_REVIEW_OUTCOME_MISSING");
     if (outcome.status === "rejected") throw outcome.reason;
@@ -54,7 +77,7 @@ export async function peerReviewRound(board: ConsensusBoard, policy: ConsensusPo
       if (targetIds.some((id) => Object.hasOwn(board.candidates, id) || createdIds.has(id))) throw new Error("PEER_REVIEW_TARGET_ALREADY_EXISTS");
       for (const id of targetIds) createdIds.add(id);
     }
-    operations.push(...returned); dispatches.push(Object.freeze({ round, reviewerId: reviewer.auditorId, candidateIds: Object.freeze(views.map(({ candidateId }) => candidateId)), reasons: Object.freeze(reasons), peerPresentation: Object.freeze(Object.fromEntries(views.map(({ candidateId, peerSources }) => [candidateId, peerSources]))) }));
+    operations.push(...returned);
   }
   return Object.freeze({ operations: Object.freeze(operations), dispatches: Object.freeze(dispatches) });
 }
@@ -63,9 +86,12 @@ export async function runPeerReview(initialBoard: ConsensusBoard, dependencies: 
   const policy = dependencies.policy ?? DEFAULT_CONSENSUS_POLICY; const maximumRounds = dependencies.maximumRounds ?? 3;
   if (!Number.isSafeInteger(maximumRounds) || maximumRounds < 1 || maximumRounds > 3) throw new Error("INVALID_PEER_REVIEW_MAXIMUM_ROUNDS");
   if (dependencies.auditors.length === 1) return Object.freeze({ board: initialBoard, consensus: computeConsensus(initialBoard, policy, { auditors: dependencies.auditors, round: 0, maximumRounds }), operations: Object.freeze([]), dispatches: Object.freeze([]), rounds: 0 });
+  const assignments = new Map<string, Set<string>>();
   let board = initialBoard; const operations: PeerIssueOperation[] = []; const dispatches: RoundDispatchRecord[] = []; let consensus: ConsensusState | null = null;
   for (let round = 1; round <= maximumRounds; round += 1) {
-    const result = await peerReviewRound(board, policy, round, dependencies); operations.push(...result.operations); dispatches.push(...result.dispatches); board = await dependencies.apply(board, result.operations); consensus = computeConsensus(board, policy, { auditors: dependencies.auditors, round, maximumRounds });
+    const result = await peerReviewRound(board, policy, round, dependencies); operations.push(...result.operations); dispatches.push(...result.dispatches); board = await dependencies.apply(board, result.operations);
+    recordReviewAssignments(assignments, result.dispatches, board.candidates);
+    consensus = computeConsensus(board, policy, { auditors: dependencies.auditors, round, maximumRounds, assignments });
     if (consensus.candidates.every(({ outcome, reason }) => outcome !== "needs_verification" || reason !== "Consensus requirements are not yet satisfied.")) return Object.freeze({ board, consensus, operations: Object.freeze(operations), dispatches: Object.freeze(dispatches), rounds: round });
   }
   if (consensus === null) throw new Error("PEER_REVIEW_CONSENSUS_MISSING");

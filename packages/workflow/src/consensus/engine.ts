@@ -4,6 +4,7 @@ export interface ConsensusVote { readonly authorId: string; readonly disposition
 export interface ConsensusObjection { readonly authorId: string; readonly reason: string; readonly citesLocation: boolean; readonly evidenceType: "repository" | "test" | "specification" | "inference" | "speculation"; readonly resolvedBy: string | null }
 export interface ConsensusCandidate {
   readonly candidateId: string; readonly claim: { readonly title: string; readonly description: string }; readonly sourceFindingIds: readonly string[];
+  readonly parentCandidateIds?: readonly string[];
   /** Original claims only, excluding copies carrying peer evidence. */
   readonly claimFindingIds?: readonly string[];
   readonly severity: "critical" | "high" | "medium" | "low" | "informational"; readonly blocker: boolean; readonly status: string;
@@ -22,12 +23,12 @@ export function peerClaims(candidate: Pick<ConsensusCandidate, "claimFindingIds"
   return (candidate.claimFindingIds ?? candidate.sourceFindingIds).filter(id => id.split("/", 1)[0] !== reviewerId);
 }
 
-export function computeConsensus(board: ConsensusBoard, policy: ConsensusPolicy = DEFAULT_CONSENSUS_POLICY, context: { readonly auditors: readonly ConsensusAuditor[]; readonly round: number; readonly maximumRounds?: number }): ConsensusState {
+export function computeConsensus(board: ConsensusBoard, policy: ConsensusPolicy = DEFAULT_CONSENSUS_POLICY, context: { readonly auditors: readonly ConsensusAuditor[]; readonly round: number; readonly maximumRounds?: number; readonly assignments?: ReadonlyMap<string, ReadonlySet<string>> }): ConsensusState {
   const maximumRounds = context.maximumRounds ?? 3; if (!Number.isSafeInteger(maximumRounds) || maximumRounds < 0 || maximumRounds > 3) throw new Error("INVALID_PEER_REVIEW_MAXIMUM_ROUNDS");
   if (!Number.isSafeInteger(context.round) || context.round < 0 || context.round > maximumRounds) throw new Error("INVALID_PEER_REVIEW_ROUND");
   const auditors = context.auditors; const auditorIds = new Set(auditors.map(({ auditorId }) => auditorId)); if (auditorIds.size !== auditors.length || auditors.length === 0) throw new Error("INVALID_CONSENSUS_AUDITORS");
   const groupByAuditor = new Map(auditors.map(({ auditorId, independenceGroup }) => [auditorId, independenceGroup])); const exhausted = context.round >= maximumRounds;
-  const candidates = Object.values(board.candidates).sort((a, b) => a.candidateId < b.candidateId ? -1 : a.candidateId > b.candidateId ? 1 : 0).map((candidate) => decide(candidate, policy, auditors, groupByAuditor, exhausted, maximumRounds === 0));
+  const candidates = Object.values(board.candidates).sort((a, b) => a.candidateId < b.candidateId ? -1 : a.candidateId > b.candidateId ? 1 : 0).map((candidate) => decide(candidate, policy, auditors, groupByAuditor, exhausted, maximumRounds === 0, context.assignments));
   return Object.freeze({ policy: policy.name, auditorCount: auditors.length, round: context.round, exhausted, candidates: Object.freeze(candidates) });
 }
 
@@ -35,13 +36,15 @@ export function isHighRiskCategory(category: string): boolean { return /(?:secur
 
 export function isHighRisk(candidate: ConsensusCandidate): boolean { return candidate.severity === "critical" || candidate.severity === "high" || candidate.blocker || isHighRiskCategory(candidate.category ?? "") || candidate.highBlastRadius === true; }
 
-function decide(candidate: ConsensusCandidate, policy: ConsensusPolicy, auditors: readonly ConsensusAuditor[], groups: ReadonlyMap<string, string>, exhausted: boolean, unreviewed: boolean): CandidateConsensus {
+function decide(candidate: ConsensusCandidate, policy: ConsensusPolicy, auditors: readonly ConsensusAuditor[], groups: ReadonlyMap<string, string>, exhausted: boolean, unreviewed: boolean, assignments?: ReadonlyMap<string, ReadonlySet<string>>): CandidateConsensus {
   const eligible = new Set(auditors.map(({ auditorId }) => auditorId).filter(id => peerClaims(candidate, id).length > 0));
   const latest = latestVotes(candidate.votes, eligible); const reviewedBy = [...latest.keys()].sort();
   // Peer review never shows an auditor its own findings, so the sole author of a candidate is not a missing reviewer.
   // With no round allowed nobody was asked, so nobody is missing. Observed live (nextra, October 23): every one of 415
   // candidates listed its other auditors as missing, and the run's coverage read incomplete for that alone.
-  const missing = unreviewed ? [] : auditors.map(({ auditorId }) => auditorId).filter((id) => !latest.has(id) && eligible.has(id));
+  // A recorded round can select nobody. Older callers without dispatch history retain the eligible pool.
+  const selected = assignments === undefined ? eligible : assignments.get(candidate.candidateId);
+  const missing = unreviewed ? [] : auditors.map(({ auditorId }) => auditorId).filter((id) => !latest.has(id) && eligible.has(id) && selected?.has(id));
   const accepts = [...latest.values()].filter(({ disposition }) => disposition === "accept"); const rejects = [...latest.values()].filter(({ disposition }) => disposition === "reject"); const verification = [...latest.values()].filter(({ disposition }) => disposition === "needs_verification");
   const evidenceBackedAccept = accepts.filter(({ citedEvidenceIds }) => citedEvidenceIds.length > 0); const evidenceBackedReject = rejects.filter(({ citedEvidenceIds }) => citedEvidenceIds.length > 0);
   const representedGroups = new Set(evidenceBackedAccept.map(({ authorId }) => groups.get(authorId)).filter((value): value is string => value !== undefined));

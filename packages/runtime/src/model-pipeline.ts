@@ -24,7 +24,7 @@ import { plannerCommandContext, PROJECT_COMMANDS_KIND, type ProjectCommand } fro
 import { instructionRisk, INSTRUCTION_RISK_KIND } from "./instruction-risk.js";
 import type { AuditFinding } from "./auditors.js";
 import { SeededRng } from "@arbitra/core/services/rng.js";
-import { canStillSettle, peerReviewRound } from "@arbitra/workflow/nodes/peer-review/round.js";
+import { canStillSettle, peerReviewRound, recordReviewAssignments } from "@arbitra/workflow/nodes/peer-review/round.js";
 import { peerReviewView } from "./peer-review-view.js";
 import { peerOperationsResultSchema, peerReplyEnvelopeSchema, type PeerReplyEnvelope } from "@arbitra/schemas/peer-operations.js";
 import { changedVotesWithoutNewEvidence, EARLIER_VOTES_RULE, earlierPeerVotes, translateValidPeerOperations, type PeerOperationBatch } from "./model-peer-operations.js";
@@ -377,22 +377,24 @@ export class ModelAuditPipeline {
     });
     const issueBoard = new ModelPeerBoard(initial);
     const conflictVotes = new Map<string, ConflictResolutionVote>();
-    let { candidates, candidateFindings } = issueBoard.view();
+    const assignments = new Map<string, Set<string>>();
+    let { candidates, candidateFindings, board: lineage } = issueBoard.view();
     let consensus: ConsensusState = initial.consensus;
-    const refreshConsensus = (round: number) => {
-      // Consensus is still counted over every finder: one left out is a reviewer missing, not one fewer auditor.
-      consensus = computeConsensus({ candidates }, context.policy, { auditors: context.auditors, round, maximumRounds: context.maximumRounds });
+    const refreshConsensus = (round: number, dispatches: Awaited<ReturnType<typeof peerReviewRound>>["dispatches"] = []) => {
+      recordReviewAssignments(assignments, dispatches, lineage.candidates);
+      // The denominator still counts every finder, even one not assigned a review.
+      consensus = computeConsensus({ candidates }, context.policy, { auditors: context.auditors, round, maximumRounds: context.maximumRounds, assignments });
       candidates = Object.fromEntries(Object.entries(candidates).map(([id, candidate]) => {
         const outcome = consensus.candidates.find(({ candidateId }) => candidateId === id)?.outcome;
         return [id, { ...candidate, status: outcome === "accepted" || outcome === "rejected" ? outcome : "needs_verification" }];
       }));
     };
-    // A finder left out reviews nothing; its findings are reviewed by the others.
+    // A finder left out reviews nothing. Track assignments separately from the full consensus denominator.
     const reviewers = this.#reviewers();
     for (let round = 1; round <= context.maximumRounds && reviewers.length > 1 && Object.keys(candidates).length > 0; round += 1) {
       if (round > 1 && issueBoard.conflicts.length > 0) {
         await this.resolveConflicts(issueBoard, round, signal, conflictVotes);
-        ({ candidates, candidateFindings } = issueBoard.view());
+        ({ candidates, candidateFindings, board: lineage } = issueBoard.view());
         // The projection reflects the last vote. Select from consensus on the refreshed board instead.
         refreshConsensus(round - 1);
       }
@@ -501,13 +503,13 @@ export class ModelAuditPipeline {
       // Reviewers answer side by side; their batches reach the board in the reviewer order of the round.
       const batches = review.dispatches.flatMap(({ reviewerId }) => batchesByReviewer.get(reviewerId) ?? []);
       issueBoard.apply(batches);
-      ({ candidates, candidateFindings } = issueBoard.view());
+      ({ candidates, candidateFindings, board: lineage } = issueBoard.view());
       candidates = Object.fromEntries(Object.entries(candidates).map(([id, candidate]) => {
         const prior = previous[id];
         return [id, prior !== undefined && candidateSignature(prior) === candidateSignature(candidate) ? { ...candidate, lastChangedRound: prior.lastChangedRound } : candidate];
       }));
-      refreshConsensus(round);
-      await context.store.publish(`peer-review-round-${round}`, { board: { candidates }, lineage: issueBoard.view().board, consensus, dispatches: review.dispatches, conflicts: issueBoard.conflicts, resolvedConflicts: issueBoard.resolvedConflicts });
+      refreshConsensus(round, review.dispatches);
+      await context.store.publish(`peer-review-round-${round}`, { board: { candidates }, lineage, consensus, dispatches: review.dispatches, conflicts: issueBoard.conflicts, resolvedConflicts: issueBoard.resolvedConflicts });
       if (Object.values(candidates).every(candidate => candidate.status === "accepted" || candidate.status === "rejected"
         || !canStillSettle(candidate, context.auditors))) break;
     }
