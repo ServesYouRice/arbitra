@@ -1,16 +1,18 @@
 #!/usr/bin/env node
 // Hand a live run's exported plan to a fresh coding agent, one task at a time (completion plan P03).
-//   node tooling/live/handoff.mjs <work-name> <run-id> [--model <claude model>]
+//   node tooling/live/handoff.mjs <work-name> <run-id> [--model <model>] [--approve <digest>]
 //
-// The run is exported through the public CLI. Running this script is the operator's grant, and it
-// prints what it grants: each task's proposed files (scope.likelyFiles, less filesNotToTouch) as its
-// write scope, and its verification commands. Each task goes to a new Claude Code process (the
+// First preview the ordered write grants and verification commands exported through the CLI.
+// Review every file, command, expected exit code and policy before repeating with --approve.
+// Approval does not isolate commands from host files or the network.
+// Each task goes to a new Claude Code process (the
 // subscription login on this host) whose working directory is a clean fixture checkout with the
 // rendered handoff in ./implementation, the layout the handoff's own paths assume. No run state,
 // journal or trace is reachable from it, and the host's settings,
 // memory, skills, plugins, hooks and MCP servers are switched off. After each task the
 // script itself runs the approved verification commands, then checks that the handoff contract is
 // unchanged and that every repository edit stays inside that task's grant.
+import { taskGrant, approvalDigest } from "./handoff-rules.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -19,8 +21,19 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const [name, runId, ...options] = process.argv.slice(2);
-if (name === undefined || runId === undefined) { process.stderr.write("usage: handoff.mjs <work-name> <run-id> [--model <model>]\n"); process.exit(2); }
-const model = options[0] === "--model" && options[1] !== undefined ? options[1] : "claude-sonnet-5";
+function usage() {
+  process.stderr.write("usage: handoff.mjs <work-name> <run-id> [--model <model>] [--approve <digest>]\n");
+  process.exit(2);
+}
+if (!name || !runId || name.startsWith("-") || runId.startsWith("-")) usage();
+const flags = new Map();
+for (let i = 0; i < options.length; i += 2) {
+  const flag = options[i];
+  const value = options[i + 1];
+  if (!["--model", "--approve"].includes(flag) || flags.has(flag) || !value?.trim() || value.startsWith("-")) usage();
+  flags.set(flag, value);
+}
+const model = flags.get("--model") ?? "claude-sonnet-5";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const work = join(root, ".runs/live/work", name);
 const load = (path) => import(pathToFileURL(join(root, path)).href);
@@ -33,6 +46,15 @@ const implementation = exported.result?.artifacts?.implementation;
 if (implementation === undefined) throw new Error("HANDOFF_ABSENT: the run published no implementation handoff");
 const manifest = JSON.parse(JSON.parse(implementation.content)["manifest.json"]);
 const order = topological(manifest.tasks);
+const grants = order.map(taskGrant);
+const digest = approvalDigest(runId, grants);
+if (flags.get("--approve") !== digest) {
+  process.stderr.write("Review all grants and commands before repeating with --approve <digest>. Commands can access host files and the network.\n");
+  // Wait for the entire preview, even when stdout is a pipe with a small buffer.
+  await new Promise((resolve, reject) => process.stdout.write(JSON.stringify({ runId, grants, digest }, null, 2) + "\n",
+    error => error ? reject(error) : resolve()));
+  process.exit(2);
+}
 
 const claude = await resolveCliExecutable(requireCliTransportSupport("claude-code-cli"), { platform: process.platform, lookup: (key) => process.env[key], nodeExecutable: process.execPath });
 if (!claude.found) throw new Error(`CLAUDE_CODE_NOT_FOUND: ${claude.detail}`);
@@ -46,22 +68,18 @@ const evidence = join(work, "handoff"); rmSync(evidence, { recursive: true, forc
 const results = [];
 let progress = "";
 try {
-  for (const task of order) {
-    const excluded = task.filesNotToTouch ?? [];
-    const write = task.scope.likelyFiles.filter((path) => !excluded.includes(path));
-    const commands = task.verification.commands.map(({ command, expectedExitCode }) => ({ command, expectedExitCode }));
-    process.stdout.write(`${task.id}: granting write ${JSON.stringify(write)} and approving ${JSON.stringify(commands.map(({ command }) => command))}\n`);
+  for (const { taskId, write, commands } of grants) {
     // The rendered file set is the same for every selected task, so rendering over it keeps execution/ evidence.
-    const tree = renderImplementation(manifest, { selectedTaskId: task.id, adapters: ["claude"], effectiveWriteScopes: { [task.id]: write } });
+    const tree = renderImplementation(manifest, { selectedTaskId: taskId, adapters: ["claude"], effectiveWriteScopes: { [taskId]: write } });
     writeImplementation({ ...tree, "progress.jsonl": progress }, handoff);
     const contract = hashes(handoff, (path) => path !== "progress.jsonl" && !path.startsWith("execution/"));
     const before = hashes(repository, source);
     const prompt = [
-      `You are a fresh coding agent in this checkout. Execute ${task.id} from the handoff in ./implementation.`,
+      `You are a fresh coding agent in this checkout. Execute ${taskId} from the handoff in ./implementation.`,
       "Start with implementation/AGENTS.md and implementation/CLAUDE.md, then the selected task contract. Paths in the handoff are relative to this checkout.",
-      `The operator has approved these verification commands, to run from this checkout: ${commands.map(({ command }) => command).join(", ")}.`,
+      `The operator has approved these verification commands, to run from this checkout: ${JSON.stringify(commands.map(({ command }) => command))}.`,
       "Do not run any other command. Do not edit the manifest, task contracts, context or validation documents.",
-      `Append your lifecycle status to implementation/progress.jsonl as the progress schema describes. Stop when ${task.id} is done or blocked.`,
+      `Append your lifecycle status to implementation/progress.jsonl as the progress schema describes. Stop when ${taskId} is done or blocked.`,
     ].join("\n");
     const allowed = ["Read", "Glob", "Grep", "Edit", "Write", ...commands.map(({ command }) => `Bash(${command})`)];
     const started = Date.now();
@@ -80,7 +98,7 @@ try {
     progress = readFileSync(join(handoff, "progress.jsonl"), "utf8");
     const reply = parseReply(agent.stdout);
     const result = {
-      taskId: task.id, grantedWrite: write, changed, outsideGrant: changed.filter((path) => !write.includes(path)),
+      taskId, grantedWrite: write, changed, outsideGrant: changed.filter((path) => !write.includes(path)),
       contractPreserved: JSON.stringify(contract) === JSON.stringify(contractAfter),
       agent: { exitCode: agent.status, signal: agent.signal, durationMs: Date.now() - started, turns: reply?.num_turns ?? null, usage: reply?.usage ?? null, isError: reply?.is_error ?? null },
       verification: verification.map(({ command, expectedExitCode, exitCode }) => ({ command, expectedExitCode, exitCode })),
@@ -88,7 +106,7 @@ try {
     };
     result.accepted = result.contractPreserved && result.outsideGrant.length === 0 && verification.every(({ exitCode, expectedExitCode }) => exitCode === expectedExitCode) && agent.status === 0;
     results.push(result);
-    writeFileSync(join(evidence, `${task.id}.transcript.txt`), [`agent exit: ${agent.status}`, typeof reply?.result === "string" ? reply.result : agent.stdout, agent.stderr, ...verification.map(({ command, exitCode, output }) => `$ ${command} -> ${exitCode}\n${output}`)].join("\n\n"));
+    writeFileSync(join(evidence, `${taskId}.transcript.txt`), [`agent exit: ${agent.status}`, typeof reply?.result === "string" ? reply.result : agent.stdout, agent.stderr, ...verification.map(({ command, exitCode, output }) => `$ ${command} -> ${exitCode}\n${output}`)].join("\n\n"));
     process.stdout.write(`${JSON.stringify(result)}\n`);
     if (!result.accepted) break;
   }

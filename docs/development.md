@@ -43,7 +43,10 @@ evidence.
       and the run records the sleep (`host_suspended`); see [provider-model.md](provider-model.md).
    3. An interactive Feature stops `BLOCKED`. Inspect it with `requirements <run-id>`, then `revise-requirements`
       and/or `approve-requirements`, then run `tooling/live/resume.sh feature-interactive <run-id>`.
-   4. Hand a Feature plan to fresh Claude Code executors: `node tooling/live/handoff.mjs <work-name> <run-id>`.
+   4. Preview a Feature handoff with `node tooling/live/handoff.mjs <work-name> <run-id>`. The preview exits
+      with status 2. Review each write grant, command, expected exit code and policy. Commands can access host
+      files and the network. To approve the displayed list and start paid Claude Code execution, repeat the
+      command with `--approve <digest>` using the digest from that preview. A mismatch prints a fresh preview.
 
    `testing-execute` needs Docker and the pinned image; see [qa/p04](qa/p04/README.md).
 5. **Native writer (P12).** Run in `packages/runtime`:
