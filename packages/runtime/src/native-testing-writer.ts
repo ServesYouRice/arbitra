@@ -197,22 +197,24 @@ export async function nativeTestingWriter(store: RunStore, config: RunConfig, ac
       failure = error.code; usage = error.observed.usage;
       cancelled = error.code === "NATIVE_HARNESS_CANCELLED";
     }
-    if (failure === null) {
+    let reply = failure ?? parseResult(text);
+    if (typeof reply !== "string") {
       try { changes = await collectChanges(work, pinned, lease, partitions); }
-      catch (error) { failure = error instanceof Error ? error.message : String(error); }
+      catch (error) { reply = error instanceof Error ? error.message : String(error); }
     }
+    failure = typeof reply === "string" ? reply : null;
     if (usage !== null) await activities.recordExternalUsage(activityId, reservationId, usage);
     const eventsArtifact = await store.publish(`native-writer-events-${identity}`, { activityId, harness: dispatched.harness, events, failure }, "testing-execution");
     const toolErrors = events.filter((event) => event.type === "tool_result" && !event.result.ok).length;
     await recordTrace({ ...traceBase, version, outcome: cancelled ? "cancelled" : failure === null ? "success" : "error", failure, usage,
       toolCalls: events.filter(({ type }) => type === "tool_call").length, toolErrors, durationMs: Math.max(0, Date.now() - startedAt), inputRefs: [pinned.ref], outputRef: eventsArtifact.ref.relativePath });
-    if (failure !== null) {
-      const result = failureResult(failure);
+    if (typeof reply === "string") {
+      const result = failureResult(reply);
       await save({ ...dispatched, state: "finished", failure, usage, result });
       if (cancelled) throw new Error("NATIVE_WRITER_CANCELLED");
       return result;
     }
-    collected = await save({ ...dispatched, state: "collected", changes, failure: null, usage, result: parseResult(text) });
+    collected = await save({ ...dispatched, state: "collected", changes, failure: null, usage, result: reply });
   } finally {
     await cleanup(store, dispatched, options.host?.removeDirectory);
   }
@@ -352,17 +354,16 @@ function nativePrompt(task: TaskIR, attempt: TestingTaskAttempt, lease: WriteLea
   ].join("\n");
 }
 
-function parseResult(text: string | null): { summary: string; limitations: string[] } {
-  const start = text?.indexOf("{") ?? -1; const end = text?.lastIndexOf("}") ?? -1;
-  if (text !== null && start >= 0 && end > start) {
-    try {
-      const parsed = testingWriterResultSchema.safeParse(JSON.parse(text.slice(start, end + 1)));
-      // A native reply cannot be repaired, so its conflicts are not grounded; each one halts the
-      // task unconfirmed, which withholds a change set and never widens anything.
-      if (parsed.success) return { summary: redactSecrets(parsed.data.summary).text, limitations: [...parsed.data.limitations.map((item) => redactSecrets(item).text), ...new Set(parsed.data.documentedBehaviourConflicts.map((conflict) => redactSecrets(conflictReason(conflict)).text))] };
-    } catch { /* fall through: unstructured */ }
-  }
-  return { summary: "Native harness finished without the locked result schema", limitations: ["native_result_unstructured"] };
+function parseResult(text: string | null): { summary: string; limitations: string[] } | string {
+  // Never include parser messages or reply fragments in the failure diagnostic.
+  let value: unknown;
+  try { value = JSON.parse(text ?? ""); }
+  catch { return "NATIVE_HARNESS_INVALID_RESULT:invalid_json"; }
+  const parsed = testingWriterResultSchema.safeParse(value);
+  if (!parsed.success) return "NATIVE_HARNESS_INVALID_RESULT:invalid_schema";
+  // A native reply cannot be repaired, so its conflicts are not grounded; each one halts the
+  // task unconfirmed, which withholds a change set and never widens anything.
+  return { summary: redactSecrets(parsed.data.summary).text, limitations: [...parsed.data.limitations.map((item) => redactSecrets(item).text), ...new Set(parsed.data.documentedBehaviourConflicts.map((conflict) => redactSecrets(conflictReason(conflict)).text))] };
 }
 function failureResult(code: string) { return { summary: "Native harness run admitted no changes", limitations: [`native_harness_failure:${code}`] }; }
 

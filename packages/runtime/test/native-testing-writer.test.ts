@@ -199,6 +199,50 @@ describe("native Testing writer", () => {
     f.partitions.release(f.lease); await f.workspace.close();
   });
 
+  it.each([
+    ["not-json", "private reply", "invalid_json"],
+    ["surrounding text", 'private reply {"summary":"ok","limitations":[]}', "invalid_json"],
+    ["schema mismatch", '{"summary":"private reply","limitations":1}', "invalid_schema"],
+    ["valid", '{"summary":"ok","limitations":["needs review"]}', null],
+  ] as const)("checks the native reply before admitting writes: %s", async (_, reply, reason) => {
+    const f = await fixture({ steps: [{ write: "session.test.ts", content: written }], result: { type: "result", subtype: "success", is_error: false, result: reply,
+      usage: { input_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 2 } } });
+    const before = await f.workspace.verificationInput(f.task.id);
+    const failure = reason && `NATIVE_HARNESS_INVALID_RESULT:${reason}`;
+    const result = await f.invoke(f);
+    const after = await f.workspace.verificationInput(f.task.id);
+    if (failure) expect(after).toEqual(before);
+    else expect(after.writes).toHaveLength(1);
+    expect(result.limitations).toEqual(failure ? [`native_harness_failure:${failure}`] : ["needs review"]);
+    const artifacts = await f.store.listArtifacts();
+    for (const prefix of ["native-writer-run-", "native-writer-events-"]) {
+      const artifact = artifacts.find(item => item.kind.startsWith(prefix));
+      if (!artifact) throw new Error("missing artifact");
+      const data = await f.store.artifacts.get(artifact.ref);
+      expect(data).toMatchObject({ failure });
+      if (prefix === "native-writer-run-") {
+        expect(data).toMatchObject({ state: "finished" });
+        expect(JSON.stringify(data)).not.toContain("private reply");
+        if (failure) expect(data).not.toHaveProperty("changes");
+      }
+    }
+    expect((await traces(f))[0]).toMatchObject({ outcome: failure ? "error" : "success", tokenUsage: { inputTokens: 3, outputTokens: 2 } });
+    expect((await budget(f)).reservations).toHaveLength(1);
+    f.partitions.release(f.lease);
+    const restarted = await f.create();
+    await rm(f.report);
+    expect(await f.invoke(restarted)).toEqual(result);
+    expect(await exists(f.report)).toBe(false);
+    expect(await restarted.workspace.verificationInput(f.task.id)).toEqual(after);
+    if (failure) {
+      await nativeTestingWriter(f.store, f.config, new ModelActivities(f.store, f.config, { credential: () => "unused" }), f.task,
+        { ...f.attempt, id: `${f.task.id}/attempt-2`, ordinal: 2 }, restarted.workspace, restarted.partitions, restarted.lease,
+        { modelProfileId: "reviewer", feedback: null, signal: signal(), host: f.host });
+      expect((JSON.parse(await readFile(f.report, "utf8")) as { files: string[] }).files).not.toContain("session.test.ts");
+      expect(await restarted.workspace.verificationInput(f.task.id)).toEqual(before);
+    }
+  });
+
   it("retains the reservation estimate for a missing cache bucket", async () => {
     const f = await fixture({ steps: [], result: { type: "result", subtype: "success", is_error: false, result: JSON.stringify({ summary: "ok", limitations: [] }),
       usage: { input_tokens: 10, cache_read_input_tokens: 2, output_tokens: 4 } } });
