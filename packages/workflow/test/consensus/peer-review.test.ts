@@ -111,6 +111,23 @@ describe("peer review rounds", () => {
     expect(finished).toHaveLength(2);
   });
 
+  it.each(["risk_weighted", "minimal", "full"] as const)("retries unvoted candidates in round two under %s only where eligible", async name => {
+    const low = { severity: "low", blocker: false, category: "DOCUMENTATION", status: "needs_verification" } as const;
+    const current = board(candidate(low), candidate({ ...low, candidateId: "sole", sourceFindingIds: ["auditor-a/1"] }),
+      candidate({ ...low, candidateId: "voted", votes: [vote("auditor-a", "accept")] }),
+      candidate({ ...low, candidateId: "done", status: "rejected" }));
+    const rng = new FixtureRng("retry");
+    const policy = { ...DEFAULT_CONSENSUS_POLICY, name };
+    const { dispatches } = await peerReviewRound(current, policy, 2, { auditors, rng, runtime: { async review() { return []; } } });
+    const order = rng.forActivity("peer-review:2:reviewers").shuffle(auditors).map(peer => peer.auditorId);
+    const recipients = (id: string) => dispatches.filter(entry => entry.candidateIds.includes(id)).map(entry => entry.reviewerId);
+    expect(recipients("C-1")).toEqual(name === "minimal" ? [] : name === "full" ? order : order.slice(0, policy.quorum));
+    expect(recipients("sole")).toEqual(order.filter(id => id !== "auditor-a"));
+    expect(recipients("done")).toEqual([]);
+    expect(recipients("voted")).toEqual([]);
+    expect(dispatches.flatMap(entry => Object.values(entry.reasons)).every(reason => reason === "unvoted")).toBe(true);
+  });
+
   it("round two sends only changed or disputed delta candidates", async () => {
     const changed = candidate({ candidateId: "C-changed", lastChangedRound: 1 }); const stable = candidate({ candidateId: "C-stable", status: "accepted", lastChangedRound: 0 }); const requests: PeerReviewRequest[] = [];
     await peerReviewRound(board(changed, stable), DEFAULT_CONSENSUS_POLICY, 2, { auditors, rng: new FixtureRng("delta"), runtime: { async review(request) { requests.push(request); return []; } } });

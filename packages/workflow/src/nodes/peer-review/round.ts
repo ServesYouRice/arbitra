@@ -86,9 +86,16 @@ export function canStillSettle(candidate: ConsensusCandidate, auditors: readonly
 
 function selectionReason(candidate: ConsensusCandidate, policy: ConsensusPolicy, round: number, reviewerIndex: number, reviewerOrder: readonly ConsensusAuditor[]): string | null {
   const dispositions = new Set(candidate.votes.map(({ disposition }) => disposition)); const disputed = dispositions.size > 1 || dispositions.has("needs_verification") || candidate.counterEvidence.length > 0 || (candidate.objections ?? []).some(({ resolvedBy }) => resolvedBy === null); const unresolved = candidate.status === "open" || candidate.status === "needs_verification";
-  if (round === 2 && !(candidate.lastChangedRound >= 1 || disputed)) return null;
+  if (round === 2 && !(candidate.lastChangedRound >= 1 || disputed)) {
+    if (candidate.votes.length > 0 || candidate.status === "accepted" || candidate.status === "rejected") return null;
+    return initialSelection(candidate, policy, disputed, reviewerIndex, reviewerOrder) === null ? null : "unvoted";
+  }
   if (round === 3 && !unresolved) return null;
   if (round > 1) return disputed ? "disputed" : "changed_or_unresolved";
+  return initialSelection(candidate, policy, disputed, reviewerIndex, reviewerOrder);
+}
+
+function initialSelection(candidate: ConsensusCandidate, policy: ConsensusPolicy, disputed: boolean, reviewerIndex: number, reviewerOrder: readonly ConsensusAuditor[]): string | null {
   if (policy.name === "full") return "full_policy";
   if (policy.name === "minimal") return disputed || isHighRisk(candidate) || (candidate.claimFindingIds ?? candidate.sourceFindingIds).length === 1 || candidate.lowConfidence === true ? "minimal_risk_or_dispute" : null;
   if (isHighRisk(candidate)) return "risk_weighted_all_auditors";

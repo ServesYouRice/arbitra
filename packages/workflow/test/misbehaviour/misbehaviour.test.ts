@@ -92,9 +92,10 @@ describe("known multi-agent misbehaviour fixtures", () => {
   });
 
   it("protects bounded-review invariant by terminating at three rounds with explicit non-consensus", async () => {
-    const value = fixture("round-cap.json"); const auditor = await fakeAuditor<readonly PeerIssueOperation[]>([[], [], [], [], [], []]);
+    const value = fixture("round-cap.json"); const auditor = await fakeAuditor<readonly PeerIssueOperation[]>([[], [], [], [], [], [], []]);
     const result = await runPeerReview(board(false), { auditors: auditors(3), rng, runtime: { review: (request) => auditor.audit(request) }, apply: async (current) => current, maximumRounds: 3 });
     expect(result.rounds).toBe(3);
+    expect(result.dispatches.filter(entry => entry.candidateIds.length > 0).map(entry => entry.round)).toEqual([1, 1, 2, 2, 3, 3, 3]);
     expect(result.consensus.candidates[0]?.outcome).toBe(value.expected);
     expect(auditor.networkRequests).toBe(0);
   });
