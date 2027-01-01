@@ -314,7 +314,9 @@ function readingWords(reading: FailureReading, mode: Mode): { readonly what: str
     case "cli-version-unsupported": return { what: "A model's CLI is a version arbitra does not support.", todo: `Install a version the details name, or update arbitra, then resume the run. ${KEPT}` };
     case "auth-refused": return { what: "A model's provider refused the sign-in or key on this computer.", todo: `Check the key or sign in again, restart arbitra, then resume the run. ${KEPT}` };
     case "resource": return { what: `This computer refused arbitra a file or resource it needed (${reading.resource}).`, todo: `Free what the details name, such as disk space or a file another program holds, then resume the run. ${KEPT}` };
-    case "cost-cap": return { what: `${reading.profile || "A model"} reached its dollar cap: ${reading.spent} of ${reading.cap}, with no fallback to go on with.`, todo: `Resume the run with a higher cap to go on through the API, or start it again with a fallback. ${KEPT}` };
+    case "cost-cap": return { what: reading.uncertain && reading.held
+      ? `The next call on ${reading.profile || "a model"} would exceed its ${reading.cap} cap. It has spent ${reading.spent}, with ${reading.uncertain} uncertain and ${reading.held} held for other attempts.`
+      : `${reading.profile || "A model"} reached its dollar cap: ${reading.spent} of ${reading.cap}, with no fallback to go on with.`, todo: `Resume the run with a higher cap to go on through the API, or start it again with a fallback. ${KEPT}` };
     case "usage-limit": return { what: "A model's usage limit was reached.", todo: "Resume the run once the limit has reset. Everything it has done is kept." };
     case "time-limit": return { what: "A model call kept running past its time limit.", todo: "Resume the run: it goes on from where it stopped, and calls already finished are kept." };
     case "provider-failure": return { what: "A model call failed: the model's service or its CLI did not answer as expected.", todo: `Resume the run: it goes on from where it stopped, and calls already finished are kept. ${SEND}` };

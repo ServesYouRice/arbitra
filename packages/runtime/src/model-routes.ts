@@ -82,6 +82,8 @@ export class ModelRoutes {
   #state: ModelRouteState | undefined;
   #queue: Promise<unknown> = Promise.resolve();
   readonly #wait: number;
+  readonly #live = new Map<string, number>();
+  readonly #waiters = new Map<string, Set<() => void>>();
 
   constructor(private readonly store: RunStore, private readonly config: RunConfig, private readonly execution: ProviderExecution, private readonly now: () => number = Date.now) {
     this.#wait = execution.fallbackWaitMs ?? DEFAULT_FALLBACK_WAIT_MS;
@@ -96,12 +98,61 @@ export class ModelRoutes {
    * it only if the most it could cost fits beside what the profile has spent, may have been charged and holds, and else
    * hands it to its fallback. Settle the hold with `charge` or `release`.
    */
-  admit(requested: string, effort: string | undefined, call: CallEstimate): Promise<Admission> {
+  async admit(requested: string, effort: string | undefined, call: CallEstimate, signal?: AbortSignal): Promise<Admission> {
     const estimate = { requestedProfile: requested, ...call };
+    for (;;) {
+      const decision = await this.#serial(async () => {
+        await this.#load();
+        if (signal?.aborted) throw new Error("MODEL_ACTIVITY_CANCELLED");
+        if (this.#onlyLiveHolds(requested, this.#bound(requested, estimate))) {
+          // Register before releasing the queue, but never hold it while waiting for settlement.
+          return { wait: this.#changed(requested, signal) };
+        }
+        const route = await this.#reachable(requested, new Set(), effort, estimate, true);
+        if (route === null) throw this.#paused(requested);
+        return { route, heldUsd: await this.#hold(route, estimate) };
+      });
+      if ("route" in decision && decision.route !== undefined) return decision;
+      await decision.wait;
+    }
+  }
+
+  #onlyLiveHolds(profile: string, call = 0): boolean {
+    const cap = this.execution.maximumCostUsd?.[profile];
+    const state = this.#state ?? EMPTY;
+    const out = state.out[profile];
+    if (cap === undefined || this.execution.fallbacks?.[profile] !== undefined || (out && out.reason !== "cost_cap")) return false;
+    const live = Math.min(this.#live.get(profile) ?? 0, state.reservedUsd?.[profile] ?? 0);
+    if (live <= 0 || !this.#capReached(profile, call)) return false;
+    const fixed = committedUsd(state, profile) - live;
+    return call > 0 ? fixed + call <= cap + 1e-9 : fixed < cap;
+  }
+
+  #changed(profile: string, signal?: AbortSignal): Promise<void> {
+    const waiters = this.#waiters.get(profile) ?? new Set<() => void>();
+    this.#waiters.set(profile, waiters);
+    return new Promise(resolve => {
+      const wake = () => {
+        signal?.removeEventListener("abort", wake);
+        waiters.delete(wake);
+        if (waiters.size === 0) this.#waiters.delete(profile);
+        resolve();
+      };
+      waiters.add(wake);
+      signal?.addEventListener("abort", wake, { once: true });
+    });
+  }
+
+  #settling<T>(profile: string, heldUsd: number, work: () => Promise<T>): Promise<T> {
     return this.#serial(async () => {
-      const route = await this.#reachable(requested, new Set(), effort, estimate, true);
-      if (route === null) throw this.#paused(requested);
-      return { route, heldUsd: await this.#hold(route, estimate) };
+      try { return await work(); }
+      finally {
+        // Even a failed publication leaves no live caller to settle this hold again.
+        const left = (this.#live.get(profile) ?? 0) - heldUsd;
+        if (left > 1e-9) this.#live.set(profile, left);
+        else this.#live.delete(profile);
+        for (const wake of this.#waiters.get(profile) ?? []) wake();
+      }
     });
   }
 
@@ -113,7 +164,7 @@ export class ModelRoutes {
   /** Lets go of what was held for a call that provably used nothing (refused before it was answered). */
   release(profile: string, heldUsd: number): Promise<void> {
     if (heldUsd <= 0) return Promise.resolve();
-    return this.#serial(async () => { const state = await this.#load(); await this.#save({ ...state, reservedUsd: add(state.reservedUsd, profile, -heldUsd) }, state); });
+    return this.#settling(profile, heldUsd, async () => { const state = await this.#load(); await this.#save({ ...state, reservedUsd: add(state.reservedUsd, profile, -heldUsd) }, state); });
   }
 
   /**
@@ -163,7 +214,7 @@ export class ModelRoutes {
   charge(profile: string, usage: TransportUsage | null, effort?: string, heldUsd = 0): Promise<number | null> {
     const prices = this.#price(profile);
     if (prices === null) return Promise.resolve(null);
-    return this.#serial(async () => {
+    return this.#settling(profile, heldUsd, async () => {
       const state = await this.#load();
       const cost = callCostUsd(usage, prices);
       const spentUsd = { ...state.spentUsd, [profile]: (state.spentUsd[profile] ?? 0) + (cost ?? 0) };
@@ -177,7 +228,7 @@ export class ModelRoutes {
         ? { ...charged, uncertainUsd: add(uncertainUsd, profile, heldUsd - cost) }
         : charged);
       // The cap is met by this call: the next ones go to the fallback, or the run pauses at the next call.
-      if (state.out[profile] === undefined && this.#capReached(profile)) await this.#capOut(profile, effort);
+      if (state.out[profile] === undefined && this.#capReached(profile) && !this.#onlyLiveHolds(profile)) await this.#capOut(profile, effort);
       return cost;
     });
   }
@@ -192,11 +243,14 @@ export class ModelRoutes {
       const state = await this.#load();
       // A rejected admission never hands the caller a hold it could release.
       await this.#save({ ...state, reservedUsd: add(state.reservedUsd, profile, heldUsd) }, state);
+      this.#live.set(profile, (this.#live.get(profile) ?? 0) + heldUsd);
     }
     return heldUsd;
   }
 
   async #route(requested: string, effort?: string, request?: CallEstimate): Promise<string> {
+    await this.#load();
+    if (this.#onlyLiveHolds(requested)) return requested;
     const target = await this.#reachable(requested, new Set(), effort, request);
     if (target !== null) return target;
     throw this.#paused(requested);
@@ -279,7 +333,13 @@ export class ModelRoutes {
     const until = resets[0];
     const capped = chain.find((id) => state.out[id]?.reason === "cost_cap");
     if (capped !== undefined && until === undefined) {
-      return new ProviderBudgetSuspendedError(`MODEL_COST_CAP_REACHED:${capped}: ${capped} has spent $${(state.spentUsd[capped] ?? 0).toFixed(2)} of its $${(this.execution.maximumCostUsd?.[capped] ?? 0).toFixed(2)} cap${this.execution.fallbacks?.[capped] !== undefined ? ", and the profiles it falls back to are out too" : " and has no fallback"}. The run pauses with its work kept; resume it with a higher cap, or start it again with a fallback.`);
+      const spentUsd = state.spentUsd[capped] ?? 0;
+      const uncertainUsd = state.uncertainUsd?.[capped] ?? 0;
+      const heldUsd = state.reservedUsd?.[capped] ?? 0;
+      const capUsd = this.execution.maximumCostUsd?.[capped] ?? 0;
+      const details = uncertainUsd || heldUsd ? ` with $${uncertainUsd.toFixed(2)} uncertain and $${heldUsd.toFixed(2)} held for other attempts` : "";
+      const reason = `MODEL_COST_CAP_REACHED:${capped}: ${capped} has spent $${spentUsd.toFixed(2)} of its $${capUsd.toFixed(2)} cap${details}${this.execution.fallbacks?.[capped] !== undefined ? ", and the profiles it falls back to are out too" : " and has no fallback"}. The run pauses with its work kept; resume it with a higher cap, or start it again with a fallback.`;
+      return Object.assign(new ProviderBudgetSuspendedError(reason), { spentUsd, uncertainUsd, heldUsd, capUsd });
     }
     const capNote = capped === undefined ? "" : ` ${capped} reached its dollar cap. Raising that cap may allow an earlier resume.`;
     return new ProviderUsageLimitError(`MODEL_ROUTES_EXHAUSTED:${requested}: ${chain.join(", ")} ${chain.length === 1 ? "is" : "are all"} out (${chain.map((id) => `${id}: ${state.out[id]?.reason ?? "unknown"}`).join("; ")})${until === undefined ? "" : `, the first until ${until}`}. The run pauses with its work kept; resume it once one of them can answer again.${capNote}`, 0,

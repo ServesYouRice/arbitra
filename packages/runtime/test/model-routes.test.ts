@@ -889,3 +889,105 @@ it("checks the actual fallback ceiling and keeps the requested cap pause for a l
   expect(f.cliCalls).toEqual(["planner/small"]);
   expect(f.send).not.toHaveBeenCalled();
 });
+
+describe("live dollar holds", () => {
+  const gate = () => {
+    let resolve!: () => void;
+    const promise = new Promise<void>(done => { resolve = done; });
+    return { promise, resolve };
+  };
+  const profile = "opus-api";
+  const estimate = { inputTokens: 1000, outputTokens: 30000 };
+  const setup = async () => {
+    const f = await fixture({ maximumCostUsd: { [profile]: 1 }, maximumOutputTokens: 30000 });
+    const createRoutes = () => new ModelRoutes(f.store, f.config, providerExecutionSchema.parse(f.config.workflow["modelExecution"]));
+    return { ...f, createRoutes };
+  };
+
+  it.each(["low", "high", "release", "cancel", "failed release", "failed charge"] as const)("rechecks a waiting admission after %s", async mode => {
+    const f = await setup();
+    const routes = f.createRoutes();
+    const first = await routes.admit(profile, undefined, estimate);
+    const controller = new AbortController();
+    const waiting = routes.admit(profile, undefined, estimate, controller.signal).catch((error: unknown) => error);
+    // state() is on the same serial queue, after the admission decision.
+    const state = await routes.state();
+    expect(state.switches).toEqual([]);
+    expect(state.out).toEqual({});
+    expect(committedUsd(state, profile)).toBeCloseTo(first.heldUsd);
+    if (mode === "cancel") {
+      controller.abort();
+      expect(await waiting).toMatchObject({ message: expect.stringContaining("CANCELLED") });
+      await routes.release(profile, first.heldUsd);
+      return;
+    }
+    if (mode.startsWith("failed")) {
+      vi.spyOn(f.store, "publish").mockRejectedValueOnce(new Error("not saved"));
+      await expect(mode === "failed charge" ? routes.charge(profile, null, undefined, first.heldUsd) : routes.release(profile, first.heldUsd)).rejects.toThrow("not saved");
+    } else if (mode === "release") await routes.release(profile, first.heldUsd);
+    else await routes.charge(profile, { inputTokens: 1000, outputTokens: mode === "high" ? 24000 : 100, cacheReadTokens: 0, cacheWriteTokens: 0 }, undefined, first.heldUsd);
+    if (mode === "high" || mode.startsWith("failed")) expect(await waiting).toBeInstanceOf(ProviderBudgetSuspendedError);
+    else expect(await waiting).toEqual(first);
+    expect(committedUsd(await routes.state(), profile)).toBeLessThanOrEqual(1);
+  });
+
+  it("rechecks competing waiters serially when a hold fills the entire cap", async () => {
+    const routes = (await setup()).createRoutes();
+    const full = await routes.admit(profile, undefined, { inputTokens: 0, outputTokens: 50000 });
+    expect(full.heldUsd).toBe(1);
+    expect(await routes.route(profile)).toBe(profile);
+    const a = routes.admit(profile, undefined, estimate);
+    const b = routes.admit(profile, undefined, estimate);
+    expect((await routes.state()).out).toEqual({});
+    await routes.release(profile, full.heldUsd);
+    const next = await a;
+    expect(committedUsd(await routes.state(), profile)).toBeCloseTo(next.heldUsd);
+    await routes.release(profile, next.heldUsd);
+    expect(await b).toEqual(next);
+    expect((await routes.state()).switches).toEqual([]);
+  });
+
+  it("never waits for restored money and distinguishes uncertain, held and spent dollars", async () => {
+    const f = await setup();
+    const state = await f.createRoutes().state();
+    await f.store.publish(MODEL_ROUTES_KIND, { ...state, spentUsd: { [profile]: 0.1 }, reservedUsd: { [profile]: 0.4 } });
+    const routes = f.createRoutes();
+    const small = await routes.admit(profile, undefined, { inputTokens: 0, outputTokens: 5000 });
+    const paused = await routes.admit(profile, undefined, estimate).catch((error: unknown) => error);
+    expect(paused).toBeInstanceOf(ProviderBudgetSuspendedError);
+    expect(paused).toMatchObject({ spentUsd: 0.1, uncertainUsd: 0.4, heldUsd: 0.1, capUsd: 1 });
+    expect(String(paused)).toContain("$0.40 uncertain");
+    expect(String(paused)).toContain("$0.10 held");
+    expect(readFailure(String(paused))).toMatchObject({ rule: "cost-cap", profile, spent: "$0.10", cap: "$1.00", uncertain: "$0.40", held: "$0.10" });
+    await routes.release(profile, small.heldUsd);
+    await expect(f.createRoutes().admit(profile, undefined, estimate)).rejects.toBeInstanceOf(ProviderBudgetSuspendedError);
+  });
+
+  it("finishes two activities when the first settles below its ceiling", async () => {
+    const f = await setup();
+    f.setApiUsage({ input_tokens: 1000, output_tokens: 100 });
+    const activities = f.create();
+    const sent = gate();
+    const release = gate();
+    const send = f.send.getMockImplementation();
+    if (!send) throw new Error("missing transport");
+    f.send.mockImplementationOnce(async (...args) => { sent.resolve(); await release.promise; return send(...args); });
+    const first = activities.invoke(request("planner/one"));
+    await sent.promise;
+    const checked = gate();
+    const admit = ModelRoutes.prototype.admit;
+    const spy = vi.spyOn(ModelRoutes.prototype, "admit").mockImplementation(function (this: ModelRoutes, ...args) {
+      const result = admit.apply(this, args);
+      void this.state().then(() => checked.resolve());
+      return result;
+    });
+    try {
+      const second = activities.invoke(request("planner/two")).catch((error: unknown) => error);
+      await checked.promise;
+      expect(f.send).toHaveBeenCalledTimes(1);
+      release.resolve();
+      expect(await Promise.all([first, second])).toEqual([{ answer: "api:planner/one" }, { answer: "api:planner/two" }]);
+      expect(await f.switches()).toEqual([]);
+    } finally { spy.mockRestore(); release.resolve(); }
+  });
+});

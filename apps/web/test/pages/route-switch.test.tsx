@@ -117,4 +117,15 @@ describe("a run whose model switched route", () => {
     expect(screen.getByText("auditor-a reached its dollar cap: $150.20 of $150.00, with no fallback to go on with.")).toBeTruthy();
     expect(screen.getByText(/^Resume the run with a higher cap to go on through the API, or start it again with a fallback\./u)).toBeTruthy();
   });
+  it("explains uncertain charges and holds when a call cannot fit", async () => {
+    stubBrowser(); eventStream();
+    const reason = "ProviderBudgetSuspendedError: MODEL_COST_CAP_REACHED:auditor-a: auditor-a has spent $10.00 of its $150.00 cap with $90.00 uncertain and $30.00 held for other attempts and has no fallback. The run pauses with its work kept; resume it with a higher cap, or start it again with a fallback.";
+    stubControlPlane({ "GET /runs/run-1": resource({ state: "SUSPENDED_BUDGET", resumable: true }), "GET /runs/run-1/overview": modelOverview({ state: "SUSPENDED_BUDGET", reason, configuration: CONFIGURATION }),
+      "GET /runs/run-1/progress": finishedProgress({ state: "SUSPENDED_BUDGET" }), ...artifactRoutes("run-1", { "model-routes": ROUTES }) });
+    visit("?run=run-1");
+    render(<App />);
+    expect(await screen.findByText("Paused at its dollar cap")).toBeTruthy();
+    expect(screen.getByText("The next call on auditor-a would exceed its $150.00 cap. It has spent $10.00, with $90.00 uncertain and $30.00 held for other attempts.")).toBeTruthy();
+    expect(screen.getByText(/^Resume the run with a higher cap to go on through the API, or start it again with a fallback\./u)).toBeTruthy();
+  });
 });

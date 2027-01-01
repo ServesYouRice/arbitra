@@ -428,7 +428,7 @@ export class ModelActivities {
     const requestArtifact = await this.store.publish(`${key}-input`, { activityId: input.activityId, fingerprint, protocol: input.protocol,
       modelProfileId: input.modelProfileId, messages, tools: input.tools ?? [], settings, ...(settingsChange ? { settingsChange } : {}) });
     // Held last, once nothing before the call can fail: a hold nobody settles would count as possibly charged.
-    let { route, heldUsd: held } = await this.#routes.admit(input.modelProfileId, input.effort, estimate);
+    let { route, heldUsd: held } = await this.#routes.admit(input.modelProfileId, input.effort, estimate, input.signal);
     let result: ModelInvocationResult | undefined;
     let value!: T;
     let outputValidated = false;
@@ -484,12 +484,13 @@ export class ModelActivities {
         }
         catch (error) {
           // The dollar limit has no room for another try: the call goes to the fallback, or the run pauses here.
-          if (error instanceof NoRoomForTryError && !input.signal.aborted) { ({ route, heldUsd: held } = await this.#routes.admit(input.modelProfileId, input.effort, estimate)); continue; }
+          if (error instanceof NoRoomForTryError && !input.signal.aborted) { ({ route, heldUsd: held } = await this.#routes.admit(input.modelProfileId, input.effort, estimate, input.signal)); continue; }
           if (!(error instanceof ProviderUsageLimitError) || input.signal.aborted) throw error;
           // Refused for its account's limit, the try used nothing: what it held is let go.
           await settle();
-          await this.#routes.release(route, held);
+          const releasing = held;
           held = 0;
+          await this.#routes.release(route, releasing);
           const resetIn = error.retryAfterMs;
           const canWait = resetIn !== null && this.#mayWait(waited, resetIn);
           const resetsAt = this.#clock.now() + (resetIn ?? 0);
@@ -497,7 +498,7 @@ export class ModelActivities {
           if (!canWait && resetIn !== null) await this.#waits.extend(route, reset);
           const next = await this.#routes.exhausted(route, error, input.effort, canWait, estimate);
           if (next === null) throw waited.count === 0 ? error : new UsageLimitAfterWaitError(error, waited.ms);
-          if (next !== "wait") { ({ route, heldUsd: held } = await this.#routes.admit(next.route, input.effort, estimate)); continue; }
+          if (next !== "wait") { ({ route, heldUsd: held } = await this.#routes.admit(next.route, input.effort, estimate, input.signal)); continue; }
           refusal = { ...reset, detail: error.message };
         }
       }
