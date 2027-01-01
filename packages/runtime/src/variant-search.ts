@@ -113,9 +113,8 @@ const overlaps = (a: Place, b: Place) => a.path === b.path && a.startLine <= b.e
  * The proposed variants without those that repeat a place already reported. A variant's own places are those its issue
  * does not cite: a variant may cite its issue's lines beside its own (the callee both misuse). A variant with none restates
  * its issue; one whose every own place overlaps the places of one issue of the set (accepted, rejected, unverified or
- * below the plan) is that issue again, and a rejected one stays rejected; one whose every own place overlaps an earlier
- * variant's is that variant again. Two issues on overlapping lines can be two defects, but the search was told every
- * reported place and asked for other places, and this optional step adds no merge check of its own.
+ * below the plan) is that issue again, and a rejected one stays rejected. Among new proposals only a variant of the
+ * same issue can cover all of another proposal's places. Different defects can share the same lines.
  */
 export function withoutDuplicates(variants: readonly VariantFinding[], issues: readonly CanonicalIssue[], findings: ReadonlyMap<string, AuditFinding>): { readonly kept: readonly VariantFinding[]; readonly dropped: readonly VariantDuplicate[] } {
   const placesOf = (issue: CanonicalIssue): readonly Place[] => issue.sourceFindingIds.flatMap((id) => findings.get(id)?.locations ?? []);
@@ -131,7 +130,7 @@ export function withoutDuplicates(variants: readonly VariantFinding[], issues: r
     const matches = issuePlaces.filter(({ places }) => covered(own, places));
     const issue = (matches.find(({ issue: candidate }) => candidate.disposition === "rejected") ?? matches[0])?.issue;
     if (issue !== undefined) { record("repeats_an_issue", issue.candidateId, issue.disposition); continue; }
-    const earlier = kept.find((entry) => covered(own, entry.own));
+    const earlier = kept.find((entry) => entry.finding.variantOf === finding.variantOf && covered(own, entry.own));
     if (earlier !== undefined) { record("repeats_a_variant", earlier.finding.sourceFindingId); continue; }
     kept.push({ finding, own });
   }

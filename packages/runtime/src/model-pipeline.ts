@@ -1203,13 +1203,16 @@ export class ModelAuditPipeline {
     const parallel = providerExecutionSchema.parse(this.config.workflow["modelExecution"]).maximumParallelCalls ?? 1;
     const records = (await sideBySide(batches, parallel, search)).flat();
     const proposed = records.flatMap(({ findings: found }) => found);
-    const { kept, dropped } = withoutDuplicates(proposed, base.canonicalIssues.issues, findings);
-    await store.publish("variant-search-duplicates", dropped);
     // A variant below the plan's minimum severity would get no task, so with `belowPlanScope: "skip"` it is not
     // checked either, as verification skips such an issue.
     const bar = SEVERITY_ORDER[this.#planScope()?.minimumSeverity ?? "informational"] ?? 4;
     const skip = this.config.verification["belowPlanScope"] === "skip" && this.#planScope()?.minimumSeverity !== undefined;
-    const checked = kept.filter(({ severity }) => !skip || (SEVERITY_ORDER[severity] ?? 5) <= bar);
+    const eligible = ({ severity }: VariantFinding) => (SEVERITY_ORDER[severity] ?? 5) <= bar;
+    // An unchecked proposal must not displace one we can verify. Still account for every duplicate.
+    const ordered = skip ? [...proposed.filter(eligible), ...proposed.filter(finding => !eligible(finding))] : proposed;
+    const { kept, dropped } = withoutDuplicates(ordered, base.canonicalIssues.issues, findings);
+    await store.publish("variant-search-duplicates", dropped);
+    const checked = skip ? kept.filter(eligible) : kept;
     const variantsById = new Map(checked.map((finding) => [variantCandidateId(finding.sourceFindingId), finding]));
     const candidates = Object.fromEntries([...variantsById].map(([candidateId, finding]): [string, ConsensusCandidate] => [candidateId, { candidateId, claim: { title: finding.title, description: finding.problem },
       sourceFindingIds: [finding.sourceFindingId], severity: finding.severity, blocker: finding.productionBlocker, status: "open", votes: [], evidence: finding.evidence, counterEvidence: [], firstSeenRound: 0, lastChangedRound: 0, category: finding.category }]));

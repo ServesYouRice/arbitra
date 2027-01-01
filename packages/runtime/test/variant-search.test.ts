@@ -30,7 +30,7 @@ afterEach(async () => { await Promise.all(directories.splice(0).map((path) => rm
 const line = (name: string) => `export const parse${name} = (text: string) => JSON.parse(text);`;
 type Body = Record<string, unknown>;
 
-async function fixture(options: { readonly variantSearch?: boolean; readonly failVariantCheckOnce?: boolean; readonly searcherFault?: "unknown_issue" | "output_limit" | "quota"; readonly highOnly?: boolean } = {}) {
+async function fixture(options: { readonly variantSearch?: boolean; readonly failVariantCheckOnce?: boolean; readonly searcherFault?: "unknown_issue" | "output_limit" | "quota"; readonly highOnly?: boolean; readonly overlap?: "low-first" | "high-first" | "different" } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "arbitra-variant-search-")); directories.push(directory);
   for (const name of ["A", "B", "C", "D", "E"]) await writeFile(join(directory, `${name.toLowerCase()}.ts`), `${line(name)}\n`, "utf8");
   const example = runConfigSchema.parse(JSON.parse(await readFile(new URL("../../../examples/audit-balanced.json", import.meta.url), "utf8")));
@@ -84,13 +84,20 @@ async function fixture(options: { readonly variantSearch?: boolean; readonly fai
       if (options.searcherFault === "output_limit") return { status: 200, headers: {}, body: { status: "incomplete", incomplete_details: { reason: "max_output_tokens" }, output_text: '{"findings":', usage: { input_tokens: 10, output_tokens: 2_000 } } };
       if (options.searcherFault === "unknown_issue") reply = text({ findings: [finding(`${prefix}1`, "a.ts", "The same unchecked parse", "high", "C-unknown")], limitations: [] });
       else if (toolOutputs === 0) reply = { output: ["b.ts", "c.ts", "e.ts"].map((path, index) => ({ type: "function_call", call_id: `call-${index}`, name: "repo_read_file", arguments: JSON.stringify({ path }) })), usage: { input_tokens: 10, output_tokens: 5 } };
+      else if (options.overlap === "different") reply = text({ findings: (parsed["issues"] as { issueId: string }[]).map(({ issueId }, index) =>
+        finding(`${prefix}${index}`, "b.ts", `Another occurrence of ${issueId}`, "high", issueId)), limitations: [] });
+      else if (options.overlap !== undefined) {
+        const high = finding(`${prefix}high`, "b.ts", "High impact", "high", seed);
+        const low = finding(`${prefix}low`, "b.ts", "Low impact", "low", seed);
+        reply = text({ findings: options.overlap === "low-first" ? [low, high] : [high, low], limitations: [] });
+      }
       else reply = text({ findings: [finding(`${prefix}1`, "b.ts", "The same unchecked parse", "high", seed), finding(`${prefix}2`, "c.ts", "The same unchecked parse", "high", seed),
         finding(`${prefix}3`, "d.ts", "The same unchecked parse", "high", seed), finding(`${prefix}4`, "e.ts", "The same unchecked parse", "medium", seed), finding(`${prefix}5`, "a.ts", "The same unchecked parse", "high", seed)], limitations: [] });
     } else if (system.startsWith("Answer the single")) {
       const parsed = JSON.parse(user) as { request: { question: string; context: { citedContext: { evidenceId: string }[] } } };
       calls.push({ stage: "verification", url: request.url, question: parsed.request.question });
       if (variantCheckFailures > 0 && parsed.request.question.includes("e.ts:1")) { variantCheckFailures -= 1; return { status: 503, headers: {}, body: {} }; }
-      const outcome = /\b[ab]\.ts:1\b/u.test(parsed.request.question) ? "CONFIRMED" : "REJECTED";
+      const outcome = options.overlap === "different" || /\b[ab]\.ts:1\b/u.test(parsed.request.question) ? "CONFIRMED" : "REJECTED";
       reply = text({ outcome, evidenceIds: parsed.request.context.citedContext.map(({ evidenceId }) => evidenceId), confidence: 0.8, reason: `Fixture ${outcome}.` });
     } else if (system.startsWith("Produce a complete")) {
       calls.push({ stage: "planner", url: request.url, input: JSON.parse(user) as Record<string, unknown> });
@@ -246,6 +253,33 @@ describe("the variant search", () => {
     expect(setup.calls.some(({ stage }) => stage === "planner")).toBe(true);
   });
 
+  it.each(["low-first", "high-first"] as const)("keeps the eligible variant in skip mode (%s)", async overlap => {
+    const setup = await fixture({ highOnly: true, overlap });
+    const core = setup.create(); const run = await core.run(setup.config);
+    expect(run.state).toBe("COMPLETED");
+    const variants = (await setup.read<{ issues: Issue[] }>(core, run.runId, "canonical-issues")).issues.filter(issue => issue.variantOf !== undefined);
+    expect(variants).toMatchObject([{ severity: "high", verificationOutcome: "CONFIRMED" }]);
+    expect(await setup.read(core, run.runId, "variant-search-duplicates")).toMatchObject([{
+      reason: "repeats_a_variant", sourceFindingId: expect.stringMatching(/low$/u), duplicateOf: expect.stringMatching(/high$/u),
+    }]);
+  });
+
+  it("keeps arrival order without skipping and verifies distinct seeds at the same place separately", async () => {
+    for (const overlap of ["low-first", "different"] as const) {
+      const setup = await fixture({ overlap });
+      const core = setup.create(); const run = await core.run(setup.config);
+      expect(run.state).toBe("COMPLETED");
+      const variants = (await setup.read<{ issues: Issue[] }>(core, run.runId, "canonical-issues")).issues.filter(issue => issue.variantOf !== undefined);
+      if (overlap === "low-first") expect(variants).toMatchObject([{ severity: "low" }]);
+      else {
+        expect(new Set(variants.map(issue => issue.variantOf)).size).toBe(2);
+        expect(new Set(variants.map(issue => issue.candidateId)).size).toBe(2);
+        expect(variants.every(issue => issue.verificationOutcome === "CONFIRMED")).toBe(true);
+        expect(await setup.read(core, run.runId, "variant-search-duplicates")).toEqual([]);
+      }
+    }
+  });
+
   it("leaves a variant below the plan's minimum severity unchecked, as verification leaves such an issue", async () => {
     const setup = await fixture({ highOnly: true });
     const core = setup.create();
@@ -303,8 +337,9 @@ describe("the variant search's batches and duplicates", () => {
       variant("v/2", "C-1", place("handler-c.ts", 3, 5), place("parse.ts", 2)),
       variant("v/3", "C-1", place("parse.ts", 1)),
       variant("v/4", "C-1", place("handler-b.ts", 4, 6)),
+      variant("v/5", "C-2", place("handler-b.ts", 4, 6)),
     ], issues, findings);
-    expect(kept.map(({ sourceFindingId }) => sourceFindingId)).toEqual(["v/1"]);
+    expect(kept.map(({ sourceFindingId }) => sourceFindingId)).toEqual(["v/1", "v/5"]);
     expect(dropped).toEqual([{ sourceFindingId: "v/2", variantOf: "C-1", reason: "repeats_an_issue", duplicateOf: "C-2", disposition: "rejected" },
       { sourceFindingId: "v/3", variantOf: "C-1", reason: "restates_its_issue", duplicateOf: "C-1" }, { sourceFindingId: "v/4", variantOf: "C-1", reason: "repeats_a_variant", duplicateOf: "v/1" }]);
     expect(variantCandidateId("v/1")).toBe(clustersFrom(new Map([["v/1", "v/1"]]))[0]?.clusterId);
