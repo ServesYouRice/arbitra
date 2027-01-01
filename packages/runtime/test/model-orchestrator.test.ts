@@ -37,7 +37,7 @@ const SUGGESTED_QUESTIONS = [
 ] as const;
 afterEach(async () => { await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
 
-async function fixture(options: { secondFile?: boolean; supplements?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; threeIssues?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; emptyFirstReview?: boolean; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; clusteringFault?: "refusal" | "invalid" | "limit" | "provider"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; shortId?: "planner" | "plan-answers" | "restart"; planQuestion?: boolean; outlineOnly?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; beforeVerification?: () => Promise<void>; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; limitGroup?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; singleVote?: "accept" | "reject"; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; issueCritique?: "linked" | "missing" | "explicit"; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two" | "resolved"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; placeRisk?: boolean; undecidedPlace?: string; invalidPlace?: string; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; answerLimit?: "fresh" | "recorded" | "singleton"; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" | "contradictory" } = {}) {
+async function fixture(options: { secondFile?: boolean; supplements?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; threeIssues?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; emptyFirstReview?: boolean; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; clusteringFault?: "refusal" | "invalid" | "limit" | "provider"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; shortId?: "planner" | "plan-answers" | "restart"; planQuestion?: boolean; outlineOnly?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; beforeVerification?: () => Promise<void>; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; limitGroup?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; singleVote?: "accept" | "reject"; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; issueCritique?: "linked" | "missing" | "explicit"; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two" | "resolved"; severeRejection?: "REJECTED" | "CONFIRMED"; omitQuestionOnce?: boolean; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; placeRisk?: boolean; undecidedPlace?: string; invalidPlace?: string; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; answerLimit?: "fresh" | "recorded" | "singleton"; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" | "contradictory" } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "arbitra-model-run-")); directories.push(directory);
   const manyIssues = options.largePeerContext === true || options.largePlannerContext === true;
   // A cited line that names a function another file defines: the question is handed that definition.
@@ -385,7 +385,9 @@ async function fixture(options: { secondFile?: boolean; supplements?: boolean; r
       // A revision may ask a blocking question of its own; its rollout note keeps the answered plan marked revised.
       const asked = options.revisionQuestion === true ? { unresolvedQuestions: [...input.originalPlan.unresolvedQuestions, { id: "Q-revision", question: "Keep the old default for callers that pass no value?", blocking: true, blastRadius: "high" }],
         rolloutConcerns: [...input.originalPlan.rolloutConcerns, "Revised plan"] } : {};
-      output = { plan: { ...input.originalPlan, title: "Revised plan", ...asked, ...(options.revision === "invalid_traceability" ? { acceptedIssueIds: [] } : {}) }, resolutions: options.revision === "missing_resolution" ? [] : input.blockingCritique.map(({ id }) => ({ critiqueItemId: id, resolution: "Added the requested validation" })) };
+      output = { plan: { ...input.originalPlan, title: "Revised plan", ...asked,
+        ...(options.omitQuestionOnce && requests.filter(request => request.stage === "revision").length === 1 ? { unresolvedQuestions: [] } : {}),
+        ...(options.revision === "invalid_traceability" ? { acceptedIssueIds: [] } : {}) }, resolutions: options.revision === "missing_resolution" ? [] : input.blockingCritique.map(({ id }) => ({ critiqueItemId: id, resolution: "Added the requested validation" })) };
     } else if (system.startsWith("Decide whether the supplied blocking critique")) {
       requests.push({ stage: "critique-check", url: request.url });
       const input = JSON.parse(user) as (typeof critiqueInputs)[number];
@@ -1280,6 +1282,19 @@ describe("composed model audits", () => {
     expect(await read("critic-result")).toMatchObject({ status: "skipped", degradedReviewCoverage: true, selection: { reason: "no_available_critic_at_or_above_planner_capability" } });
     expect(await read("critic-feedback")).toEqual({ summary: "critic skipped", items: [] });
     expect((await core.gate(result.runId)).reasons).toContain("degraded_critic_coverage");
+  });
+
+  it("preserves a question during repair of a full revision", async () => {
+    const { create, config, requests } = await fixture({ planQuestion: true, revision: "resolved", omitQuestionOnce: true });
+    (config.workflow["modelExecution"] as { maximumOutputRepairs: number }).maximumOutputRepairs = 1;
+    const core = create();
+    const run = await core.run(config);
+    expect(requests.filter(request => request.stage === "revision")).toHaveLength(2);
+    expect(run.state).toBe("COMPLETED");
+    const plan = (await core.artifacts(run.runId)).find(entry => entry.kind === "plan-ir");
+    expect(JSON.parse((await core.artifact(run.runId, plan?.artifactId ?? "") as { content: string }).content)).toMatchObject({
+      unresolvedQuestions: [{ id: "Q-null", question: "Throw or default when the value is null?", blocking: true, blastRadius: "high" }],
+    });
   });
 
   it.each(["invalid_traceability", "missing_resolution"] as const)("rejects invalid planner revisions: %s", async (revision) => {

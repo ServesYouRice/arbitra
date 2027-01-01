@@ -49,6 +49,27 @@ async function fixture(disjoint = false) {
   return { input, port, calls, artifacts };
 }
 
+describe("full audit revision", () => {
+  it.each(["removed", "text", "blocking", "radius", "kept", "added"] as const)("checks the original open question inside the reply parser: %s", async mode => {
+    const { input, port } = await fixture();
+    const question = { id: "Q-old", question: "Keep the old behavior?", blocking: true, blastRadius: "high" } as const;
+    input.originalPlan.unresolvedQuestions = [question];
+    const unresolvedQuestions = mode === "removed" ? [] : mode === "text" ? [{ ...question, question: "Change it?" }]
+      : mode === "blocking" ? [{ ...question, blocking: false }] : mode === "radius" ? [{ ...question, blastRadius: "low" }]
+      : mode === "added" ? [question, { ...question, id: "Q-new", question: "Log it?" }] : [question];
+    let failure = "";
+    const result = await reviseWithContext(input, { ...port, async fits() { return true; }, async call(stage) {
+      const valid = await port.call(stage) as { plan: unknown };
+      try { stage.schema.parse({ ...valid, plan: { ...input.originalPlan, unresolvedQuestions } }); }
+      catch (error) { failure = String(error); }
+      return valid;
+    } });
+    expect(result.plan.unresolvedQuestions).toEqual([question]);
+    if (mode === "kept" || mode === "added") expect(failure).toBe("");
+    else expect(failure).toContain("Q-old");
+  });
+});
+
 describe("planner revision in parts", () => {
   it("answers the items on one task in one call that reads that task, not its neighbours, and writes only what it changes", async () => {
     const { input, port, calls, artifacts } = await fixture();
