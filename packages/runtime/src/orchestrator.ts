@@ -1341,7 +1341,7 @@ export class Orchestrator {
     if (unresolved > 0 && artifacts.some(({ kind }) => kind === "verification-below-plan-scope")) {
       const skipped = new Set((await readStage<{ candidateIds: readonly string[] }>(store, "verification-below-plan-scope")).candidateIds);
       unresolved = (await readStage<{ issues: readonly { candidateId: string; disposition: string }[] }>(store, "canonical-issues")).issues
-        .filter(({ candidateId, disposition }) => disposition === "needs_verification" && !skipped.has(candidateId)).length;
+        .filter(({ candidateId, disposition }) => (disposition === "needs_verification" || disposition === "non_consensus") && !skipped.has(candidateId)).length;
     }
     const reasons = [
       ...(await completed()),

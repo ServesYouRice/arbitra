@@ -37,7 +37,7 @@ const SUGGESTED_QUESTIONS = [
 ] as const;
 afterEach(async () => { await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
 
-async function fixture(options: { secondFile?: boolean; supplements?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; clusteringFault?: "refusal" | "invalid" | "limit" | "provider"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; shortId?: "planner" | "plan-answers" | "restart"; planQuestion?: boolean; outlineOnly?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; limitGroup?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; singleVote?: "accept" | "reject"; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two" | "resolved"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; answerLimit?: "fresh" | "recorded" | "singleton"; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" | "contradictory" } = {}) {
+async function fixture(options: { secondFile?: boolean; supplements?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; clusteringFault?: "refusal" | "invalid" | "limit" | "provider"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; shortId?: "planner" | "plan-answers" | "restart"; planQuestion?: boolean; outlineOnly?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; beforeVerification?: () => Promise<void>; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; limitGroup?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; singleVote?: "accept" | "reject"; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two" | "resolved"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; answerLimit?: "fresh" | "recorded" | "singleton"; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" | "contradictory" } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "arbitra-model-run-")); directories.push(directory);
   const manyIssues = options.largePeerContext === true || options.largePlannerContext === true;
   // A cited line that names a function another file defines: the question is handed that definition.
@@ -252,6 +252,7 @@ async function fixture(options: { secondFile?: boolean; supplements?: boolean; r
         ], locations: [{ id: "new:counter-location", path: "a.ts", startLine: 1, endLine: 1 }], findings: [] };
       }
     } else if (system.startsWith("Answer the single")) {
+      await options.beforeVerification?.();
       // A checker that, given a window, asks to read on every turn until it is told its tool turns are spent.
       if (options.readsPastLimit === true && user.includes('"window":{') && !JSON.stringify(request.body).includes("TOOL_TURN_LIMIT_REACHED")) {
         requests.push({ stage: "verification-read", url: request.url });
@@ -2082,6 +2083,38 @@ describe("composed model audits", () => {
     expect(await read<{ notPlanned: { severity: string }[] }>("plan-scope")).toMatchObject({ minimumSeverity: "high", notPlanned: [{ severity: "low" }, { severity: "low" }] });
     // The critic reads the issues the plan covers.
     expect(criticIssueIds.every((ids) => ids.every((id) => high.includes(id)))).toBe(true);
+  });
+
+  it.each(["both", "no-minimum", "no-skip"])("publishes a scope decision before verification only with both settings (%s)", async mode => {
+    let release = () => {};
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let started = false;
+    const { create, config } = await fixture({ beforeVerification: () => { started = true; return held; } });
+    if (mode !== "no-minimum") (config.workflow["modelExecution"] as { planScope?: { minimumSeverity: string } }).planScope = { minimumSeverity: "medium" };
+    const core = create();
+    const { runId } = await core.start(mode === "no-skip" ? config : { ...config, verification: { ...config.verification, belowPlanScope: "skip" } });
+    try {
+      await vi.waitFor(() => { expect(started).toBe(true); }, { timeout: 5000 });
+      const progress = await core.progress(runId);
+      expect(progress).toMatchObject({ state: "VERIFYING", verification: { checked: 0, total: 1 } });
+      const decision = (await core.artifacts(runId)).find(entry => entry.kind === "verification-below-plan-scope");
+      if (mode === "both") expect(JSON.parse((await core.artifact(runId, decision?.artifactId ?? "") as { content: string }).content)).toEqual({ minimumSeverity: "medium", candidateIds: [] });
+      else expect(decision).toBeUndefined();
+    } finally { release(); await core.wait(runId); }
+    expect((await core.progress(runId)).verification).toBeNull();
+  });
+
+  it("keeps non-consensus issues on the gate with an empty skip list", async () => {
+    const { create, config, directory } = await fixture();
+    const core = create(); const { runId } = await core.run(config);
+    const store = new RunStore(join(directory, ".runs", "runs"), runId);
+    await store.publish("canonical-issues", { summary: { unresolvedCount: 1 }, coverage: { complete: true }, limitations: [],
+      issues: [{ candidateId: "C-1", disposition: "non_consensus" }] });
+    expect((await core.gate(runId)).reasons).toContain("unresolved_issues");
+    await store.publish("verification-below-plan-scope", { minimumSeverity: "medium", candidateIds: [] });
+    expect((await core.gate(runId)).reasons).toContain("unresolved_issues");
+    await store.publish("verification-below-plan-scope", { minimumSeverity: "medium", candidateIds: ["C-1"] });
+    expect((await core.gate(runId)).reasons).not.toContain("unresolved_issues");
   });
 
   it("verifies only the issues the plan covers when asked to, leaving the others to the peer vote", async () => {

@@ -602,9 +602,11 @@ export class ModelAuditPipeline {
     // Observed (P20 pilot): the questions about low and informational issues were 29 to 35% of a run's tokens.
     const scope = this.#planScope();
     const bar = SEVERITY_ORDER[scope?.minimumSeverity ?? "informational"] ?? 4;
-    const skipped = this.config.verification["belowPlanScope"] === "skip" && scope?.minimumSeverity !== undefined
+    const skipBelow = this.config.verification["belowPlanScope"] === "skip" && scope?.minimumSeverity !== undefined;
+    const skipped = skipBelow
       ? ranked.filter(({ candidate }) => (SEVERITY_ORDER[severityOf(candidate)] ?? 5) > bar).map(({ candidate }) => candidate.candidateId) : [];
-    if (skipped.length > 0) await context.store.publish("verification-below-plan-scope", { minimumSeverity: scope?.minimumSeverity ?? null, candidateIds: skipped });
+    // An empty decision tells progress that the total is final even when every issue is in scope.
+    if (skipBelow) await context.store.publish("verification-below-plan-scope", { minimumSeverity: scope.minimumSeverity, candidateIds: skipped });
     const items = ranked.filter(({ candidate }) => !skipped.includes(candidate.candidateId)).map(({ candidate }) => verificationItem(candidate, convergence.candidateFindings[candidate.candidateId] ?? [], severityOf(candidate), execution !== undefined));
     const { verification, operations, notAsked, held, executedChecks } = await this.#askVerifier({ candidateFindings: convergence.candidateFindings, candidates: convergence.board.candidates, severityOf, operationConflicts, round: convergence.consensus.round, groupsKind: "verification-groups" }, items, signal);
     if (notAsked.length > 0) await context.store.publish("verification-questions-not-asked", notAsked);
