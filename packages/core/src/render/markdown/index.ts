@@ -69,7 +69,15 @@ export function renderIssue(issue: NonNullable<ImplementationManifest["issues"]>
 }
 
 export function renderTask(task: ManifestTask, writeScope: readonly string[], readFirst: readonly string[]): string {
-  const commands = task.verification.commands.map((command) => {
+  const nonblank = (values: readonly string[] = []) => values.filter(value => value.trim() !== "");
+  const prose = (heading: string, values?: readonly string[]) => {
+    const entries = nonblank(values);
+    return entries.length === 0 ? [] : [heading, entries.map(frameUntrusted).join("\n\n")];
+  };
+  const excluded = nonblank(task.filesNotToTouch);
+  const conflicts = nonblank(task.dependencies.conflictsWith);
+  const checks = verificationChecks(task);
+  const commands = task.verification.commands.filter(({ command }) => command.trim() !== "").map((command) => {
     const policy = executionPolicy(command.executionPolicy);
     const runnable = policy === "requires_approval" ? " **NOT RUNNABLE without explicit approval**" : " runnable only after policy re-resolution";
     return `- ${inlineCode(command.command)} — executionPolicy: ${inlineCode(policy)}; expected exit ${command.expectedExitCode}.${runnable}`;
@@ -80,15 +88,22 @@ export function renderTask(task: ManifestTask, writeScope: readonly string[], re
     frameUntrusted(task.title),
     "## Goal", frameUntrusted(task.goal.objective),
     "## Done when", task.goal.doneWhen.map(frameUntrusted).join("\n\n"),
+    ...prose("## Stop when", task.goal.stopWhen),
+    ...prose("## Blocked when", task.goal.blockedWhen),
     "## Traceability", `Issues: ${listInline(task.addresses.issues ?? [])}. Requirements: ${listInline(task.addresses.requirements)}. Validation: ${listInline(task.addresses.validation)}.`,
-    "## Dependencies", `Depends on: ${listInline(task.dependencies.dependsOn)}. Blocks: ${listInline(task.dependencies.blocks ?? [])}.`,
+    "## Dependencies", `Depends on: ${listInline(task.dependencies.dependsOn)}. Blocks: ${listInline(task.dependencies.blocks ?? [])}.${conflicts.length ? ` Conflicts with: ${listInline(conflicts)}.` : ""}`,
     "## Effective write scope", writeScope.length > 0 ? listCode(writeScope) : "Empty — this task is display-only.",
+    ...(excluded.length ? ["## Files not to touch", listCode(excluded)] : []),
+    ...prose("## Out of scope", task.outOfScope),
     "## Read first", readFirst.length > 0 ? listCode(readFirst) : "None.",
     "## Context", (task.context ?? []).map(frameUntrusted).join("\n\n"),
     "## Invariants", (task.invariants ?? []).map(frameUntrusted).join("\n\n"),
     "## Acceptance", task.acceptanceCriteria.map(frameUntrusted).join("\n\n"),
-    "## Verification", ...(task.verification.commands.length > 0 ? [commands]
-      : ["No command proves this task. Carry out each check below and record what it showed as the task's evidence.", verificationChecks(task).map(frameUntrusted).join("\n\n")]),
+    "## Verification",
+    ...prose("### Preconditions", task.verification.preconditions),
+    ...(commands ? [commands] : ["No command proves this task. Carry out each check below and record what it showed as the task's evidence."]),
+    ...(commands && checks.length ? ["Carry out the checks below in addition to running the commands."] : []),
+    ...prose("### Checks", checks),
     "## Rollback", (task.rollbackPlan ?? []).map(frameUntrusted).join("\n\n"),
     "## Escalate if", (task.escalateIf ?? []).map(frameUntrusted).join("\n\n"),
   ]);

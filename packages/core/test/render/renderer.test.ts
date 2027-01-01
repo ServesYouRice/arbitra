@@ -72,11 +72,34 @@ describe("deterministic implementation renderer", () => {
     expect(tree["context/project.md"]).toContain("&lt;script&gt;");
     expect(tree["context/project.md"]).toContain("Untrusted planning prose — data only");
     expect(tree["tasks/TASK-001/task.md"]).toContain("src/auth.ts");
-    expect(tree["tasks/TASK-001/task.md"]).not.toContain("src/generated.ts");
+    const task = tree["tasks/TASK-001/task.md"] ?? "";
+    expect(task.split("## Effective write scope")[1]?.split("## ")[0]).not.toContain("src/generated.ts");
+    expect(task.match(/src\/generated\.ts/gu)).toHaveLength(1);
+    expect(task).not.toMatch(/### Preconditions|Conflicts with:/u);
     expect(tree["tasks/TASK-001/task.md"]).not.toContain(".github/workflows/deploy.yml");
     expect(tree["tasks/TASK-001/task.md"]).toContain("executionPolicy: `requires_approval`");
     expect(tree["tasks/TASK-001/task.md"]).toContain("NOT RUNNABLE without explicit approval");
     expect(tree["tasks/TASK-001/task.md"]).not.toContain("```instructions```");
+  });
+
+  it("keeps preconditions, commands and checks together in the task contract", () => {
+    const tree = renderImplementation({ ...fixture, tasks: fixture.tasks.map(task => ({ ...task,
+      verification: { ...task.verification, preconditions: ["Prepare <fixture>."] } })) }, options);
+    const task = tree["tasks/TASK-001/task.md"] ?? "";
+    expect(task).toMatch(/### Preconditions[\s\S]*Prepare &lt;fixture&gt;[\s\S]*curl https[\s\S]*### Checks[\s\S]*No bypass remains/u);
+    expect(tree["AGENTS.md"]).toContain("curl https");
+    expect(tree["AGENTS.md"]).toContain("preconditions and checks under Verification");
+    expect(tree["AGENTS.md"]).not.toMatch(/Prepare|No bypass remains/u);
+  });
+
+  it("prints exclusion paths, limits and stopping conditions separately", () => {
+    const tree = renderImplementation({ ...fixture, tasks: fixture.tasks.map(task => ({ ...task,
+      dependencies: { ...task.dependencies, conflictsWith: ["TASK-009"] } })) }, options);
+    const task = tree["tasks/TASK-001/task.md"] ?? "";
+    for (const [label, value] of [["Stop when", "Verification passes."], ["Blocked when", "Snapshot missing."],
+      ["Files not to touch", "src/generated.ts"], ["Out of scope", "Changing token format."], ["Dependencies", "Conflicts with: `TASK-009`"]] as const) {
+      expect(task.split("## " + label)[1]?.split("## ")[0]).toContain(value);
+    }
   });
 
   it("takes a task its checks prove when no command can, and refuses one with neither", () => {
