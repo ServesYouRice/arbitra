@@ -95,6 +95,9 @@ export function RunHeader({ runId, mode, resource, overview, overviewError = nul
           <button className="button" disabled={busy} ref={keep} type="button" onClick={() => setConfirming(false)}>Keep running</button>
         </> : <button className="button" disabled={busy} type="button" onClick={() => setConfirming(true)}>Cancel</button>}
         {held === null || taking ? null : <button className="button" disabled={busy} type="button" onClick={() => setTakingFrom(holder)}>Take over</button>}
+        {state === "SUSPENDED_BUDGET" && overview === null ? <span role="status">
+          {overviewError === null ? "Reading the token limit before resuming…" : "Could not read the token limit. Retry settings to resume."}
+        </span> : null}
         {resumable && state === "SUSPENDED_BUDGET" && typeof limit === "number" ? <form className="raise-limit" onSubmit={(event) => { event.preventDefault(); void act(() => runs.resume(runId, raised)); }}>
           <label className="field">token limit · now {tokens(limit)}<input aria-label="new token limit" min={limit + 1} step={1_000_000} type="number" value={raised} onChange={(event) => setRaised(Number(event.target.value))} /></label>
           <button className="button button--primary" disabled={busy || !(raised > limit)} type="submit">Raise to {tokens(raised)} and resume</button>

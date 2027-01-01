@@ -323,6 +323,7 @@ describe("the run page", () => {
     stubBrowser();
     let finish: () => void = () => undefined;
     const held = new Promise<void>((resolve) => { finish = resolve; });
+    let sent: unknown;
     let recovered = false;
     const calls = stubControlPlane({
       "GET /runs/run-1": resource({ state, resumable: true }),
@@ -330,6 +331,7 @@ describe("the run page", () => {
         if (!recovered) { await held; return json({}, 503); }
         return overview({ state, live, configuration: action === "raise" ? { workflow: { modelExecution: { maximumTokens: 2000000 } } } : null });
       },
+      "POST /runs/run-1/resume": ({ body }: { body: unknown }) => { sent = body; return resource(); },
       ...artifactRoutes("run-1", {}),
     });
     visit("?run=run-1&view=activity");
@@ -338,14 +340,31 @@ describe("the run page", () => {
     await waitFor(() => expect(header.querySelector(".chip")?.textContent).toBe(state === "RUNNING" ? "running" : "paused at its token limit"));
     const actions = () => within(header).queryAllByRole("button", { name: /^(Cancel|Resume|Raise .* and resume)$/ });
     expect.soft(actions()).toHaveLength(0);
+    if (state === "SUSPENDED_BUDGET") expect.soft(within(header).queryByText(/reading the token limit/i)).toBeTruthy();
     await act(async () => { finish(); await held; });
     await within(header).findByText(/^The run's settings could not be read/);
     expect.soft(actions()).toHaveLength(0);
+    if (state === "SUSPENDED_BUDGET") expect.soft(within(header).queryByText(/could not read the token limit/i)).toBeTruthy();
     recovered = true;
     fireEvent.click(within(header).getByText("Retry settings"));
     expect(await within(header).findByRole("button", { name: action === "raise" ? /^Raise .* and resume$/ : action })).toBeTruthy();
     expect(actions()).toHaveLength(1);
     expect(calls.some((call) => call.startsWith("POST"))).toBe(false);
+    if (action === "raise") {
+      fireEvent.change(within(header).getByLabelText("new token limit"), { target: { value: "3000001" } });
+      fireEvent.click(within(header).getByRole("button", { name: /^Raise .* and resume$/ }));
+      await waitFor(() => expect(sent).toEqual({ maximumTokens: 3000001 }));
+    }
+  });
+
+  it("offers ordinary resume at a usage limit without settings", async () => {
+    stubBrowser();
+    stubControlPlane({ "GET /runs/run-1": resource({ state: "SUSPENDED_RATE_LIMIT", resumable: true }),
+      "GET /runs/run-1/overview": () => new Promise(() => {}), ...artifactRoutes("run-1", {}) });
+    visit("?run=run-1&view=activity");
+    render(<App />);
+    const header = (await screen.findByText("reading the run's settings")).closest("header") as HTMLElement;
+    expect(await within(header).findByRole("button", { name: "Resume" })).toBeTruthy();
   });
 
   it("opens the tab without the run's settings when they cannot be read, and says so in words", async () => {
