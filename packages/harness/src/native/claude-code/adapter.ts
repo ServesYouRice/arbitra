@@ -63,16 +63,23 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
   private async *execute(node: HarnessNode, prompt: HarnessPrompt, tools: readonly string[], argv: readonly string[], policy: HarnessRunPolicy): AsyncGenerator<HarnessEvent> {
     const queue: HarnessEvent[] = []; let notify: (() => void) | null = null; let finished = false;
     const push = (event: HarnessEvent) => { queue.push(Object.freeze(event)); notify?.(); };
-    const state = { streamedTokens: 0, turn: -1, toolCalls: 0, messages: new Map<string, number>(), result: null as Extract<ClaudeCodeEvent, { kind: "result" }> | null };
+    const state = { verifiedInit: false, streamedTokens: 0, turn: -1, toolCalls: 0, messages: new Map<string, number>(), result: null as Extract<ClaudeCodeEvent, { kind: "result" }> | null };
     const roots = [this.invocation.cwd, ...(this.invocation.cwdAliases ?? [])];
     const writable = new Set(this.invocation.writablePaths);
     const onLine = (line: string) => {
       if (state.result !== null) throw new Error("NATIVE_HARNESS_EVENT_AFTER_RESULT");
       const event = parseClaudeCodeEvent(line);
+      if (this.invocation.subscriptionLogin === true && !state.verifiedInit && (event.kind === "assistant" || event.kind === "result")) {
+        throw new Error("NATIVE_HARNESS_SOURCE_UNVERIFIED");
+      }
       if (event.kind === "init") {
         if (event.mcpServers > 0) throw new Error("NATIVE_HARNESS_MCP_ACTIVE");
         // A host login that is an API key would spend API credit; init precedes any model request (A9).
-        if (this.invocation.subscriptionLogin === true && event.apiKeySource !== null && event.apiKeySource !== "none") throw new Error("NATIVE_HARNESS_API_KEY_IN_USE");
+        if (this.invocation.subscriptionLogin === true) {
+          if (event.apiKeySource === null) throw new Error("NATIVE_HARNESS_SOURCE_UNVERIFIED");
+          if (event.apiKeySource !== "none") throw new Error("NATIVE_HARNESS_API_KEY_IN_USE");
+        }
+        state.verifiedInit = true;
         push({ type: "harness_started", nodeId: node.id, harnessId: this.profile.id, sessionId: event.sessionId, model: event.model });
       } else if (event.kind === "assistant") {
         if (event.parentToolUseId !== null) throw new Error("NATIVE_HARNESS_SUBAGENT_ACTIVE");

@@ -123,6 +123,14 @@ describe("native Testing writer", () => {
     g.partitions.release(g.lease); await g.workspace.close();
   });
 
+  it("admits no writes if the subscription source cannot be verified", async () => {
+    const f = await fixture({ omitInit: true, steps: [{ write: "session.test.ts", content: written }] });
+    const config = runConfigSchema.parse({ ...f.config, harness: { mode: "native", native: login } });
+    const result = await f.invoke(f, { config, host: { environment: { ...f.host.environment, HOME: f.root } } });
+    expect(result.limitations).toEqual(["native_harness_failure:NATIVE_HARNESS_SOURCE_UNVERIFIED"]);
+    expect((await f.workspace.verificationInput(f.task.id)).writes).toEqual([]);
+  });
+
   it("stops the host's own login at init when it is an API key, admitting nothing", async () => {
     const f = await fixture({ apiKeySource: "/login managed key", steps: [{ write: "session.test.ts", content: written }] });
     const config = runConfigSchema.parse({ ...f.config, harness: { mode: "native", native: login } });

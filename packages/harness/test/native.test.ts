@@ -113,6 +113,18 @@ describe("Claude Code translation layer", () => {
 });
 
 describe("Claude Code adapter against a scripted native process", () => {
+  it.each([
+    ["missing source", { steps: [] }],
+    ["invalid source", { apiKeySource: 42, steps: [] }],
+    ["result without init", { omitInit: true, steps: [] }],
+    ["assistant before init", { omitInit: true, steps: [{ text: "early" }, { raw: JSON.stringify({ type: "system", subtype: "init", apiKeySource: "none" }) }] }],
+  ] as const)("requires verified subscription login for %s", async (_, scenario) => {
+    const { failure, events } = await run(scenario, { subscriptionLogin: true });
+    expect(failure?.code).toBe("NATIVE_HARNESS_SOURCE_UNVERIFIED");
+    expect(events.some(event => event.type === "model_turn_started" || event.type === "completed")).toBe(false);
+    expect((await run(scenario, { subscriptionLogin: false })).failure).toBeNull();
+  });
+
   const buckets = { input_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4, output_tokens: 1 };
   const success = { type: "result", subtype: "success", is_error: false, result: "ok" };
   it.each(["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"] as const)("keeps the remaining lower bound without %s", async key => {
