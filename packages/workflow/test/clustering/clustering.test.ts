@@ -301,3 +301,23 @@ describe("semantic decisions across components", () => {
     expect(result.clusters.find(group => group.sourceFindingIds.includes("D"))?.sourceFindingIds).toEqual(["A", "B", "D"]);
   });
 });
+
+describe("failure mechanisms in finding text", () => {
+  it.each([
+    ["trace", "race", false], ["graceful", "race", false], ["invalidation", "validation", false],
+    ["éRace", "race", false], ["race2", "race", false], ["race", "race", true], ["race condition", "race", true],
+    ["Race_Condition", "race", true], ["race-condition", "race", true], ["races", "race", true],
+    ["validation", "validation", true], ["leaks", "leak", true], ["authentication", "authentication", true],
+    ["authorization", "authorization", true], ["injection", "injection", true], ["overflow", "overflow", true],
+    ["timeout", "timeout", true], ["deadlock", "deadlock", true], ["traversal", "traversal", true],
+  ] as const)("scores %s against explicit %s only on a word match", async (word, mechanism, matches) => {
+    const findings = [
+      input("A/1", { title: word, problem: "First report", failureMechanisms: [], locations: [{ path: "a.ts", startLine: 1, endLine: 1 }] }),
+      input("B/2", { title: "Second report", problem: "Other problem", failureMechanisms: [mechanism], locations: [{ path: "a.ts", startLine: 3, endLine: 3 }] }),
+    ];
+    const pair = deterministicClusteringStrategy.cluster(findings, { proposeStructural: true }).ambiguousPairs[0];
+    expect(pair?.signals.includes("same_failure_mechanism")).toBe(matches);
+    expect(pair?.score).toBe(matches ? 5 : 3);
+    expect((await cluster(findings, { maximumEscalatedPairs: 0 })).clusters).toHaveLength(matches ? 1 : 2);
+  });
+});

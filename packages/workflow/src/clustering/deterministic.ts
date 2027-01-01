@@ -186,7 +186,12 @@ function signals(left: ComparedFinding, right: ComparedFinding): { score: number
   if (left.remedy !== "" && left.remedy === right.remedy) add("same_remediation", 1);
   return { score, names };
 }
-function keywords(text: string): string[] { return ["race", "authorization", "authentication", "injection", "overflow", "timeout", "deadlock", "leak", "traversal", "validation"].filter((word) => text.toLocaleLowerCase("en-US").includes(word)); }
+const mechanisms = ["race", "authorization", "authentication", "injection", "overflow", "timeout", "deadlock", "leak", "traversal", "validation"];
+function keywords(text: string): string[] {
+  // Punctuation (including underscores) separates words. Keep ordinary plurals without matching substrings.
+  const words = new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu));
+  return mechanisms.filter(word => words.has(word) || words.has(`${word}s`));
+}
 function normalize(value: string): string { return value.toLocaleLowerCase("en-US").replace(/[^a-z0-9]+/gu, " ").trim(); }
 function fingerprint(finding: ValidatedClusterInput["finding"]): string { return JSON.stringify({ category: finding.category, title: normalize(finding.title), problem: normalize(finding.problem), locations: [...finding.locations].map(({ path, startLine, endLine, symbol }) => ({ path, startLine, endLine, symbol: symbol ?? null })).sort((a, b) => {
       const first = JSON.stringify(a);
