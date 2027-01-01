@@ -186,9 +186,9 @@ export function claudeCodeToolPaths(name: string, input: unknown): readonly stri
 
 export type ClaudeCodeEvent =
   | { readonly kind: "init"; readonly sessionId: string | null; readonly model: string | null; readonly mcpServers: number; readonly tools: readonly string[] | null; readonly apiKeySource: string | null }
-  | { readonly kind: "assistant"; readonly messageId: string | null; readonly text: string | null; readonly toolUses: readonly { readonly id: string; readonly name: string; readonly input: unknown }[]; readonly usage: HarnessUsage | null; readonly parentToolUseId: string | null }
+  | { readonly kind: "assistant"; readonly messageId: string | null; readonly text: string | null; readonly toolUses: readonly { readonly id: string; readonly name: string; readonly input: unknown }[]; readonly usage: HarnessUsage | null; readonly knownTokens: number; readonly parentToolUseId: string | null }
   | { readonly kind: "tool_results"; readonly results: readonly { readonly toolUseId: string; readonly isError: boolean; readonly content: string }[] }
-  | { readonly kind: "result"; readonly subtype: string; readonly isError: boolean; readonly text: string | null; readonly turns: number | null; readonly usage: HarnessUsage | null; readonly costUsd: number | null; readonly sessionId: string | null }
+  | { readonly kind: "result"; readonly subtype: string; readonly isError: boolean; readonly text: string | null; readonly turns: number | null; readonly usage: HarnessUsage | null; readonly knownTokens: number; readonly costUsd: number | null; readonly sessionId: string | null }
   /** Event types this translation does not interpret (for example system/compact_boundary). */
   | { readonly kind: "ignored"; readonly type: string };
 
@@ -224,7 +224,7 @@ export function parseClaudeCodeEvent(line: string): ClaudeCodeEvent {
       else if (part["type"] === "tool_use") toolUses.push({ id: requiredString(part["id"], "tool_use_id"), name: requiredString(part["name"], "tool_use_name"), input: part["input"] ?? null });
     }
     return { kind: "assistant", messageId: optionalString(message["id"], "assistant_id"), text, toolUses,
-      usage: message["usage"] === undefined ? null : usage(message["usage"]), parentToolUseId: optionalString(event["parent_tool_use_id"], "parent_tool_use_id") };
+      ...usage(message["usage"]), parentToolUseId: optionalString(event["parent_tool_use_id"], "parent_tool_use_id") };
   }
   if (type === "user") {
     const message = record(event["message"], "user_message");
@@ -244,26 +244,25 @@ export function parseClaudeCodeEvent(line: string): ClaudeCodeEvent {
     const cost = event["total_cost_usd"];
     return { kind: "result", subtype, isError: event["is_error"] === true || subtype !== "success", text: optionalString(event["result"], "result_text"),
       turns: typeof turns === "number" && Number.isSafeInteger(turns) && turns >= 0 ? turns : null,
-      usage: event["usage"] === undefined || event["usage"] === null ? null : usage(event["usage"]),
+      ...usage(event["usage"]),
       costUsd: typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? cost : null, sessionId: optionalString(event["session_id"], "result_session_id") };
   }
   return { kind: "ignored", type };
 }
 
 /** A7. Disjoint buckets normalized to total input; any unreported bucket leaves the total unknown. */
-function usage(value: unknown): HarnessUsage {
+function usage(value: unknown): { usage: HarnessUsage | null; knownTokens: number } {
+  if (value === undefined || value === null) return { usage: null, knownTokens: 0 };
   const bucket = record(value, "usage");
-  const count = (key: string): number | null | undefined => {
+  const count = (key: string): number | null => {
     const raw = bucket[key];
-    if (raw === undefined) return undefined;
-    if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 0) return null;
-    return raw;
+    return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 ? raw : null;
   };
-  const input = count("input_tokens"); const output = count("output_tokens");
-  const cacheRead = count("cache_read_input_tokens"); const cacheWrite = count("cache_creation_input_tokens");
-  const complete = input !== undefined && input !== null && cacheRead !== null && cacheWrite !== null;
-  return { inputTokens: complete ? input + (cacheRead ?? 0) + (cacheWrite ?? 0) : null, outputTokens: output ?? null,
-    cacheReadTokens: cacheRead ?? null, cacheWriteTokens: cacheWrite ?? null };
+  const input = count("input_tokens"); const outputTokens = count("output_tokens");
+  const cacheReadTokens = count("cache_read_input_tokens"); const cacheWriteTokens = count("cache_creation_input_tokens");
+  const knownInput = (input ?? 0) + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0);
+  const inputTokens = input === null || cacheReadTokens === null || cacheWriteTokens === null ? null : knownInput;
+  return { usage: { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens }, knownTokens: knownInput + (outputTokens ?? 0) };
 }
 function resultContent(value: unknown): string {
   if (typeof value === "string") return value;

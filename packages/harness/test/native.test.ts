@@ -107,12 +107,41 @@ describe("Claude Code translation layer", () => {
     expect(() => parseClaudeCodeEvent("{not json")).toThrow("NATIVE_HARNESS_MALFORMED_EVENT:invalid_json");
     expect(() => parseClaudeCodeEvent('{"type":"assistant","message":{"content":"text"}}')).toThrow("NATIVE_HARNESS_MALFORMED_EVENT:assistant_content");
     expect(parseClaudeCodeEvent('{"type":"result","subtype":"success","is_error":false,"result":"ok","usage":{"input_tokens":10,"cache_read_input_tokens":5,"output_tokens":3}}'))
-      .toMatchObject({ kind: "result", usage: { inputTokens: 15, outputTokens: 3, cacheReadTokens: 5, cacheWriteTokens: null } });
+      .toMatchObject({ kind: "result", knownTokens: 18, usage: { inputTokens: null, outputTokens: 3, cacheReadTokens: 5, cacheWriteTokens: null } });
     expect(parseClaudeCodeEvent('{"type":"result","subtype":"success","result":"ok"}')).toMatchObject({ kind: "result", usage: null });
   });
 });
 
 describe("Claude Code adapter against a scripted native process", () => {
+  const buckets = { input_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4, output_tokens: 1 };
+  const success = { type: "result", subtype: "success", is_error: false, result: "ok" };
+  it.each(["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"] as const)("keeps the remaining lower bound without %s", async key => {
+    const limit = 10 - buckets[key];
+    for (const invalid of [undefined, null, "1"]) {
+      const usage = { ...buckets, [key]: invalid };
+      expect(parseClaudeCodeEvent(JSON.stringify({ ...success, usage }))).toMatchObject({ usage: { inputTokens: null, outputTokens: 1 } });
+    }
+    const usage = { ...buckets, [key]: undefined };
+    const raw = JSON.stringify({ type: "assistant", message: { id: "repeat", content: [], usage } });
+    const steps = [{ raw }, { raw }];
+    expect((await run({ steps, result: success }, { maximumTokens: limit })).failure).toBeNull();
+    expect((await run({ steps, result: success }, { maximumTokens: limit - 1 })).failure?.code).toBe(`NATIVE_HARNESS_TOKEN_LIMIT:${limit - 1}`);
+    expect((await run({ steps: [], result: { ...success, usage } }, { maximumTokens: limit - 1 })).failure?.code).toBe(`NATIVE_HARNESS_TOKEN_LIMIT:${limit - 1}`);
+  });
+
+  it.each([[2, 1, null], [3, 1, "NATIVE_HARNESS_TURN_LIMIT:2"], [2, 2, "NATIVE_HARNESS_TOKEN_LIMIT:10"]] as const)(
+    "checks final turns %i and output %i without adding the stream twice", async (turns, output, code) => {
+      const raw = JSON.stringify({ type: "assistant", message: { id: "one", content: [], usage: buckets } });
+      const result = { ...success, num_turns: turns, usage: { ...buckets, output_tokens: output } };
+      const { events, failure } = await run({ steps: [{ raw }], result }, { maximumTurns: 2, maximumTokens: 10 });
+      expect(failure?.code ?? null).toBe(code);
+      if (code === null) expect(events.at(-1)).toMatchObject({ type: "completed", turns, usage: { inputTokens: 9, outputTokens: output } });
+      else {
+        expect(failure?.observed.usage).toMatchObject({ inputTokens: 9, outputTokens: output });
+        expect(events.some(event => event.type === "completed")).toBe(false);
+      }
+    });
+
   it("translates a successful run into shared harness events with measured usage", async () => {
     const { events, failure, cwd } = await run({ steps: [{ tool: "Read", input: { file_path: "src/a.ts" } }, { write: "tests/a.test.ts", content: "test();\n" }] });
     expect(failure).toBeNull();

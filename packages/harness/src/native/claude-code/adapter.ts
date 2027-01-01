@@ -19,7 +19,7 @@ export interface NativeInvocation {
   readonly maximumTurns: number;
   readonly timeoutMs: number;
   readonly maximumOutputBytes: number;
-  /** Lower-bound streamed usage above which the process is stopped. */
+  /** Maximum known tokens in either the stream or the final report. */
   readonly maximumTokens: number;
   /** Exact relative paths write tools may target (the write lease). */
   readonly writablePaths: readonly string[];
@@ -63,7 +63,7 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
   private async *execute(node: HarnessNode, prompt: HarnessPrompt, tools: readonly string[], argv: readonly string[], policy: HarnessRunPolicy): AsyncGenerator<HarnessEvent> {
     const queue: HarnessEvent[] = []; let notify: (() => void) | null = null; let finished = false;
     const push = (event: HarnessEvent) => { queue.push(Object.freeze(event)); notify?.(); };
-    const state = { turn: -1, toolCalls: 0, messages: new Map<string, number>(), result: null as Extract<ClaudeCodeEvent, { kind: "result" }> | null };
+    const state = { streamedTokens: 0, turn: -1, toolCalls: 0, messages: new Map<string, number>(), result: null as Extract<ClaudeCodeEvent, { kind: "result" }> | null };
     const roots = [this.invocation.cwd, ...(this.invocation.cwdAliases ?? [])];
     const writable = new Set(this.invocation.writablePaths);
     const onLine = (line: string) => {
@@ -84,9 +84,11 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
         }
         if (event.usage !== null) {
           // Streamed per-message usage is only a lower bound; the result event carries the total.
-          state.messages.set(key, Math.max(state.messages.get(key) ?? 0, (event.usage.inputTokens ?? 0) + (event.usage.outputTokens ?? 0)));
-          const observed = [...state.messages.values()].reduce((sum, value) => sum + value, 0);
-          if (observed > this.invocation.maximumTokens) throw new Error(`NATIVE_HARNESS_TOKEN_LIMIT:${this.invocation.maximumTokens}`);
+          const previous = state.messages.get(key) ?? 0;
+          const known = Math.max(previous, event.knownTokens);
+          state.messages.set(key, known);
+          state.streamedTokens += known - previous;
+          if (state.streamedTokens > this.invocation.maximumTokens) throw new Error(`NATIVE_HARNESS_TOKEN_LIMIT:${this.invocation.maximumTokens}`);
           push({ type: "model_turn_completed", nodeId: node.id, turn: state.turn, usage: event.usage });
         }
         for (const use of event.toolUses) {
@@ -154,6 +156,9 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
     if (result.subtype === "error_max_turns") fail(`NATIVE_HARNESS_TURN_LIMIT:${this.invocation.maximumTurns}`);
     if (result.isError) fail(`NATIVE_HARNESS_EXECUTION_ERROR:${result.subtype}`);
     if (outcome.exitCode !== 0) fail(`NATIVE_HARNESS_CRASHED:${outcome.exitSignal ?? String(outcome.exitCode)}`);
+    // The result covers the same turns and tokens as the stream, including any missing messages.
+    if ((result.turns ?? 0) > this.invocation.maximumTurns) fail(`NATIVE_HARNESS_TURN_LIMIT:${this.invocation.maximumTurns}`);
+    if (Math.max(state.streamedTokens, result.knownTokens) > this.invocation.maximumTokens) fail(`NATIVE_HARNESS_TOKEN_LIMIT:${this.invocation.maximumTokens}`);
     yield Object.freeze({ type: "completed", nodeId: node.id, turns: result.turns ?? state.messages.size, text: result.text, refusal: null, usage, costUsd: result.costUsd });
   }
 }

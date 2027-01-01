@@ -187,6 +187,23 @@ describe("native Testing writer", () => {
     f.partitions.release(f.lease); await f.workspace.close();
   });
 
+  it("retains the reservation estimate for a missing cache bucket", async () => {
+    const f = await fixture({ steps: [], result: { type: "result", subtype: "success", is_error: false, result: JSON.stringify({ summary: "ok", limitations: [] }),
+      usage: { input_tokens: 10, cache_read_input_tokens: 2, output_tokens: 4 } } });
+    await f.invoke(f);
+    expect(await f.store.tokenBudgetBackend().load()).toMatchObject({ charged: native.maximumTokensPerRun });
+    expect((await budget(f)).reservations[0]?.usage).toMatchObject({ inputTokens: null, outputTokens: 4 });
+  });
+
+  it.each([[9, 1, "TURN_LIMIT:8"], [1, 50000, "TOKEN_LIMIT:50000"]] as const)("rejects edits after final turns %i and output %i exceed policy", async (turns, output, code) => {
+    const f = await fixture({ steps: [{ write: "session.test.ts", content: written }], result: { type: "result", subtype: "success", is_error: false, num_turns: turns,
+      result: JSON.stringify({ summary: "ok", limitations: [] }), usage: { input_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: output } } });
+    expect((await f.invoke(f)).limitations).toEqual([`native_harness_failure:NATIVE_HARNESS_${code}`]);
+    expect((await f.workspace.verificationInput(f.task.id)).writes).toEqual([]);
+    expect((await budget(f)).reservations[0]?.usage).toMatchObject({ inputTokens: 1, outputTokens: output });
+    expect((await traces(f))[0]).toMatchObject({ outcome: "error", tokenUsage: { inputTokens: 1, outputTokens: output } });
+  });
+
   it("charges unknown usage conservatively at the reserved estimate", async () => {
     const f = await fixture({ omitMessageUsage: true, steps: [{ write: "session.test.ts", content: written }], result: { type: "result", subtype: "success", is_error: false, result: "{\"summary\":\"ok\",\"limitations\":[]}" } });
     expect(await f.invoke(f)).toEqual({ summary: "ok", limitations: [] });
