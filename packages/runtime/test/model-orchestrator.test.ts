@@ -37,7 +37,7 @@ const SUGGESTED_QUESTIONS = [
 ] as const;
 afterEach(async () => { await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
 
-async function fixture(options: { secondFile?: boolean; supplements?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; threeIssues?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; emptyFirstReview?: boolean; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; clusteringFault?: "refusal" | "invalid" | "limit" | "provider"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; shortId?: "planner" | "plan-answers" | "restart"; planQuestion?: boolean; outlineOnly?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; beforeVerification?: () => Promise<void>; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; limitGroup?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; singleVote?: "accept" | "reject"; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two" | "resolved"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; placeRisk?: boolean; undecidedPlace?: string; invalidPlace?: string; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; answerLimit?: "fresh" | "recorded" | "singleton"; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" | "contradictory" } = {}) {
+async function fixture(options: { secondFile?: boolean; supplements?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; threeIssues?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; emptyFirstReview?: boolean; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; clusteringFault?: "refusal" | "invalid" | "limit" | "provider"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; shortId?: "planner" | "plan-answers" | "restart"; planQuestion?: boolean; outlineOnly?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; beforeVerification?: () => Promise<void>; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; limitGroup?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; singleVote?: "accept" | "reject"; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; issueCritique?: "linked" | "missing" | "explicit"; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two" | "resolved"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; placeRisk?: boolean; undecidedPlace?: string; invalidPlace?: string; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; answerLimit?: "fresh" | "recorded" | "singleton"; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" | "contradictory" } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "arbitra-model-run-")); directories.push(directory);
   const manyIssues = options.largePeerContext === true || options.largePlannerContext === true;
   // A cited line that names a function another file defines: the question is handed that definition.
@@ -114,6 +114,7 @@ async function fixture(options: { secondFile?: boolean; supplements?: boolean; r
   // What the other vendor is asked about the plan's questions.
   const answerCheckInputs: { questions: { questionId: string; question: string; options: { label: string; answer: string }[]; dependingTaskIds: string[] }[] }[] = [];
   const criticIssueIds: string[][] = [];
+  const critiqueInputs: { tasks: { id: string }[]; validation: { id: string }[] }[] = [];
   const verificationFlight = { now: 0, most: 0 };
   let mergedListedPair: readonly [string, string] | undefined;
   const reviewInputs: { url: string; repair: boolean; input: { round: number; yourEarlierVotes?: { votes: Record<string, { vote: string; citedEvidenceIds: string[] }> } } }[] = [];
@@ -331,8 +332,10 @@ async function fixture(options: { secondFile?: boolean; supplements?: boolean; r
       const input = JSON.parse(user) as { canonicalIssues: { candidateId: string }[]; premiseReport: unknown };
       plannerContexts.push((JSON.parse(user) as { projectContext: (typeof plannerContexts)[number] }).projectContext);
       const acceptedIssueIds = input.canonicalIssues.map(({ candidateId }) => candidateId);
+      const extra = options.issueCritique === undefined ? [] : [{ id: "VAL-002", assertion: "No unchecked null", evidence: ["test null"] }];
       output = { ...planTemplate, acceptedIssueIds, tasks: planTemplate.tasks.map((task) => ({ ...task, addresses: { ...task.addresses, issues: acceptedIssueIds } })),
-        traceability: { ...planTemplate.traceability, issueToValidation: acceptedIssueIds.map((issueId) => ({ issueId, validationIds: ["VAL-001"] })) }, premiseReport: input.premiseReport,
+        validationContract: { ...planTemplate.validationContract, validation: [...planTemplate.validationContract.validation, ...extra] },
+        traceability: { ...planTemplate.traceability, issueToValidation: acceptedIssueIds.map((issueId) => ({ issueId, validationIds: ["VAL-001", ...extra.map(entry => entry.id)] })) }, premiseReport: input.premiseReport,
         ...(options.planQuestion === true ? { unresolvedQuestions: [{ id: "Q-null", question: "Throw or default when the value is null?", blocking: true, blastRadius: "high" }] } : {}),
         ...(options.suggestedQuestions === true ? { unresolvedQuestions: SUGGESTED_QUESTIONS } : {}) };
       if (options.outlineOnly) {
@@ -385,7 +388,8 @@ async function fixture(options: { secondFile?: boolean; supplements?: boolean; r
       output = { plan: { ...input.originalPlan, title: "Revised plan", ...asked, ...(options.revision === "invalid_traceability" ? { acceptedIssueIds: [] } : {}) }, resolutions: options.revision === "missing_resolution" ? [] : input.blockingCritique.map(({ id }) => ({ critiqueItemId: id, resolution: "Added the requested validation" })) };
     } else if (system.startsWith("Decide whether the supplied blocking critique")) {
       requests.push({ stage: "critique-check", url: request.url });
-      const input = JSON.parse(user) as { critique: { summary: string }; tasks: { id: string }[] };
+      const input = JSON.parse(user) as (typeof critiqueInputs)[number];
+      critiqueInputs.push(input);
       expect(input.tasks.length).toBeGreaterThan(0);
       output = { verdict: options.critiqueVerdict ?? "HOLDS", reason: "Fixture check of the named task against the source" };
     } else if (system.startsWith("Answer each supplied open question")) {
@@ -406,7 +410,8 @@ async function fixture(options: { secondFile?: boolean; supplements?: boolean; r
       criticIssueIds.push(input.canonicalIssues.map(({ candidateId }) => candidateId));
       const taskId = input.plan.tasks[0]?.id ?? input.reviewScope?.globalIndex.tasks[0]?.id;
       const blocking = options.revision !== undefined && (input.plan.title !== "Revised plan" && !(input.plan.rolloutConcerns ?? []).includes("Revised plan") || options.revision === "still_blocking");
-      output = { summary: "Fixture critique", items: options.largeCriticContext === true || blocking ? [{ id: "local-1", category: "weak_verification", blocking, summary: "Fixture mapped feedback", taskIds: [taskId], issueIds: [] }] : [] };
+      output = { summary: "Fixture critique", items: options.largeCriticContext === true || blocking ? [{ id: "local-1", category: "weak_verification", blocking, summary: "Fixture mapped feedback", taskIds: options.issueCritique === "linked" || options.issueCritique === "missing" ? [] : [taskId],
+        issueIds: options.issueCritique === undefined ? [] : [input.canonicalIssues[0]?.candidateId] }] : [] };
     } else throw new Error("UNKNOWN_FIXTURE_STAGE");
     const asked = requests[at];
     if (options.shortId !== undefined && asked?.stage === (options.shortId === "restart" ? "planner" : options.shortId)) {
@@ -428,7 +433,7 @@ async function fixture(options: { secondFile?: boolean; supplements?: boolean; r
     return { status: 200, headers: {}, body: response };
   };
   const create = (testSandbox?: TestSandbox, providerOptions: ModelActivityOptions & { readonly factories?: Readonly<Record<string, TransportFactory>> } = {}, build?: string) => new Orchestrator({ repository: directory, stateDirectory: join(directory, ".runs"), providerOptions: { client: { send }, credential: () => "fixture-credential", ...providerOptions }, ...(testSandbox === undefined ? {} : { testSandbox }), ...(build === undefined ? {} : { build }) });
-  return { directory, create, config, requests, verificationInputs, answerCheckInputs, operatorAnswers, plannerContexts, plannerConstraints, plannerReads, reviewInputs, packedChecks, criticIssueIds, verificationFlight, mergedListedPair: () => mergedListedPair, failRevisionPatch: (value: boolean) => { failRevisionPatch = value; }, failExpansion: (value: boolean) => { failExpansion = value; }, failCritic: (value: boolean) => { failCritic = value; }, quotaCritic: (until: string) => { quotaUntil = until; }, quotaDiscovery: (auditorId: string | null) => { quotaDiscovery = auditorId; }, quotaWhen: (when: typeof quotaWhen) => { quotaWhen = when; }, failVerification: (value: boolean) => { failVerification = value; }, blockDiscovery: (callback: () => void) => { blockDiscovery = callback; } };
+  return { directory, create, config, requests, critiqueInputs, verificationInputs, answerCheckInputs, operatorAnswers, plannerContexts, plannerConstraints, plannerReads, reviewInputs, packedChecks, criticIssueIds, verificationFlight, mergedListedPair: () => mergedListedPair, failRevisionPatch: (value: boolean) => { failRevisionPatch = value; }, failExpansion: (value: boolean) => { failExpansion = value; }, failCritic: (value: boolean) => { failCritic = value; }, quotaCritic: (until: string) => { quotaUntil = until; }, quotaDiscovery: (auditorId: string | null) => { quotaDiscovery = auditorId; }, quotaWhen: (when: typeof quotaWhen) => { quotaWhen = when; }, failVerification: (value: boolean) => { failVerification = value; }, blockDiscovery: (callback: () => void) => { blockDiscovery = callback; } };
 }
 
 describe("composed model audits", () => {
@@ -3133,6 +3138,32 @@ describe("composed model audits", () => {
     // The critic read the issues the plan resolves, and those only.
     const plan = await read<{ acceptedIssueIds: string[] }>("plan-ir");
     expect(criticIssueIds).toEqual([plan.acceptedIssueIds]);
+  });
+
+  it.each(["linked", "missing", "explicit"] as const)("checks issue-only critique against mapped tasks and assertions: %s", async mode => {
+    const { create, config, requests, critiqueInputs } = await fixture({ issueCritique: mode, revision: "still_blocking", critiqueVerdict: "DOES_NOT_HOLD" });
+    (config.workflow["modelExecution"] as { roles: Record<string, string> }).roles["critiqueChecker"] = "auditor-b";
+    if (mode === "missing") {
+      // A new plan must pass traceability. Simulate a stale issue at the critique boundary.
+      const original = ModelAuditPipeline.prototype.critique;
+      const spy = vi.spyOn(ModelAuditPipeline.prototype, "critique").mockImplementation(function (this: ModelAuditPipeline, plan, issues, signal, phase) {
+        return original.call(this, plan, { ...issues, issues: issues.issues.map(issue => ({ ...issue, candidateId: "C-unmapped" })) }, signal, phase);
+      });
+      onTestFinished(() => { spy.mockRestore(); });
+    }
+    const core = create();
+    const run = await core.run(config);
+    expect(requests.filter(request => request.stage === "critique-check")).toHaveLength(mode === "missing" ? 0 : 1);
+    if (mode === "missing") {
+      const artifacts = await core.artifacts(run.runId);
+      const read = async (kind: string) => JSON.parse((await core.artifact(run.runId, artifacts.find(entry => entry.kind === kind)?.artifactId ?? "") as { content: string }).content);
+      expect(await read("critique-checks")).toMatchObject([{ verdict: "UNCLEAR", reason: expect.stringContaining("no task") }]);
+      expect(await read("critic-initial-feedback")).toMatchObject({ items: [{ blocking: true }] });
+    } else {
+      expect(critiqueInputs[0]?.tasks.map(task => task.id)).toEqual(["TASK-001"]);
+      expect(critiqueInputs[0]?.validation.map(entry => entry.id)).toEqual(mode === "linked" ? ["VAL-001", "VAL-002"] : ["VAL-001"]);
+      expect(run.state).toBe("COMPLETED");
+    }
   });
 
   it("checks each blocking critique with the critique checker and revises only for the items that hold", async () => {
