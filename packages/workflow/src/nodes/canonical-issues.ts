@@ -56,7 +56,9 @@ export function canonicaliseIssues(board: CanonicalisationBoard, verification: r
     const verified = verification?.outcome ?? null;
     const claim = verification?.claim ?? candidate.claim;
     if (verification?.sourceFindingIds !== undefined && (verification.sourceFindingIds.length === 0 || verification.sourceFindingIds.some((id) => !candidate.sourceFindingIds.includes(id)))) throw new Error(`CANONICAL_VERIFIED_FINDINGS_OUTSIDE_CANDIDATE:${candidate.candidateId}`);
-    const disposition: CanonicalDisposition = singleSource ? (verified === "CONFIRMED" ? "verified_single_source" : "single_source") : verified === "CONFIRMED" ? "accepted" : verified === "REJECTED" ? "rejected" : verified === "STILL_NEEDS_VERIFICATION" ? "needs_verification" : consensus.outcome;
+    const disposition: CanonicalDisposition = verified === "REJECTED" ? "rejected"
+      : singleSource ? (verified === "CONFIRMED" ? "verified_single_source" : "single_source")
+      : verified === "CONFIRMED" ? "accepted" : verified === "STILL_NEEDS_VERIFICATION" ? "needs_verification" : consensus.outcome;
     return Object.freeze({
       candidateId: candidate.candidateId,
       claim: Object.freeze({ trust: "untrusted_data" as const, title: claim.title, description: claim.description }),

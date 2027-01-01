@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { ModelActivityTraceRecord } from "@arbitra/persistence/trace.js";
-import type { CanonicalIssueSet } from "@arbitra/workflow/nodes/canonical-issues.js";
+import { planEvidence } from "../src/plan-evidence.js";
+import { issueVerdict } from "../src/short-summary.js";
+import { canonicaliseIssues, type CanonicalIssueSet } from "@arbitra/workflow/nodes/canonical-issues.js";
 import { confirmedYield } from "../src/confirmed-yield.js";
 
 type Issue = CanonicalIssueSet["issues"][number];
@@ -13,6 +15,21 @@ const trace = (nodeId: string, inputTokens: number, outputTokens: number) => ({ 
 const models = { "auditor-a": { modelId: "claude-opus-5-5" }, "auditor-b": { modelId: "gpt-6.1-sol" }, "auditor-c": { modelId: "gemini-3.8-flash-high" } };
 
 describe("what a run confirmed against the source", () => {
+  it("counts a single-auditor rejection exactly once in yield, evidence and verdict", () => {
+    const candidateId = "C-1";
+    const canonical = canonicaliseIssues({
+      candidates: { [candidateId]: { candidateId, claim: { title: "Missing guard", description: "A guard may be missing." },
+        sourceFindingIds: ["auditor-a/scope-1/x"], severity: "high", blocker: false, counterEvidence: [] } },
+      consensus: { auditorCount: 1, candidates: [{ candidateId, outcome: "single_source", reviewDenominator: 1, supportCount: 1, dissent: [],
+        coverage: { reviewedBy: ["auditor-a"], missingReviewers: [] }, reason: "One auditor" }] },
+    }, [{ candidateId, outcome: "REJECTED", reason: "Guard present" }],
+    { securityCoverage: { degraded: false, reason: null }, suppressionCandidates: [], unexaminedSurfaces: [], limitations: [] });
+    const counts = { confirmed: 0, rejected: 1, unsettled: 0, notChecked: 0 };
+    expect.soft(confirmedYield(canonical, models, [])).toMatchObject(counts);
+    expect.soft(planEvidence({ executor: "models" }, canonical, 0).issues).toMatchObject(counts);
+    expect(canonical.issues.map(issueVerdict)).toEqual(["rejected"]);
+  });
+
   it("counts only verifier-confirmed issues as confirmed and prices them in recorded tokens", () => {
     const result = confirmedYield(set([
       issue("i1", ["auditor-a/scope-1/x", "auditor-b/scope-2/y"], "accepted", "CONFIRMED", "high"),

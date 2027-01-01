@@ -39,12 +39,14 @@ describe("canonical issue projection", () => {
   it("plans a one-auditor issue that targeted verification confirmed, and says no second auditor checked it", () => {
     // Observed live: every single-auditor issue stayed single_source, so the plan addressed nothing.
     const one = (candidateId: string) => consensus({ candidateId, reviewDenominator: 1, supportCount: 1, dissent: [], coverage: { reviewedBy: ["auditor-a"], missingReviewers: [] } });
-    const artifact = canonicaliseIssues({ candidates: { "C-1": candidate(), "C-2": candidate("C-2"), "C-3": candidate("C-3") }, consensus: { auditorCount: 1, candidates: [one("C-1"), one("C-2"), one("C-3")] } },
-      [{ candidateId: "C-1", outcome: "CONFIRMED" }, { candidateId: "C-2", outcome: "REJECTED" }], coverage);
-    expect(artifact.issues.map(({ candidateId, disposition, singleSource, consensusClaim }) => [candidateId, disposition, singleSource, consensusClaim])).toEqual([["C-1", "verified_single_source", true, null], ["C-2", "single_source", true, null], ["C-3", "single_source", true, null]]);
+    const artifact = canonicaliseIssues({ candidates: { "C-1": candidate(), "C-2": candidate("C-2"), "C-3": candidate("C-3"), "C-4": candidate("C-4") }, consensus: { auditorCount: 1, candidates: [one("C-1"), one("C-2"), one("C-3"), one("C-4")] } },
+      [{ candidateId: "C-1", outcome: "CONFIRMED" }, { candidateId: "C-2", outcome: "REJECTED", reason: "Guard present" }, { candidateId: "C-4", outcome: "STILL_NEEDS_VERIFICATION" }], coverage);
+    expect(artifact.issues.map(({ candidateId, disposition, singleSource, consensusClaim }) => [candidateId, disposition, singleSource, consensusClaim])).toEqual([["C-1", "verified_single_source", true, null], ["C-2", "rejected", true, null], ["C-3", "single_source", true, null], ["C-4", "single_source", true, null]]);
     expect(artifact.issues.filter(isPlannable).map(({ candidateId }) => candidateId)).toEqual(["C-1"]);
     expect(artifact.limitations).toContain("single_source_issues_planned_without_second_auditor:1");
     expect(artifact.summary.acceptedCount).toBe(0);
+    expect(artifact.summary).toMatchObject({ rejectedCount: 1, singleSourceCount: 4 });
+    expect(artifact.issues[1]).toMatchObject({ verificationOutcome: "REJECTED", verificationReason: "Guard present" });
     const three = canonicaliseIssues({ candidates: { "C-1": candidate() }, consensus: { auditorCount: 3, candidates: [consensus({ outcome: "needs_verification" })] } }, [{ candidateId: "C-1", outcome: "CONFIRMED" }], coverage);
     expect(three.issues[0]?.disposition).toBe("accepted"); expect(three.limitations).toEqual([]);
   });
