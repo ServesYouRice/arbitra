@@ -235,13 +235,13 @@ export class RunStore {
     await writeFile(this.#created, JSON.stringify({ createdAt: new Date().toISOString() }), { encoding: "utf8", flag: "wx" });
   }
 
-  /** Replaces an existing run's context, atomically. Only a resume that raises the token limit or leaves a finder out does this (`Orchestrator.resume`). */
+  /** Replaces an existing run's context, atomically. Used by resume and automatic finder exclusion. */
   async replaceContext(context: StoredRunContext): Promise<void> {
     validateContext(context);
     if (await readOptional(this.#context) === null) throw new Error(`RUN_CONTEXT_ABSENT:${this.runId}`);
-    const temporary = `${this.#context}.${process.pid}.${Date.now()}.tmp`;
-    await writeFile(temporary, JSON.stringify(context, null, 2), { encoding: "utf8", flag: "wx" });
-    await rename(temporary, this.#context);
+    onceSequence += 1;
+    const temporary = `${this.#context}.${process.pid}.${Date.now()}.${onceSequence}.tmp`;
+    await writeAndReplace(this.#context, context, temporary, "wx");
   }
 
   async loadContext(): Promise<StoredRunContext> {
@@ -568,10 +568,23 @@ const RENAME_RETRY_CAP_MS = 250;
 
 /** Writes JSON to a temporary file and renames it into place, so a reader sees the old file or the new one, whole. */
 export async function atomicJson(path: string, value: unknown): Promise<void> {
-  const temporary = `${path}.tmp`;
-  const file = await open(temporary, "w");
-  try { await file.writeFile(JSON.stringify(value, null, 2), "utf8"); await file.sync(); }
-  finally { await file.close(); }
+  await writeAndReplace(path, value, `${path}.tmp`, "w");
+}
+
+async function writeAndReplace(path: string, value: unknown, temporary: string, flag: "w" | "wx"): Promise<void> {
+  const file = await open(temporary, flag);
+  try {
+    try { await file.writeFile(JSON.stringify(value, null, 2), "utf8"); await file.sync(); }
+    finally { await file.close(); }
+    await replaceWithRetry(temporary, path);
+  } catch (error) {
+    // Only an exclusively created temporary belongs to this writer alone.
+    if (flag === "wx") await unlink(temporary).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function replaceWithRetry(temporary: string, path: string): Promise<void> {
   for (let attempt = 0; ; attempt += 1) {
     try { await rename(temporary, path); return; }
     catch (error) {

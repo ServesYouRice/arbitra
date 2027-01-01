@@ -1,4 +1,4 @@
-import { appendFile, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -10,11 +10,16 @@ import { RunStore } from "../src/run-store.js";
 // sync after it fails. `indexReads` counts the reads of an artifact index, and while `refusedRenames` is above zero each
 // rename onto one is refused, as Windows refuses it while a reader or a virus scan holds the file open.
 // `indexBytes` counts what is written to a run's artifact index files, through any handle.
-const partial = vi.hoisted(() => ({ failingWrites: 0, failing: "write" as "write" | "sync", indexReads: 0, refusedRenames: 0, indexBytes: 0 }));
+const partial = vi.hoisted(() => ({ failingWrites: 0, failing: "write" as "write" | "sync", indexReads: 0, refusedRenames: 0, indexBytes: 0, contextLocks: 0, contextCode: "EPERM", synced: 0 }));
+vi.mock("node:timers/promises", async importOriginal => ({ ...await importOriginal<typeof import("node:timers/promises")>(), setTimeout: async () => undefined }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   const open = (async (...args: Parameters<typeof actual.open>) => {
     const handle = await actual.open(...args);
+    if (String(args[0]).includes("context.json.") && String(args[0]).endsWith(".tmp")) {
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => { await sync(); partial.synced += 1; };
+    }
     if (/[\\/]artifacts\.json/u.test(String(args[0]))) {
       if (args[1] === undefined || args[1] === "r") partial.indexReads += 1;
       return new Proxy(handle, { get(target, name) {
@@ -42,6 +47,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     return actual.readFile(...args);
   }) as typeof actual.readFile;
   const rename = (async (from: Parameters<typeof actual.rename>[0], to: Parameters<typeof actual.rename>[1]) => {
+    if (partial.contextLocks > 0 && String(to).endsWith("context.json")) {
+      partial.contextLocks -= 1;
+      throw Object.assign(new Error("locked context"), { code: partial.contextCode });
+    }
     if (partial.refusedRenames > 0 && String(to).endsWith("helper-actions.json")) {
       partial.refusedRenames -= 1;
       throw Object.assign(new Error(`EPERM: operation not permitted, rename '${String(from)}' -> '${String(to)}'`), { code: "EPERM" });
@@ -148,6 +157,25 @@ describe("run store paths", () => {
 
   it("accepts the generated run-id shape", () => {
     expect(new RunStore("state", "run-1234_abcd.test").runId).toBe("run-1234_abcd.test");
+  });
+
+  it.each(["EPERM", "EACCES", "EBUSY", "permanent"])("syncs context replacement and handles a %s lock", async code => {
+    const directory = await mkdtemp(join(tmpdir(), "arbitra-context-"));
+    try {
+      const store = new RunStore(directory, "run-context");
+      const initial = { repository: directory, repositoryDigest: "a".repeat(64), scope: { kind: "repository" as const }, consensusPolicy: "minimal" as const, maximumRounds: 1, criticEnabled: false };
+      const next = { ...initial, leftOutFinders: ["auditor-c"] };
+      await store.saveContext(initial);
+      partial.contextLocks = code === "permanent" ? 100 : 1;
+      partial.contextCode = code === "permanent" ? "EPERM" : code;
+      partial.synced = 0;
+      if (code === "permanent") await expect(store.replaceContext(next)).rejects.toThrow("locked context");
+      else await store.replaceContext(next);
+      expect(await readFile(join(store.directory, "context.json"), "utf8")).toBe(JSON.stringify(code === "permanent" ? initial : next, null, 2));
+      expect((await readdir(store.directory)).filter(name => name.endsWith(".tmp"))).toEqual([]);
+      expect(partial.synced).toBe(1);
+      expect(partial.contextLocks).toBe(code === "permanent" ? 50 : 0);
+    } finally { partial.contextLocks = 0; await rm(directory, { recursive: true, force: true }); }
   });
 
   it("round-trips and validates the repository and consensus context needed for resume", async () => {

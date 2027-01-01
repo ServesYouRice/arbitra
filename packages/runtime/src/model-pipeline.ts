@@ -1719,10 +1719,10 @@ export class ModelAuditPipeline {
       if (this.#leftOut.has(auditorId)) return this.#leftOutWords.get(auditorId) ?? `${auditorId} was left out`;
       if (!this.#mayLeaveOut(auditorId)) return null;
       const words = limitedWords(this.config, auditorId, await this.#optional.limited(auditorId, error));
-      this.#leftOut.add(auditorId); this.#leftOutWords.set(auditorId, words);
-      this.#activities.leaveOut(auditorId);
       const stored = await this.context.store.loadContext();
       await this.context.store.replaceContext({ ...stored, leftOutFinders: [...new Set([...stored.leftOutFinders ?? [], auditorId])].sort() });
+      this.#leftOut.add(auditorId); this.#leftOutWords.set(auditorId, words);
+      this.#activities.leaveOut(auditorId);
       await this.#optional.moved("finder", auditorId, null, words);
       return words;
     });

@@ -1,3 +1,4 @@
+import { ModelAuditPipeline } from "../src/model-pipeline.js";
 import { secondOpinionProfile } from "../src/audit-roles.js";
 import { configurationDiagnostics } from "../src/preflight.js";
 import { RunStore } from "../src/run-store.js";
@@ -733,6 +734,32 @@ describe("composed model audits", () => {
     expect(await read("critic-feedback")).toEqual({ summary: `critic skipped: ${why}`, items: [] });
     expect((await core.gate(result.runId)).reasons).toContain("degraded_critic_coverage");
     expect(events.filter(({ t }) => t === "optional_step_limited")).toMatchObject([{ step: "critic", from: "auditor-c", to: null, resetsAt: "2099-01-01T00:00:00.000Z", detail: why }]);
+  });
+
+  it("retries finder exclusion on the same pipeline after a failed context save", async () => {
+    const { directory, create, config, quotaDiscovery } = await fixture();
+    const execution = config.workflow["modelExecution"] as { roles: Record<string, string> };
+    execution.roles = { ...execution.roles, critic: "auditor-a" };
+    quotaDiscovery("auditor-c");
+    const save = vi.spyOn(RunStore.prototype, "replaceContext").mockRejectedValueOnce(new Error("context locked"));
+    const exclude = vi.spyOn(ModelHarness.prototype, "leaveOut");
+    const original = ModelAuditPipeline.prototype.discover;
+    let excludedBeforeRetry: number | undefined;
+    const discovery = vi.spyOn(ModelAuditPipeline.prototype, "discover").mockImplementation(async function (this: ModelAuditPipeline, id, signal) {
+      try { return await original.call(this, id, signal); }
+      catch (error) {
+        if (id !== "auditor-c" || !(error instanceof Error) || error.message !== "context locked") throw error;
+        excludedBeforeRetry = exclude.mock.calls.length;
+        return original.call(this, id, signal);
+      }
+    });
+    onTestFinished(() => { discovery.mockRestore(); exclude.mockRestore(); save.mockRestore(); });
+    const result = await create().run(config);
+    expect(result.state).toBe("COMPLETED");
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(excludedBeforeRetry).toBe(0);
+    expect(exclude).toHaveBeenCalledExactlyOnceWith("auditor-c");
+    expect((await new RunStore(join(directory, ".runs", "runs"), result.runId).loadContext()).leftOutFinders).toEqual(["auditor-c"]);
   });
 
   it("goes on without a finder whose allowance is out for days, its unanswered units gaps made without a call", async () => {
