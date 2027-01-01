@@ -15,10 +15,15 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const [source, output, variant, perSectionText = "13", ...rest] = process.argv.slice(2);
-if (source === undefined || output === undefined || !["whole", "sections"].includes(variant ?? "")) {
-  process.stderr.write("usage: plan.mjs <stored run directory> <output directory> <whole|sections> [issuesPerSection] [--limits <contextTokens>:<maxOutputTokens>]\n"); process.exit(2);
+import { parseArguments } from "./arguments.mjs";
+
+let options;
+try { options = parseArguments(process.argv.slice(2)); }
+catch (error) {
+  process.stderr.write(`${error.message}\n`);
+  process.exit(2);
 }
+const { source, output, variant, issuesPerSection, limits } = options;
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const load = (path) => import(pathToFileURL(join(root, path)).href);
 const { RunStore } = await load("packages/runtime/dist/src/run-store.js");
@@ -32,13 +37,12 @@ const stage = (kind) => { const found = list.filter((entry) => entry.kind === ki
 const config = structuredClone(context.modelConfiguration);
 const execution = config.workflow.modelExecution;
 const planner = execution.roles.planner;
-const limits = rest[0] === "--limits" ? rest[1]?.split(":").map(Number) : undefined;
 if (limits !== undefined) {
   const [contextTokens, maxOutputTokens] = limits;
   config.models[planner] = { ...config.models[planner], limits: { ...config.models[planner].limits, contextTokens, maxOutputTokens } };
   execution.maximumOutputTokens = Math.max(execution.maximumOutputTokens, maxOutputTokens);
 }
-if (variant === "sections") execution.planSections = { issuesPerSection: Number(perSectionText) }; else delete execution.planSections;
+if (variant === "sections") execution.planSections = { issuesPerSection }; else delete execution.planSections;
 
 const runId = `run-${randomUUID()}`;
 mkdirSync(output, { recursive: true });
