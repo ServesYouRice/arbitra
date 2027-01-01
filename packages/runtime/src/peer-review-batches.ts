@@ -14,6 +14,23 @@ export function segmentText(text: string, segment: Pick<PeerReviewSegment, "inde
   return text.slice(segment.index * size, (segment.index + 1) * size);
 }
 
+/** Look up only pairs within the proposed batch, retaining the original durable request order. */
+export function crossBatchPairs(primary: readonly (readonly string[])[]) {
+  const key = (left: string, right: string) => JSON.stringify([left, right]);
+  const pending = new Map<string, { pair: readonly [string, string]; index: number }>();
+  for (let a = 0; a < primary.length; a += 1) for (const right of primary.slice(a + 1)) for (const leftId of primary[a] ?? []) for (const rightId of right) pending.set(key(leftId, rightId), { pair: [leftId, rightId], index: pending.size });
+  const covered = (members: ReadonlySet<string>) => {
+    const hits = [];
+    for (const left of members) for (const right of members) {
+      if (left === right) continue;
+      const hit = pending.get(key(left, right));
+      if (hit !== undefined) hits.push(hit);
+    }
+    return hits.sort((a, b) => a.index - b.index).map(({ pair }) => pair);
+  };
+  return { pending, key, covered };
+}
+
 /** Partition full reviews, then cover every pair separated by the partition.
  * Pair checks only propose merges, so they cannot duplicate candidate votes. Pairs are packed
  * into as few calls as fit, as the critic packs its own. Observed live (P20 pilot): one pair per
@@ -25,18 +42,14 @@ export async function peerReviewBatches(candidateIds: readonly string[], fits: (
   // Observed live (P20 pilot): 18 of a round's 25 calls were these checks, and the round applied one merge.
   if (!mergeChecks) return result;
   const rank = new Map(candidateIds.map((id, position) => [id, position]));
-  const key = (left: string, right: string) => JSON.stringify([left, right]);
-  const pending = new Map<string, readonly [string, string]>();
-  for (let a = 0; a < primary.length; a += 1) for (const right of primary.slice(a + 1)) for (const leftId of primary[a] ?? []) for (const rightId of right) pending.set(key(leftId, rightId), [leftId, rightId]);
-  const covered = (members: ReadonlySet<string>) => [...pending.values()].filter(([left, right]) => members.has(left) && members.has(right));
+  const { pending, key, covered } = crossBatchPairs(primary);
   // A check of one pair keeps its earlier shape, so its durable identity is unchanged.
-  const packed = (members: ReadonlySet<string>): PeerReviewBatch => {
-    const pairs = covered(members); const [only] = pairs;
+  const packed = (members: ReadonlySet<string>, pairs = covered(members)): PeerReviewBatch => {
+    const [only] = pairs;
     return pairs.length === 1 && only !== undefined ? { kind: "merge_check", candidateIds: only } : { kind: "merge_check", candidateIds: [...members].sort((a, b) => (rank.get(a) ?? 0) - (rank.get(b) ?? 0)), pairs };
   };
-  while (pending.size > 0) {
-    const [first] = pending.values(); if (first === undefined) break;
-    const [leftId, rightId] = first;
+  // A single live iterator skips deleted entries without restarting at the beginning.
+  for (const { pair: [leftId, rightId] } of pending.values()) {
     if (!await fits({ kind: "merge_check", candidateIds: [leftId, rightId] })) {
       const segmented = await segmentedPair(leftId, rightId, fits);
       if (segmented === null) throw new Error(`PEER_PAIR_CONTEXT_LIMIT_EXCEEDED:${leftId}:${rightId}`);
@@ -56,8 +69,9 @@ export async function peerReviewBatches(candidateIds: readonly string[], fits: (
       tried.add(best);
       if (await fits(packed(new Set([...members, best])))) members.add(best);
     }
-    result.push(packed(members));
-    for (const [left, right] of covered(members)) pending.delete(key(left, right));
+    const pairs = covered(members);
+    result.push(packed(members, pairs));
+    for (const [left, right] of pairs) pending.delete(key(left, right));
   }
   return result;
 }

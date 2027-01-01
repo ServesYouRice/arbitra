@@ -1,6 +1,6 @@
 import type { PlanIR } from "@arbitra/schemas/plan.js";
 import type { CanonicalIssueSet } from "@arbitra/workflow/nodes/canonical-issues.js";
-import { reviewPartition, segmentedPair, segmentText, type PeerReviewSegment } from "./peer-review-batches.js";
+import { crossBatchPairs, reviewPartition, segmentedPair, segmentText, type PeerReviewSegment } from "./peer-review-batches.js";
 import { planNotes, REASONING_LEFT_OUT } from "./plan-notes.js";
 import type { StructuredCritique } from "@arbitra/workflow/nodes/critic/node.js";
 import type { RevisionResolution } from "@arbitra/workflow/nodes/revision.js";
@@ -99,17 +99,13 @@ export async function criticContextParts(plan: PlanIR, issues: CanonicalIssueSet
   // Cover every cross-batch pair. A critique has no one-operation-per-call limit, so pairs are
   // packed into as few calls as fit (observed live: 152 one-pair checks for one revised plan).
   const rank = new Map(records.map((id, position) => [id, position]));
-  const key = (left: string, right: string) => JSON.stringify([left, right]);
-  const pending = new Map<string, readonly [string, string]>();
-  for (let a = 0; a < primary.length; a += 1) for (const right of primary.slice(a + 1)) for (const leftId of primary[a] ?? []) for (const rightId of right) pending.set(key(leftId, rightId), [leftId, rightId]);
-  const covered = (members: ReadonlySet<string>) => [...pending.values()].filter(([left, right]) => members.has(left) && members.has(right));
-  const packed = (members: ReadonlySet<string>): CriticContextPart => {
-    const pairs = covered(members); const [only] = pairs;
+  const { pending, key, covered } = crossBatchPairs(primary);
+  const packed = (members: ReadonlySet<string>, pairs = covered(members)): CriticContextPart => {
+    const [only] = pairs;
     return pairs.length === 1 && only !== undefined ? part(only, "pair_check") : part([...members].sort((a, b) => (rank.get(a) ?? 0) - (rank.get(b) ?? 0)), "pair_check", undefined, pairs);
   };
-  while (pending.size > 0) {
-    const [first] = pending.values(); if (first === undefined) break;
-    const [leftId, rightId] = first;
+  // A single live iterator skips deleted entries without restarting at the beginning.
+  for (const { pair: [leftId, rightId] } of pending.values()) {
     if (!await fits(part([leftId, rightId], "pair_check"))) {
       const segmented = await segmentedPair(leftId, rightId, (batch) => fits(part(batch.candidateIds, "pair_check", batch.segment)));
       if (segmented === null) throw new Error(`PEER_PAIR_CONTEXT_LIMIT_EXCEEDED:${leftId}:${rightId}`);
@@ -128,8 +124,9 @@ export async function criticContextParts(plan: PlanIR, issues: CanonicalIssueSet
       tried.add(best);
       if (await fits(packed(new Set([...members, best])))) members.add(best);
     }
-    parts.push(packed(members));
-    for (const [left, right] of covered(members)) pending.delete(key(left, right));
+    const pairs = covered(members);
+    parts.push(packed(members, pairs));
+    for (const [left, right] of pairs) pending.delete(key(left, right));
   }
   return parts;
 }

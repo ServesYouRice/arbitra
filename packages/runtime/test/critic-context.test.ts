@@ -1,7 +1,8 @@
+import { peerReviewBatches, reviewPartition, segmentedPair, type PeerReviewBatch } from "../src/peer-review-batches.js";
 import { readFile } from "node:fs/promises";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { planIRSchema, type PlanIR } from "@arbitra/schemas/plan.js";
-import { criticContextParts, criticPartIdentity } from "../src/critic-context.js";
+import { type CriticContextPart, criticContextParts, criticPartIdentity } from "../src/critic-context.js";
 
 async function plan() {
   const original = planIRSchema.parse(JSON.parse(await readFile(new URL("../../schemas/test/golden/plan-ir.valid.json", import.meta.url), "utf8")));
@@ -111,5 +112,100 @@ describe("critic context partitioning", () => {
 
   it("fails explicitly when required global context cannot fit", async () => {
     await expect(criticContextParts(await plan(), [], [], async () => false)).rejects.toThrow("CONTEXT_LIMIT_EXCEEDED");
+  });
+});
+
+// The original scan-based packer is the ordering oracle for both sets of durable requests.
+async function referenceBatches(candidateIds: readonly string[], fits: (batch: PeerReviewBatch) => Promise<boolean>, maximumCandidates = 20, maximumPackedCandidates = maximumCandidates, admits?: (batch: PeerReviewBatch) => Promise<boolean>, mergeChecks = true): Promise<readonly PeerReviewBatch[]> {
+  const primary = await reviewPartition(candidateIds, (ids) => fits({ kind: "review", candidateIds: ids }), maximumCandidates, admits === undefined ? undefined : (ids) => admits({ kind: "review", candidateIds: ids }));
+  const result: PeerReviewBatch[] = primary.map((ids): PeerReviewBatch => ({ kind: "review", candidateIds: ids }));
+  // Without merge checks a reviewer still merges within a batch; candidates of different batches are not compared.
+  // Observed live (P20 pilot): 18 of a round's 25 calls were these checks, and the round applied one merge.
+  if (!mergeChecks) return result;
+  const rank = new Map(candidateIds.map((id, position) => [id, position]));
+  const key = (left: string, right: string) => JSON.stringify([left, right]);
+  const pending = new Map<string, readonly [string, string]>();
+  for (let a = 0; a < primary.length; a += 1) for (const right of primary.slice(a + 1)) for (const leftId of primary[a] ?? []) for (const rightId of right) pending.set(key(leftId, rightId), [leftId, rightId]);
+  const covered = (members: ReadonlySet<string>) => [...pending.values()].filter(([left, right]) => members.has(left) && members.has(right));
+  // A check of one pair keeps its earlier shape, so its durable identity is unchanged.
+  const packed = (members: ReadonlySet<string>): PeerReviewBatch => {
+    const pairs = covered(members); const [only] = pairs;
+    return pairs.length === 1 && only !== undefined ? { kind: "merge_check", candidateIds: only } : { kind: "merge_check", candidateIds: [...members].sort((a, b) => (rank.get(a) ?? 0) - (rank.get(b) ?? 0)), pairs };
+  };
+  while (pending.size > 0) {
+    const [first] = pending.values(); if (first === undefined) break;
+    const [leftId, rightId] = first;
+    if (!await fits({ kind: "merge_check", candidateIds: [leftId, rightId] })) {
+      const segmented = await segmentedPair(leftId, rightId, fits);
+      if (segmented === null) throw new Error(`PEER_PAIR_CONTEXT_LIMIT_EXCEEDED:${leftId}:${rightId}`);
+      result.push(...segmented);
+      pending.delete(key(leftId, rightId)); continue;
+    }
+    // Grow the call by the candidate that adds the most uncovered pairs, while the call still fits.
+    const members = new Set([leftId, rightId]); const tried = new Set<string>();
+    while (members.size < Math.max(2, maximumPackedCandidates)) {
+      let best: string | undefined; let bestGain = 0;
+      for (const id of candidateIds) {
+        if (members.has(id) || tried.has(id)) continue;
+        const gain = [...members].filter((member) => pending.has(key(id, member)) || pending.has(key(member, id))).length;
+        if (gain > bestGain) { best = id; bestGain = gain; }
+      }
+      if (best === undefined) break;
+      tried.add(best);
+      if (await fits(packed(new Set([...members, best])))) members.add(best);
+    }
+    result.push(packed(members));
+    for (const [left, right] of covered(members)) pending.delete(key(left, right));
+  }
+  return result;
+}
+
+function asBatch({ kind, recordIds, pairs, segment }: CriticContextPart): PeerReviewBatch {
+  return { kind: kind === "review" ? "review" : "merge_check", candidateIds: recordIds,
+    ...(pairs === undefined ? {} : { pairs }), ...(segment === undefined ? {} : { segment }) };
+}
+
+describe("cross-batch pair order", () => {
+  it.each([[4, 2, 1], [7, 4, 2], [9, 6, 3], [6, 3, 0]] as const)("matches the scan for %i records, limit %i and fit %i", async (count, limit, fit) => {
+    const original = await plan();
+    const [task] = original.tasks; if (task === undefined) throw new Error("FIXTURE_TASK_ABSENT");
+    const tasks = Array.from({ length: count - 1 }, (_, index) => ({ ...task, id: `TASK-00${index + 1}` }));
+    const ids = [...tasks.map(({ id }) => `task:${id}`), "validation:VAL-001"];
+    const probes: PeerReviewBatch[][] = [[], [], []];
+    const check = (index: number) => async (batch: PeerReviewBatch) => {
+      probes[index]?.push(batch);
+      return batch.kind === "review" ? batch.candidateIds.length <= Math.max(1, fit)
+        : fit === 0 ? batch.segment !== undefined : batch.candidateIds.length <= fit + 2;
+    };
+    const expected = await referenceBatches(ids, check(0), limit);
+    expect(await peerReviewBatches(ids, check(1), limit)).toEqual(expected);
+    const parts = await criticContextParts({ ...original, tasks }, [], [], part => check(2)(asBatch(part)), null, limit);
+    expect(parts.map(asBatch)).toEqual(expected);
+    expect(probes[1]).toEqual(probes[0]);
+    expect(probes[2]).toEqual(probes[0]);
+  });
+
+  it.each(["critic", "peer"])("bounds pending pair inspections at limit two for %s", async (kind) => {
+    const original = await plan();
+    const [task] = original.tasks; if (task === undefined) throw new Error("FIXTURE_TASK_ABSENT");
+    const tasks = Array.from({ length: 15 }, (_, index) => ({ ...task, id: `TASK-${index}` }));
+    const ids = [...tasks.map(({ id }) => `task:${id}`), "validation:VAL-001"];
+    const lastKey = JSON.stringify(ids.slice(-2));
+    let inspected = 0;
+    const values = Map.prototype.values;
+    const spy = vi.spyOn(Map.prototype, "values").mockImplementation(function (this: Map<unknown, unknown>) {
+      const iterator = values.call(this);
+      if (this.has(lastKey)) {
+        const next = iterator.next.bind(iterator);
+        iterator.next = () => { inspected += 1; return next(); };
+      }
+      return iterator;
+    });
+    try {
+      if (kind === "critic") await criticContextParts({ ...original, tasks }, [], [], async part => part.kind !== "review" || part.recordIds.length === 1, null, 2);
+      else await peerReviewBatches(ids, async batch => batch.kind !== "review" || batch.candidateIds.length === 1, 2);
+    } finally { spy.mockRestore(); }
+    expect(inspected).toBeGreaterThan(0);
+    expect(inspected).toBeLessThanOrEqual(ids.length * (ids.length - 1));
   });
 });
