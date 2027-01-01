@@ -149,7 +149,7 @@ export class RunApi {
   list(): Promise<readonly RunListItem[]> { return this.request("/runs"); }
   overview(runId: string): Promise<RunOverview> { return this.request(`/runs/${encodeURIComponent(runId)}/overview`); }
   /** What the run has done so far, read from its records: the watch line's data. */
-  progress(runId: string): Promise<RunProgress> { return this.request(`/runs/${encodeURIComponent(runId)}/progress`); }
+  progress(runId: string, signal?: AbortSignal): Promise<RunProgress> { return this.request(`/runs/${encodeURIComponent(runId)}/progress`, signal ? { signal } : {}); }
   /** Where this run's plan was saved in its project, newest first. */
   savedPlans(runId: string): Promise<{ readonly saved: readonly SavedPlan[] }> { return this.request(`/handoff/runs/${encodeURIComponent(runId)}`); }
   /** Writes the plan into the project as prompts, on the operator's request only; a run never writes to it. */
@@ -437,13 +437,44 @@ export function useLoaded<T>(key: string | null, load: () => Promise<T>, refresh
  * run), every few seconds: discovery records parts for an hour between two events.
  */
 export function useProgress(api: RunApi, runId: string, refreshKey: unknown, poll: boolean): Loaded<RunProgress> {
-  const [tick, setTick] = useState(0);
+  const [state, setState] = useState<Loaded<RunProgress> & { runId: string } | null>(null);
+  const request = useRef<(event: boolean) => void>(() => {});
+  useEffect(() => {
+    let pending: AbortController | undefined;
+    let timeout: ReturnType<typeof setTimeout>;
+    let trailing = false;
+    function read(event: boolean): void {
+      if (pending) { if (event) trailing = true; return; }
+      const controller = new AbortController();
+      pending = controller;
+      setState((old) => ({ runId, value: old?.runId === runId ? old.value : null, loading: true, error: null }));
+      function settle(value: RunProgress | null, error: string | null): void {
+        if (pending !== controller) return;
+        clearTimeout(timeout);
+        pending = undefined;
+        setState((old) => ({ runId, value: value ?? old?.value ?? null, loading: false, error }));
+        if (trailing) { trailing = false; read(false); }
+      }
+      // A transport can ignore cancellation. Release the slot even if its promise never settles.
+      timeout = setTimeout(() => {
+        controller.abort();
+        settle(null, "Progress request timed out");
+      }, 6 * PROGRESS_POLL_MS);
+      void api.progress(runId, controller.signal).then(
+        (value) => settle(value, null),
+        (cause: unknown) => settle(null, cause instanceof Error ? cause.message : String(cause)),
+      );
+    }
+    request.current = read;
+    return () => { clearTimeout(timeout); pending?.abort(); pending = undefined; };
+  }, [api, runId]);
+  useEffect(() => { request.current(true); }, [api, runId, refreshKey]);
   useEffect(() => {
     if (!poll) return;
-    const timer = setInterval(() => setTick((value) => value + 1), PROGRESS_POLL_MS);
+    const timer = setInterval(() => request.current(false), PROGRESS_POLL_MS);
     return () => clearInterval(timer);
   }, [poll]);
-  return useLoaded(`progress:${runId}`, () => api.progress(runId), `${String(refreshKey)}:${tick}`);
+  return state?.runId === runId ? state : { value: null, error: null, loading: true };
 }
 
 /** The current time, moved on every `interval` while `running`, so an elapsed time on screen counts on. */
