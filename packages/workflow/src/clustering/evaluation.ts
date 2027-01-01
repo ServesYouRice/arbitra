@@ -174,7 +174,13 @@ export async function evaluateEmbeddingClustering(loaded: LoadedClusteringCorpus
   for (const { run } of runs) {
     const label = new Map(run.findings.map(({ groundTruthId, finding }) => [finding.sourceFindingId, groundTruthId])); const embedded = results.embeddingEscalation.get(run.runId);
     e1Calls += embedded?.metrics.semanticClusteringCalls ?? 0; oracleCalls += results.oracleEscalation.get(run.runId)?.metrics.semanticClusteringCalls ?? 0;
-    for (const [index, pair] of deterministicOf(run.runId).ambiguousPairs.entries()) ambiguousPairs.push(Object.freeze({ runId: run.runId, leftId: pair.leftId, rightId: pair.rightId, signals: pair.signals, structuralScore: pair.score, cosine: round(similarity(vectorsOf(run.runId), pair.leftId, pair.rightId)), sameLabel: label.get(pair.leftId) === label.get(pair.rightId), escalated: index < maximum, e1Merged: embedded?.ambiguousPairs.find(({ leftId, rightId }) => leftId === pair.leftId && rightId === pair.rightId)?.relationship === "same_root_cause" }));
+    // A pair can be skipped before the limit, or classified positively without a compatible union.
+    const merged = new Set(embedded?.operations.flatMap(operation => operation.type === "merge" && operation.reason === "semantic" ? [JSON.stringify(operation.sourceFindingIds)] : []));
+    for (const pair of embedded?.ambiguousPairs ?? []) ambiguousPairs.push(Object.freeze({
+      runId: run.runId, leftId: pair.leftId, rightId: pair.rightId, signals: pair.signals, structuralScore: pair.score,
+      cosine: round(similarity(vectorsOf(run.runId), pair.leftId, pair.rightId)), sameLabel: label.get(pair.leftId) === label.get(pair.rightId),
+      escalated: pair.relationship !== null, e1Merged: merged.has(JSON.stringify([pair.leftId, pair.rightId])),
+    }));
   }
   const labelCounts = runs.flatMap(({ run }) => { const counts = new Map<string, number>(); for (const { groundTruthId } of run.findings) counts.set(groundTruthId, (counts.get(groundTruthId) ?? 0) + 1); return [...counts.values()]; });
   return Object.freeze({

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { deterministicClusteringStrategy } from "../../src/clustering/deterministic.js";
-import { cluster, MAXIMUM_LIKELY_PAIRS, MAXIMUM_SAME_ANSWER_PAIRS, recordSplit } from "../../src/clustering/escalate.js";
+import { type SemanticClusteringPair, cluster, MAXIMUM_LIKELY_PAIRS, MAXIMUM_SAME_ANSWER_PAIRS, recordSplit } from "../../src/clustering/escalate.js";
 import type { ClusteringStrategy, ClusterRelationship, ValidatedClusterInput } from "../../src/clustering/types.js";
 
 function input(id: string, changes: Partial<ValidatedClusterInput["finding"]> = {}): ValidatedClusterInput { const auditorId = id.split("/")[0]; if (auditorId === undefined) throw new Error("Missing fixture auditor id"); return { validation: "accepted", auditorId, finding: { sourceFindingId: id, category: "SECURITY", title: "Authorization bypass", problem: "Authorization validation is missing", recommendedFix: "Validate authorization before access", locations: [{ path: "src/auth.ts", startLine: 10, endLine: 15, symbol: "authorize" }], failureMechanisms: ["authorization"], ...changes } }; }
@@ -243,3 +243,48 @@ describe("deterministic clustering", () => {
 
 function semantic(relationship: ClusterRelationship) { return { capability: "fast" as const, async classify() { return { relationship, inputTokens: 20, outputTokens: 5, cost: 0.0002 }; } }; }
 function requiredAt<T>(values: readonly T[], index: number): T { const value = values[index]; if (value === undefined) throw new RangeError(`Missing test value at index ${index}`); return value; }
+
+describe("semantic decisions across components", () => {
+  function ordered(groups: string[][], pairs: [string, string][]): ClusteringStrategy {
+    return { id: "ordered", cluster: findings => ({
+      findings, clusters: groups.map((sourceFindingIds, index) => ({ clusterId: String(index), sourceFindingIds })),
+      ambiguousPairs: pairs.map(([leftId, rightId]) => ({ leftId, rightId, signals: [], score: 1, similarity: 1, relationship: null })),
+      operations: [], deterministicPairsResolved: 0,
+    }) };
+  }
+  const decision = (relationship: ClusterRelationship) => ({ relationship, inputTokens: 1, outputTokens: 2, cost: 0 });
+
+  it.each([0, 1, 2])("respects a separate decision at position %i even through a structural component", async position => {
+    for (const bridge of ["B", "D"]) {
+      const groups = [["A"], bridge === "B" ? ["B"] : ["B", "D"], ["C"]];
+      const pairs: [string, string][] = [["A", "B"], [bridge, "C"]];
+      pairs.splice(position, 0, ["A", "C"]);
+      const negative = (["unrelated", "related_but_separate", "same_symptom_different_causes"] as const)[position] ?? "unrelated";
+      const result = await cluster(groups.flat().map(id => input(id)), { strategy: ordered(groups, pairs), maximumEscalatedPairs: 3,
+        semantic: { capability: "fast", async classify({ left, right }) {
+          return decision(left.finding.sourceFindingId === "A" && right.finding.sourceFindingId === "C" ? negative : "same_root_cause");
+        } } });
+      expect(result.clusters.find(group => group.sourceFindingIds.includes("C"))?.sourceFindingIds).toEqual(["C"]);
+      expect(result.operations).toEqual([{ type: "merge", sourceFindingIds: ["A", "B"], reason: "semantic" }]);
+      expect(result.ambiguousPairs.map(pair => pair.relationship)).toEqual(pairs.map((_, i) => i === position ? negative : "same_root_cause"));
+    }
+  });
+
+  it.each([false, true])("skips already joined pairs before the limit and preserves decision identity (batch %s)", async batch => {
+    const seen: string[] = [];
+    const groups = [["A", "B"], ["C"], ["D"]];
+    const classify = ({ left, right }: SemanticClusteringPair) => {
+      seen.push(left.finding.sourceFindingId + right.finding.sourceFindingId);
+      return decision(right.finding.sourceFindingId === "C" ? "unrelated" : "same_root_cause");
+    };
+    const result = await cluster(groups.flat().map(id => input(id)), {
+      strategy: ordered(groups, [["A", "B"], ["A", "C"], ["B", "D"], ["C", "D"]]), maximumEscalatedPairs: 2,
+      semantic: { capability: "fast", async classify(pair) { return classify(pair); },
+        ...(batch ? { async classifyMany(pairs: readonly SemanticClusteringPair[]) { return { decisions: pairs.map(classify), calls: 1 }; } } : {}) },
+    });
+    expect(seen).toEqual(["AC", "BD"]);
+    expect(result.ambiguousPairs.map(pair => pair.relationship)).toEqual([null, "unrelated", "same_root_cause", null]);
+    expect(result.metrics).toMatchObject({ escalatedPairs: 2, semanticClusteringCalls: batch ? 1 : 2 });
+    expect(result.clusters.find(group => group.sourceFindingIds.includes("D"))?.sourceFindingIds).toEqual(["A", "B", "D"]);
+  });
+});

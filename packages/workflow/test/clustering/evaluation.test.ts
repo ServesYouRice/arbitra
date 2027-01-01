@@ -69,7 +69,9 @@ describe("P18 embedding harness", () => {
     const vectors = await embedFindings(standInEmbedder(), inputs); const structural = await cluster(inputs);
     const mergeAll = await cluster(inputs, { semantic: embeddingPairResolver(vectors, -1), maximumEscalatedPairs: 20 }); const mergeNone = await cluster(inputs, { semantic: embeddingPairResolver(vectors, 1), maximumEscalatedPairs: 0 });
     expect(mergeNone.clusters).toEqual(structural.clusters); expect(mergeAll.clusters.length).toBeLessThanOrEqual(structural.clusters.length);
-    expect(mergeAll.metrics).toMatchObject({ escalatedPairs: Math.min(20, structural.ambiguousPairs.length), semanticClusteringTokens: 0, semanticClusteringCost: 0 });
+    const eligible = structural.ambiguousPairs.filter(pair => !structural.clusters.some(group => group.sourceFindingIds.includes(pair.leftId) && group.sourceFindingIds.includes(pair.rightId)));
+    expect(eligible).toHaveLength(16);
+    expect(mergeAll.metrics).toMatchObject({ escalatedPairs: Math.min(20, eligible.length), semanticClusteringTokens: 0, semanticClusteringCost: 0 });
     expect(() => embeddingPairResolver(vectors, 2)).toThrow("INVALID_EMBEDDING_THRESHOLD");
   });
 
@@ -82,6 +84,8 @@ describe("P18 embedding harness", () => {
     const { deterministic, embeddingEscalation, oracleEscalation } = report.configurations;
     expect(embeddingEscalation.score.falseSplits).toBeLessThanOrEqual(deterministic.score.falseSplits); expect(embeddingEscalation.score.falseMerges).toBeGreaterThanOrEqual(deterministic.score.falseMerges);
     expect(oracleEscalation.score.weightedErrors).toBeLessThanOrEqual(deterministic.score.weightedErrors); expect(deterministic.versusDeterministic).toMatchObject({ difference: 0, lower: 0, upper: 0 });
+    expect(report.evidence.escalatedPairs).toBe(report.semanticCalls.e1);
+    expect(report.ambiguousPairs.every(pair => !pair.e1Merged || pair.escalated)).toBe(true);
     expect(report.ambiguousPairs).toHaveLength(report.evidence.ambiguousPairs); expect(embedder.calls).toBe(4 + 4 * 2);
     expect(decideAdoption(report, resources()).outcome).not.toBe("ADOPT");
   });

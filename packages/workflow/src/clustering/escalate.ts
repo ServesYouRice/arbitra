@@ -1,4 +1,4 @@
-import { clustersFrom, deterministicClusteringStrategy, isLikelyPair, mergeParent, parentFrom, SAME_ANSWER_SIGNAL } from "./deterministic.js";
+import { clustersFrom, deterministicClusteringStrategy, find, isLikelyPair, mergeParent, parentFrom, SAME_ANSWER_SIGNAL } from "./deterministic.js";
 import type { AmbiguousPair, ClusterOperation, ClusteringMetrics, ClusteringResult, ClusteringStrategy, ClusterRelationship, ValidatedClusterInput } from "./types.js";
 
 export interface SemanticClusteringDecision { readonly relationship: ClusterRelationship; readonly inputTokens: number | null; readonly outputTokens: number | null; readonly cost: number | null }
@@ -31,16 +31,17 @@ export async function cluster(findings: readonly ValidatedClusterInput[], option
   // out the weakest. A pair left out is not merged: its findings reach verification as separate candidates. No stage
   // after verification merges accepted issues by the lines they cite; only a peer review round, where the run has one,
   // may still join them.
-  const leading = (counts: (pair: AmbiguousPair) => boolean): number => { const end = base.ambiguousPairs.findIndex((pair) => !counts(pair)); return end < 0 ? base.ambiguousPairs.length : end; };
+  const parent = parentFrom(base.clusters);
+  const eligible = options.semantic === undefined ? [] : base.ambiguousPairs.filter(pair => find(parent, pair.leftId) !== find(parent, pair.rightId));
+  const leading = (counts: (pair: AmbiguousPair) => boolean): number => { const end = eligible.findIndex((pair) => !counts(pair)); return end < 0 ? eligible.length : end; };
   const maximum = options.escalateLikely === true
     ? Math.max(bound, Math.min(ceiling, leading((pair) => isLikelyPair(pair) && !pair.signals.includes(SAME_ANSWER_SIGNAL))), Math.min(ceiling, MAXIMUM_SAME_ANSWER_PAIRS, leading(isLikelyPair)))
     : bound;
-  const byId = new Map(base.findings.map((finding) => [finding.finding.sourceFindingId, finding])); const parent = parentFrom(base.clusters); const operations: ClusterOperation[] = [...base.operations]; const pairs: AmbiguousPair[] = [];
-  // The escalated pairs are the first `maximum` ambiguous pairs. Their decisions do not depend on one another,
-  // so a runtime may take them together.
+  const byId = new Map(base.findings.map((finding) => [finding.finding.sourceFindingId, finding])); const operations: ClusterOperation[] = [...base.operations]; const pairs: AmbiguousPair[] = [];
+  // Keep the original pair objects so skipped rows cannot shift a decision to a different pair.
+  const selected = eligible.slice(0, maximum);
   const escalated: SemanticClusteringPair[] = [];
-  for (const [index, pair] of base.ambiguousPairs.entries()) {
-    if (index >= maximum || options.semantic === undefined) break;
+  for (const pair of selected) {
     const left = byId.get(pair.leftId);
     const right = byId.get(pair.rightId);
     if (left === undefined || right === undefined) throw new Error(`AMBIGUOUS_PAIR_FINDING_MISSING:${pair.leftId}:${pair.rightId}`);
@@ -57,12 +58,20 @@ export async function cluster(findings: readonly ValidatedClusterInput[], option
     decisions = single;
   }
   let tokens: number | null = 0; let cost: number | null = 0;
-  for (const [index, pair] of base.ambiguousPairs.entries()) {
-    const decision = decisions[index];
+  const byPair = new Map(selected.map((pair, index) => [pair, decisions[index]]));
+  const separate = selected.filter(pair => byPair.get(pair)?.relationship !== "same_root_cause");
+  // Read both roots again after every union. A later positive decision may bridge a negative pair indirectly.
+  const canJoin = (left: string, right: string) => left !== right && !separate.some(pair => {
+    const a = find(parent, pair.leftId);
+    const b = find(parent, pair.rightId);
+    return a === left && b === right || a === right && b === left;
+  });
+  for (const pair of base.ambiguousPairs) {
+    const decision = byPair.get(pair);
     if (decision === undefined) { pairs.push(pair); continue; }
     tokens = tokens === null || decision.inputTokens === null || decision.outputTokens === null ? null : tokens + decision.inputTokens + decision.outputTokens; cost = cost === null || decision.cost === null ? null : cost + decision.cost;
     pairs.push(Object.freeze({ ...pair, relationship: decision.relationship }));
-    if (decision.relationship === "same_root_cause") { mergeParent(parent, pair.leftId, pair.rightId); operations.push(Object.freeze({ type: "merge", sourceFindingIds: Object.freeze([pair.leftId, pair.rightId]), reason: "semantic" })); }
+    if (decision.relationship === "same_root_cause" && canJoin(find(parent, pair.leftId), find(parent, pair.rightId))) { mergeParent(parent, pair.leftId, pair.rightId); operations.push(Object.freeze({ type: "merge", sourceFindingIds: Object.freeze([pair.leftId, pair.rightId]), reason: "semantic" })); }
   }
   const metrics: ClusteringMetrics = Object.freeze({ deterministicPairsResolved: base.deterministicPairsResolved, escalatedPairs: decisions.length, semanticClusteringCalls: calls, semanticClusteringTokens: tokens, semanticClusteringCost: cost === null ? null : Math.round(cost * 1_000_000) / 1_000_000 });
   return Object.freeze({ clusters: clustersFrom(parent), ambiguousPairs: Object.freeze(pairs), operations: Object.freeze(operations), metrics });

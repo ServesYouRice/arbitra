@@ -193,6 +193,6 @@ function fingerprint(finding: ValidatedClusterInput["finding"]): string { return
       const second = JSON.stringify(b);
       return first < second ? -1 : first > second ? 1 : 0;
     }), recommendedFix: normalize(finding.recommendedFix) }); }
-function find(parent: Map<string, string>, id: string): string { const value = parent.get(id); if (value === undefined) throw new Error(`UNKNOWN_CLUSTER_FINDING:${id}`); if (value === id) return id; const root = find(parent, value); parent.set(id, root); return root; }
+export function find(parent: Map<string, string>, id: string): string { const value = parent.get(id); if (value === undefined) throw new Error(`UNKNOWN_CLUSTER_FINDING:${id}`); if (value === id) return id; const root = find(parent, value); parent.set(id, root); return root; }
 function union(parent: Map<string, string>, left: string, right: string): void { const a = find(parent, left); const b = find(parent, right); if (a !== b) parent.set(a < b ? b : a, a < b ? a : b); }
 function clusterId(ids: readonly string[]): string { return `C-${createHash("sha256").update(JSON.stringify([...ids].sort())).digest("hex").slice(0, 12)}`; }
