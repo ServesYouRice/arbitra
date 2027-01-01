@@ -1064,7 +1064,7 @@ export class ModelAuditPipeline {
               const nextFiles = pathsOf(next.candidateId);
               if (taken.has(next.candidateId) || checkerOf(next.candidateId) !== checkerOf(first.candidateId) || !nextFiles.some((path) => files.has(path))) continue;
               const union = new Set([...files, ...nextFiles]);
-              if ([...union].reduce((sum, path) => sum + (characters.get(path) ?? 0), 0) > VERIFICATION_GROUP_SOURCE_CHARACTERS || !await this.sendable(groupQuestion([...group, next]), false)) continue;
+              if ([...union].reduce((sum, path) => sum + (characters.get(path) ?? 0), 0) > VERIFICATION_GROUP_SOURCE_CHARACTERS || !await this.sendable(groupQuestion([...group, next]), false, false, "sizeOnly")) continue;
               group.push(next); taken.add(next.candidateId); nextFiles.forEach((path) => files.add(path));
             }
             groups.push(group);
@@ -1711,21 +1711,22 @@ export class ModelAuditPipeline {
   /** Whether a stage can be sent: within the size stages are packed to, or (`asRequired`) by the steps a stage
    * that has to be sent may fall back on. Grouping decisions ask the first; a last check before giving up, the second.
    * `withCitedSource` also asks that the stage carries the source its input cites, whole or as an excerpt. */
-  private async sendable<T>(input: ModelStageInput<T>, asRequired: boolean, withCitedSource = false): Promise<boolean> {
-    try { const prepared = await this.prepareCall(input, asRequired); return !withCitedSource || prepared.coverage.citedPathsLeftOut.length === 0; }
+  private async sendable<T>(input: ModelStageInput<T>, asRequired: boolean, withCitedSource = false, probe: "send" | "sizeOnly" = "send"): Promise<boolean> {
+    try { const prepared = await this.prepareCall(input, asRequired, [], input.activityId, probe); return !withCitedSource || prepared.coverage.citedPathsLeftOut.length === 0; }
     catch (error) { if (isCapacityError(error)) return false; throw error; }
   }
 
   /** Whether a stage fits with every file its input cites carried as the stage means to send it: whole, never cut to an
    * excerpt to make room. A group of verification questions is formed only so. */
   private async carriesCitedSource<T>(input: ModelStageInput<T>): Promise<boolean> {
-    try { const { coverage } = await this.prepareCall(input, false); return coverage.citedPathsLeftOut.length === 0 && coverage.excerptPaths.length === 0; }
+    try { const { coverage } = await this.prepareCall(input, false, [], input.activityId, "sizeOnly"); return coverage.citedPathsLeftOut.length === 0 && coverage.excerptPaths.length === 0; }
     catch (error) { if (isCapacityError(error)) return false; throw error; }
   }
 
   /** `appended` are messages the call carries after its input (an output repair's), measured with it, under `activityId`. */
-  private async prepareCall<T>(input: ModelStageInput<T>, asRequired = false, appended: readonly TransportMessage[] = [], activityId = input.activityId) {
-    if (await this.#activities.outputLimited(input.activityId)) throw new ModelOutputLimitError(input.activityId);
+  private async prepareCall<T>(input: ModelStageInput<T>, asRequired = false, appended: readonly TransportMessage[] = [], activityId = input.activityId, probe: "send" | "sizeOnly" = "send") {
+    // Verification groups must pack identically on resume. The actual call still sees the marker and splits.
+    if (probe !== "sizeOnly" && await this.#activities.outputLimited(input.activityId)) throw new ModelOutputLimitError(input.activityId);
     const protocol = await this.#protocols.resolve(input.protocol);
     const execution = providerExecutionSchema.parse(this.config.workflow["modelExecution"]);
     const maximum = Math.floor(Math.min(execution.maximumContextTokens ?? 128_000, this.config.models[input.modelProfileId]?.limits.contextTokens ?? Number.POSITIVE_INFINITY) * 0.8);

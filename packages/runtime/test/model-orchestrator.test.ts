@@ -1,3 +1,5 @@
+import { RunStore } from "../src/run-store.js";
+import { outputLimitKind } from "../src/context-budget.js";
 import { ModelPeerBoard } from "../src/model-peer-board.js";
 import { ModelHarness } from "../src/model-harness.js";
 import { cp, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
@@ -32,7 +34,7 @@ const SUGGESTED_QUESTIONS = [
 ] as const;
 afterEach(async () => { await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
 
-async function fixture(options: { secondFile?: boolean; supplements?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; planQuestion?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; singleVote?: "accept" | "reject"; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two" | "resolved"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" } = {}) {
+async function fixture(options: { secondFile?: boolean; supplements?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; planQuestion?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; limitGroup?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; singleVote?: "accept" | "reject"; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two" | "resolved"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "arbitra-model-run-")); directories.push(directory);
   const manyIssues = options.largePeerContext === true || options.largePlannerContext === true;
   // A cited line that names a function another file defines: the question is handed that definition.
@@ -257,6 +259,7 @@ async function fixture(options: { secondFile?: boolean; supplements?: boolean; r
       output = { outcome, evidenceIds: options.invalidVerification === true ? ["evidence-never-supplied"] : input.request.context.citedContext.map(({ evidenceId }) => evidenceId), confidence, reason: `Fixture ${outcome} at ${places.join(", ")}.` };
     } else if (system.startsWith("Answer each of the verification questions")) {
       requests.push({ stage: "verification-group", url: request.url, ...(ceiling === undefined ? {} : { ceiling }) });
+      if (options.limitGroup) return { status: 200, headers: {}, body: { stop_reason: "max_tokens", content: [{ type: "text", text: '{"answers":' }], usage: { input_tokens: 10, output_tokens: 2_000 } } };
       const input = JSON.parse(user) as { questions: { unresolvedPeerOperations: { candidateIds: string[] }[]; request: { candidateId: string; question: string; context: { citedContext: { evidenceId: string }[] } }; findings: Record<string, unknown>[] }[]; repository: { path: string }[] };
       for (const { request: question, findings, unresolvedPeerOperations } of input.questions) verificationInputs.push({ candidateId: question.candidateId, unresolvedPeerOperations, sourcePaths: input.repository.map(({ path }) => path), question: question.question, findings, request: question });
       // A group answer that misses its questions is refused until its repairs run out.
@@ -2330,6 +2333,44 @@ describe("composed model audits", () => {
     expect(requests.filter(({ stage }) => stage === "discovery").map(({ ceiling }) => ceiling)).toEqual([64_000, 64_000, 64_000]);
     expect(requests.filter(({ stage }) => stage === "verification-group").map(({ ceiling }) => ceiling)).toEqual([48_000]);
     expect(requests.filter(({ stage }) => stage === "verification").map(({ ceiling }) => ceiling)).toEqual([16_000]);
+  });
+
+  it.each(["before", "after"])("resumes a limited group interrupted %s recording its split", async (when) => {
+    const { create, config, requests, verificationInputs } = await fixture({ largePeerContext: true, limitGroup: true });
+    config.verification = { ...config.verification, maxQuestionsPerCall: 3 };
+    const publish = RunStore.prototype.publish;
+    let second = "";
+    const publishing = vi.spyOn(RunStore.prototype, "publish").mockImplementation(function (this: RunStore, kind, value, node) {
+      if (kind.startsWith("verification-group-split-")) {
+        if (when === "before") throw new Error("Interrupted before split");
+        second = `verification/${(value as { candidateIds: string[] }).candidateIds[1]}/question`;
+      }
+      return publish.call(this, kind, value, node);
+    });
+    const invoke = ModelHarness.prototype.invoke;
+    const invoking = vi.spyOn(ModelHarness.prototype, "invoke").mockImplementation(function <T>(this: ModelHarness, input: ModelActivityRequest<T>, recorded?: Parameters<ModelHarness["invoke"]>[1]) {
+      if (input.activityId === second) throw new Error("Interrupted after first answer");
+      return invoke.call(this, input, recorded) as Promise<T>;
+    });
+    const core = create();
+    const result = await core.run(config).finally(() => { publishing.mockRestore(); invoking.mockRestore(); });
+    expect(result.state).toBe("FAILED");
+    const groups = async (app: typeof core) => {
+      const artifact = (await app.artifacts(result.runId)).find(({ kind }) => kind === "verification-groups");
+      return JSON.parse((await app.artifact(result.runId, artifact?.artifactId ?? "") as { content: string }).content) as { candidateIds: string[]; activityId: string }[];
+    };
+    const original = await groups(core);
+    expect(original.map(group => group.candidateIds.length)).toEqual([3, 1]);
+    const kinds = (await core.artifacts(result.runId)).map(({ kind }) => kind);
+    expect(kinds).toContain(outputLimitKind(original[0]?.activityId ?? ""));
+    expect(kinds.some(kind => kind.startsWith("verification-group-split-"))).toBe(when === "after");
+    if (when === "after") expect(verificationInputs.map(input => input.candidateId)).toContain(original[0]?.candidateIds[0]);
+    const resumed = create();
+    await resumed.resume(result.runId);
+    expect((await resumed.wait(result.runId)).state).toBe("COMPLETED");
+    expect(await groups(resumed)).toEqual(original);
+    expect(requests.filter(({ stage }) => stage === "verification-group")).toHaveLength(1);
+    expect(verificationInputs.map(input => input.candidateId).sort()).toEqual(original.flatMap(group => group.candidateIds).sort());
   });
 
   it("asks a group's questions one at a time when the group's answer stays invalid", async () => {
