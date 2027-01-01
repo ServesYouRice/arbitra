@@ -65,7 +65,8 @@ export const NATIVE_HARNESS_SUPPORT: readonly NativeHarnessSupport[] = Object.fr
     credentialTarget: "ANTHROPIC_API_KEY",
     // A Claude subscription is used through a long-lived token from `claude setup-token`.
     credentialTargets: Object.freeze({ api_key: "ANTHROPIC_API_KEY", oauth_token: "CLAUDE_CODE_OAUTH_TOKEN" }),
-    // The host login keeps the host home, so its settings and extensions are switched off by `--safe-mode` (A9), which needs 2.1.0.
+    // Every mode requires --safe-mode (A6). Only the host login has been verified with a real CLI.
+    // Confirm flag support on 2.0.x before relying on that range for key or token runs. Never retry without isolation.
     subscriptionLogin: Object.freeze({ minimumVersion: "2.1.0" }),
     modelProviders: Object.freeze(["anthropic"]),
     translation: CLAUDE_CODE_TRANSLATION,

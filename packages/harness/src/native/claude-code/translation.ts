@@ -32,7 +32,10 @@
  *     telemetry and error reporting; the API key is read from `ANTHROPIC_API_KEY`.
  *  A6 Project instructions are read from `CLAUDE.md`/`CLAUDE.local.md` files and the
  *     `.claude/` directory in and above the working directory; `.mcp.json` declares
- *     project MCP servers. arbitra never materializes those files for the harness.
+ *     project MCP servers. arbitra excludes these from the copy. In every credential
+ *     mode, `--setting-sources ""` ignores settings and `--safe-mode` disables
+ *     instructions, skills, plugins, hooks and MCP, including ancestor instructions.
+ *     Relocation alone cannot exclude files above the scratch directory.
  *  A7 `result.usage` uses Anthropic Messages buckets (`input_tokens`,
  *     `cache_read_input_tokens`, `cache_creation_input_tokens`, `output_tokens`), which
  *     are disjoint; `result.subtype` is `success`, `error_max_turns` or
@@ -44,9 +47,8 @@
  *  A9 `subscription_login` (2.1.0 or later): with no credential variable the CLI uses the
  *     host's own login (macOS keychain, keyed by `USER`, or `.credentials.json` in the
  *     config directory), found through the host `HOME` and the host `CLAUDE_CONFIG_DIR`
- *     when set. Because that home is the host's, `--setting-sources ""` ignores settings
- *     files, `--safe-mode` disables CLAUDE.md, skills, plugins, hooks and MCP,
- *     `--mcp-config '{"mcpServers":{}}'` with `--strict-mcp-config` loads no MCP server,
+ *     when set. In addition to A6, the host login uses
+ *     `--mcp-config '{"mcpServers":{}}'` with `--strict-mcp-config` to load no MCP server.
  *     `--no-session-persistence` keeps no transcript and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`
  *     writes no memory. `system/init` reports `apiKeySource: "none"` for a subscription
  *     login; any other value means an API key would be used.
@@ -116,7 +118,9 @@ export function claudeCodeArguments(invocation: ClaudeCodeInvocation): readonly 
     "--allowedTools", allowed.join(","),
     "--disallowedTools", denied.join(","),
     "--strict-mcp-config",
-    ...(invocation.subscriptionLogin === true ? ["--mcp-config", "{\"mcpServers\":{}}", "--setting-sources", "", "--safe-mode", "--no-session-persistence"] : []),
+    ...(invocation.subscriptionLogin === true ? ["--mcp-config", "{\"mcpServers\":{}}"] : []),
+    "--setting-sources", "", "--safe-mode",
+    ...(invocation.subscriptionLogin === true ? ["--no-session-persistence"] : []),
   ]);
 }
 

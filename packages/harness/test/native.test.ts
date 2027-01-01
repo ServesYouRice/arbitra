@@ -76,7 +76,7 @@ describe("Claude Code translation layer", () => {
   it("builds lease-scoped argv and a sanitized environment", () => {
     const argv = claudeCodeArguments({ model: "m", maximumTurns: 3, tools: ["Read", "Write"], writablePaths: ["tests/a.test.ts"] });
     expect(argv).toEqual(["-p", "--output-format", "stream-json", "--verbose", "--max-turns", "3", "--model", "m", "--tools", "Read,Write", "--allowedTools", "Read(./**),Write(./tests/a.test.ts)",
-      "--disallowedTools", "Bash,BashOutput,KillShell,WebFetch,WebSearch,Task,NotebookEdit", "--strict-mcp-config"]);
+      "--disallowedTools", "Bash,BashOutput,KillShell,WebFetch,WebSearch,Task,NotebookEdit", "--strict-mcp-config", "--setting-sources", "", "--safe-mode"]);
     expect(() => claudeCodeArguments({ model: null, maximumTurns: 1, tools: ["Bash"], writablePaths: [] })).toThrow("NATIVE_HARNESS_TOOL_UNENFORCEABLE:Bash");
     const environment = claudeCodeEnvironment({ host: { PATH: "/bin", AWS_SECRET_ACCESS_KEY: "x", GITHUB_TOKEN: "y", HOME: "/Users/me" }, home: "/s/home", configDirectory: "/s/config", temporaryDirectory: "/s/tmp", credentialTarget: "ANTHROPIC_API_KEY", credential: "k" });
     expect(Object.keys(environment).sort()).toEqual(["ANTHROPIC_API_KEY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CONFIG_DIR", "DISABLE_AUTOUPDATER", "DISABLE_ERROR_REPORTING", "DISABLE_TELEMETRY", "HOME", "NO_COLOR", "PATH", "TEMP", "TMP", "TMPDIR", "USERPROFILE"]);
@@ -85,10 +85,17 @@ describe("Claude Code translation layer", () => {
     expect(isClaudeCodeControlPath("tests/claude.test.ts")).toBe(false);
   });
 
+  it.each(["api_key", "oauth_token", "subscription_login"])("disables inherited settings exactly once for %s", kind => {
+    const args = claudeCodeArguments({ model: "m", maximumTurns: 1, tools: [], writablePaths: [], subscriptionLogin: kind === "subscription_login" });
+    expect(args.filter(arg => arg === "--safe-mode")).toHaveLength(1);
+    expect(args.filter(arg => arg === "--setting-sources")).toHaveLength(1);
+    expect(args[args.indexOf("--setting-sources") + 1]).toBe("");
+  });
+
   it("switches off host settings and extensions and passes the host home but no credential for the host's own login", () => {
     const base = { model: "m", maximumTurns: 3, tools: ["Read", "Write"], writablePaths: ["tests/a.test.ts"] };
     expect(claudeCodeArguments({ ...base, subscriptionLogin: false })).toEqual(claudeCodeArguments(base));
-    expect(claudeCodeArguments({ ...base, subscriptionLogin: true })).toEqual([...claudeCodeArguments(base), "--mcp-config", "{\"mcpServers\":{}}", "--setting-sources", "", "--safe-mode", "--no-session-persistence"]);
+    expect(claudeCodeArguments({ ...base, subscriptionLogin: true })).toEqual([...claudeCodeArguments(base).slice(0, -3), "--mcp-config", "{\"mcpServers\":{}}", "--setting-sources", "", "--safe-mode", "--no-session-persistence"]);
     const host = { PATH: "/bin", HOME: "/Users/me", USER: "me", AWS_SECRET_ACCESS_KEY: "x", GITHUB_TOKEN: "y", ANTHROPIC_API_KEY: "host-key", CLAUDE_CODE_OAUTH_TOKEN: "host-token", ANTHROPIC_AUTH_TOKEN: "z" };
     const environment = claudeCodeHostLoginEnvironment({ host, temporaryDirectory: "/s/tmp" });
     expect(Object.keys(environment).sort()).toEqual(["CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_AUTOUPDATER", "DISABLE_ERROR_REPORTING", "DISABLE_TELEMETRY", "HOME", "NO_COLOR", "PATH", "TEMP", "TMP", "TMPDIR", "USER", "USERPROFILE"]);

@@ -71,8 +71,10 @@ describe("native Testing writer", () => {
     const f = await fixture({ steps: [{ write: "session.test.ts", content: written }] });
     const config = runConfigSchema.parse({ ...f.config, harness: { mode: "native", native: { ...native, credentialKind: "oauth_token" } } });
     await f.invoke(f, { config });
-    const report = JSON.parse(await readFile(f.report, "utf8")) as { envKeys: string[]; env: Record<string, string> };
+    const report = JSON.parse(await readFile(f.report, "utf8")) as { envKeys: string[]; env: Record<string, string>; argv: string[] };
     expect(report.env["CLAUDE_CODE_OAUTH_TOKEN"]).toBe("native-credential");
+    expect(report.argv.slice(-3)).toEqual(["--setting-sources", "", "--safe-mode"]);
+    expect(report.argv).not.toContain("native-credential");
     expect(report.envKeys).not.toContain("ANTHROPIC_API_KEY");
   });
 
@@ -164,6 +166,8 @@ describe("native Testing writer", () => {
     expect(report.files).toContain("session.ts"); expect(report.files).not.toContain("CLAUDE.md");
     expect(report.envKeys).not.toContain("AWS_SECRET_ACCESS_KEY"); expect(report.envKeys).not.toContain("FIXTURE_NATIVE_KEY");
     expect(report.env["ANTHROPIC_API_KEY"]).toBe("native-credential");
+    expect(report.argv.slice(-3)).toEqual(["--setting-sources", "", "--safe-mode"]);
+    expect(report.argv).not.toContain("native-credential");
     expect(report.env["HOME"]).not.toBe(process.env["HOME"]);
     expect(report.argv).toEqual(expect.arrayContaining(["--allowedTools", "Read(./**),Edit(./session.test.ts),Write(./session.test.ts)", "--model", f.config.models["reviewer"]?.modelId]));
     expect(report.prompt).toContain("session.test.ts");
