@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useNoticeOnStop } from "../src/pages/run/notify.js";
 import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ARTIFACT_CACHE_LIMIT, ArtifactApi, useArtifactListing } from "../src/api/artifacts.js";
@@ -111,7 +112,7 @@ describe("live run state", () => {
     }
     vi.stubGlobal("EventSource", Source);
     const api = new RunApi("https://control.example.test");
-    vi.spyOn(api, "status").mockImplementation(async (runId) => { order.push("status"); return { runId, state: "CREATED", resumable: true, checkpoints: [] }; });
+    vi.spyOn(api, "status").mockImplementation(async (runId) => { order.push("status"); return { runId, state: order.length === 1 ? "CREATED" : "FAILED", resumable: true, checkpoints: [] }; });
     function Fixture({ runId }: { runId: string | null }) { const run = useRehydratedRun(api, runId); return <p>{run.resource?.state ?? "none"}:{run.events.length}:{run.reason ?? "no reason"}</p>; }
     const view = render(<Fixture runId="run-1" />);
     await screen.findByText("CREATED:0:no reason");
@@ -152,7 +153,9 @@ describe("live run state", () => {
       expect(sources).toHaveLength(2);
       await act(async () => { await vi.advanceTimersByTimeAsync(1); });
       expect(sources).toHaveLength(3);
+      state = "RUNNING";
       send(2, [...paused, wait, { t: "helper_action", action: "resume", reason: USAGE, kind: "resume-now", result: "The helper resumed the run.", at: "2026-11-11T14:02:00.000Z" }, { t: "run_transition", state: "CREATED", reason: "resumed", at: "2026-11-11T14:02:00.000Z" }, { t: "run_transition", state: "RUNNING", at: "2026-11-11T14:02:01.000Z" }]);
+      await act(async () => { await Promise.resolve(); });
       expect(screen.getByText("RUNNING:RUNNING,SUSPENDED_RATE_LIMIT,wait,resume,CREATED,RUNNING")).toBeTruthy();
       // The resumed run's stream stays open while it works. Once it has finished, the page listens again in a moment, as
       // the helper starts the short summary then; once that is written, nothing moves the run on.
@@ -384,4 +387,84 @@ it("distinguishes a pending artifact listing from an empty successful read", asy
   expect(result.current).toEqual({ artifacts: [], loaded: false, error: null });
   await act(async () => { finish(); await held; });
   expect(result.current).toEqual({ artifacts: [], loaded: true, error: null });
+});
+
+describe("status-driven run transitions", () => {
+  const status = (state: string): RunResource => ({ runId: "run-1", state, resumable: state !== "COMPLETED", checkpoints: [] });
+  const transition = (state: string) => ({ t: "run_transition", state, reason: `reason-${state}` });
+  const flush = async (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  afterEach(() => { vi.useRealTimers(); window.localStorage.removeItem("arbitra.notify-on-stop"); });
+
+  it("serializes slow status reads and coalesces subsequent transitions", async () => {
+    vi.useFakeTimers();
+    const api = new RunApi(); const stream = fakeStreams();
+    const pending: ((value: RunResource) => void)[] = [];
+    const read = vi.spyOn(api, "status").mockResolvedValueOnce(status("RUNNING"))
+      .mockImplementation(() => new Promise(resolve => pending.push(resolve)));
+    const { result } = renderHook(() => useRehydratedRun(api, "run-1"));
+    await flush();
+    stream.send(0, [transition("BLOCKED"), transition("CREATED"), transition("FAILED")]);
+    expect(pending).toHaveLength(1);
+    expect(result.current.resource?.state).toBe("RUNNING");
+    pending.shift()?.(status("BLOCKED"));
+    await flush();
+    expect(pending).toHaveLength(1);
+    pending.shift()?.(status("FAILED"));
+    await flush();
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(result.current).toMatchObject({ resource: status("FAILED"), reason: "reason-FAILED" });
+  });
+
+  it.each(["COMPLETED", "RUNNING"])("notifies only for a watched stop starting from %s", async initial => {
+    vi.useFakeTimers();
+    const api = new RunApi(); const stream = fakeStreams();
+    let current = initial;
+    vi.spyOn(api, "status").mockImplementation(async () => status(current));
+    const notices = vi.fn();
+    vi.stubGlobal("Notification", class { static permission = "granted"; constructor() { notices(); } });
+    window.localStorage.setItem("arbitra.notify-on-stop", "on");
+    const states: (string | undefined)[] = [];
+    const hook = renderHook((version: number) => {
+      const run = useRehydratedRun(api, "run-1", version);
+      states.push(run.resource?.state);
+      useNoticeOnStop(run.resource?.state ?? null, "test");
+      return run;
+    }, { initialProps: 0 });
+    await flush();
+    for (const index of [0, 1]) {
+      if (index) { hook.rerender(index); await flush(); }
+      for (const state of ["CREATED", "RUNNING", "COMPLETED"]) {
+        if (state === "COMPLETED") current = state;
+        stream.send(index, [transition(state)]);
+        await flush();
+        expect.soft(hook.result.current.reason).not.toBe("reason-CREATED");
+      }
+      expect(hook.result.current.resource?.state).toBe("COMPLETED");
+      expect(notices).toHaveBeenCalledTimes(initial === "RUNNING" ? 1 : 0);
+      expect(states.filter(Boolean).every(value => value === "COMPLETED" || !index && initial === "RUNNING" && value === "RUNNING")).toBe(true);
+      states.length = 0;
+    }
+  });
+
+  it("keeps status errors visible through replay and retries a blocked checkpoint", async () => {
+    vi.useFakeTimers();
+    const api = new RunApi(); const stream = fakeStreams();
+    const blocked: RunResource = { ...status("BLOCKED"), checkpoints: [{ kind: "human", checkpointId: "accept", version: "2", mode: "interactive", status: "pending", prompt: "Continue?", decisions: ["approve"] }] };
+    const read = vi.spyOn(api, "status").mockResolvedValueOnce(status("RUNNING")).mockRejectedValueOnce(new Error("READ_FAILED"))
+      .mockRejectedValueOnce(new Error("RETRY_FAILED")).mockResolvedValue(blocked);
+    const { result } = renderHook(() => useRehydratedRun(api, "run-1"));
+    await flush();
+    stream.send(0, [transition("BLOCKED")]);
+    await flush();
+    stream.send(0, [{ t: "node_started" }]);
+    expect(result.current).toMatchObject({ resource: status("RUNNING"), error: "READ_FAILED" });
+    await flush(1999);
+    expect(read).toHaveBeenCalledTimes(2);
+    await flush(1);
+    expect(result.current.error).toBe("RETRY_FAILED");
+    await flush(3999);
+    expect(read).toHaveBeenCalledTimes(3);
+    await flush(1);
+    expect(result.current).toMatchObject({ resource: blocked, reason: "reason-BLOCKED", error: null });
+  });
 });

@@ -3,7 +3,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../src/app/App.js";
 import { formatTime } from "../../src/app/format.js";
-import { stubBrowser, stubControlPlane, visit } from "../support.js";
+import { json, stubBrowser, stubControlPlane, visit } from "../support.js";
 import { artifactRoutes, discoveryProgress, EMPTY_TRACES, finishedProgress, MODEL_CONFIGURATION, modelOverview, resource } from "./fixtures.js";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); visit(""); });
@@ -110,7 +110,8 @@ describe("a run whose model switched route", () => {
     // Observed live (a real-project audit, November 21, 2026): Sol met Codex's limit at 12:20, seven minutes before its
     // reset, and sat idle two hours with nothing on the page saying why.
     stubBrowser(); const stream = eventStream();
-    stubControlPlane({ "GET /runs/run-1": resource({ state: "DISCOVERY_RUNNING", resumable: true }), "GET /runs/run-1/overview": modelOverview({ state: "DISCOVERY_RUNNING", gate: null, live: true }),
+    let state = "DISCOVERY_RUNNING";
+    stubControlPlane({ "GET /runs/run-1": () => json(resource({ state, resumable: true })), "GET /runs/run-1/overview": modelOverview({ state: "DISCOVERY_RUNNING", gate: null, live: true }),
       "GET /runs/run-1/progress": discoveryProgress(), "GET /runs/run-1/traces*": EMPTY_TRACES, ...artifactRoutes("run-1", {}) });
     visit("?run=run-1");
     render(<App />);
@@ -124,6 +125,7 @@ describe("a run whose model switched route", () => {
     expect(await within(lines).findByText(`GPT-6.1 Sol waited for Codex's limit to reset from ${formatTime(since)} to ${formatTime(until)}, then went on.`)).toBeTruthy();
     // A wait the run stopped during, as when arbitra itself was stopped: what a resume does.
     stream.emit({ t: "model_waiting", runId: "run-1", profile: "auditor-b", resetsAt: "2026-11-21T16:27:00.000Z", until: "2026-11-21T16:28:00.000Z", at: "2026-11-21T16:20:00.000Z" });
+    state = "FAILED";
     stream.emit({ t: "run_transition", runId: "run-1", state: "FAILED", reason: "Error: stopped", at: "2026-11-21T16:21:00.000Z" });
     expect(await screen.findByText(`GPT-6.1 Sol was waiting for Codex's limit to reset, until ${formatTime("2026-11-21T16:28:00.000Z")}, when the run stopped. A resume sends its calls again.`)).toBeTruthy();
   });

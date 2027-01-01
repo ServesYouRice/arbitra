@@ -214,14 +214,7 @@ export function useRehydratedRun(api: RunApi, runId: string | null, refreshKey: 
   const [error, setError] = useState<string | null>(null);
   const subscribed = useRef<string | null>(null);
   const [letGo, setLetGo] = useState(0);
-  const ownedElsewhere = resource?.owner !== undefined;
-  // No event tells this page that another process let go of the run, so it asks, and subscribes afresh once it did.
-  useEffect(() => {
-    if (runId === null || !ownedElsewhere) return;
-    let active = true;
-    const timer = setInterval(() => { void api.status(runId).then(({ owner }) => { if (active && owner === undefined) setLetGo((count) => count + 1); }, () => undefined); }, OWNER_ASKED_MS);
-    return () => { active = false; clearInterval(timer); };
-  }, [api, runId, ownedElsewhere]);
+  const [statusError, setStatusError] = useState<string | null>(null);
   useEffect(() => {
     // Re-subscribing to the same run (after a decision, a cancel or a resume) keeps its last
     // known state on screen until the new read answers, so the page does not blank and lose
@@ -229,7 +222,7 @@ export function useRehydratedRun(api: RunApi, runId: string | null, refreshKey: 
     // event list starts over either way.
     const same = subscribed.current === runId;
     subscribed.current = runId;
-    if (!same) { setResource(null); setReason(null); }
+    if (!same) { setResource(null); setReason(null); setStatusError(null); }
     setEvents([]); setError(null);
     if (runId === null) return;
     let active = true;
@@ -239,6 +232,12 @@ export function useRehydratedRun(api: RunApi, runId: string | null, refreshKey: 
     // run's events from the start, and an event's position is its identity, so the ones already here are skipped.
     const received: RunEvent[] = [];
     let state: string | undefined;
+    let transitionReason: string | null = null;
+    let pending = false;
+    let dirty = false;
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    let retryMs = QUIET_FIRST_MS;
+    let ownership: ReturnType<typeof setInterval> | null = null;
     let quiet = 0;
     let failures = 0;
     const listen = (): void => {
@@ -262,13 +261,10 @@ export function useRehydratedRun(api: RunApi, runId: string | null, refreshKey: 
           received.push(event);
           setEvents((current) => Object.freeze([...current, event]));
           if (event.t === "run_transition" && event.state !== undefined) {
-            const next = event.state;
-            state = next;
-            setReason(event.reason ?? null);
-            setResource((current) => current === null ? current : { ...current, state: next, resumable: next !== "COMPLETED" && current.owner === undefined });
-            // A run that stops (blocked on a checkpoint, finished, failed) has new durable
-            // state the event does not carry: its checkpoints and its executed graph.
-            if (next !== "CREATED" && next !== "RUNNING") void api.status(runId).then((latest) => { if (active) setResource(latest); }, () => undefined);
+            // Replay drives the listening schedule, but only status can establish the current state.
+            state = event.state;
+            transitionReason = event.reason ?? null;
+            refresh();
           }
         } catch (cause) { ended = true; setError(cause instanceof Error ? cause.message : String(cause)); stream.close(); }
       };
@@ -294,15 +290,48 @@ export function useRehydratedRun(api: RunApi, runId: string | null, refreshKey: 
         timer = setTimeout(() => { timer = null; if (active) listen(); }, wait);
       };
     };
-    void api.status(runId).then((initial) => {
-      if (!active) return;
-      state = initial.state;
-      setResource(initial);
-      listen();
-    }, (cause: unknown) => { if (active) setError(cause instanceof Error ? cause.message : String(cause)); });
-    return () => { active = false; source?.close(); if (timer !== null) clearTimeout(timer); };
+    const refresh = () => {
+      if (!active || retry !== null) return;
+      if (pending) { dirty = true; return; }
+      pending = true;
+      dirty = false;
+      void api.status(runId).then(latest => {
+        if (!active) return;
+        pending = false;
+        retryMs = QUIET_FIRST_MS;
+        if (dirty) { refresh(); return; }
+        setStatusError(null);
+        setResource(latest);
+        setReason(latest.state === state ? transitionReason : null);
+        // Ownership can change without an event. Poll through the same queue, then subscribe afresh.
+        if (ownership !== null && latest.owner === undefined) {
+          clearInterval(ownership);
+          ownership = null;
+          setLetGo(count => count + 1);
+          return;
+        }
+        if (ownership === null && latest.owner !== undefined) {
+          ownership = setInterval(() => { if (!pending) refresh(); }, OWNER_ASKED_MS);
+        }
+        if (source === null) { state = latest.state; listen(); }
+      }, (cause: unknown) => {
+        if (!active) return;
+        pending = false;
+        setStatusError(cause instanceof Error ? cause.message : String(cause));
+        retry = setTimeout(() => { retry = null; refresh(); }, retryMs);
+        retryMs = Math.min(retryMs * 2, QUIET_MOST_MS);
+      });
+    };
+    refresh();
+    return () => {
+      active = false;
+      source?.close();
+      if (timer !== null) clearTimeout(timer);
+      if (retry !== null) clearTimeout(retry);
+      if (ownership !== null) clearInterval(ownership);
+    };
   }, [api, runId, refreshKey, letGo]);
-  return { resource, events, reason, error };
+  return { resource, events, reason, error: statusError ?? error };
 }
 
 /** How often a run another process owns is asked about, while its page is open. */

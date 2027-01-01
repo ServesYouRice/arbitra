@@ -6,7 +6,7 @@ import { App } from "../../src/app/App.js";
 import { formatTime } from "../../src/app/format.js";
 import { helperWords, limitWaits, limitWaitWords } from "../../src/app/words.js";
 import { stageNotes, stageWaits } from "../../src/pages/run/facts.js";
-import { stubBrowser, stubControlPlane, visit } from "../support.js";
+import { json, stubBrowser, stubControlPlane, visit } from "../support.js";
 import { artifactRoutes, BALANCED_WORKFLOW, discoveryProgress, EMPTY_TRACES, finishedProgress, MODEL_CONFIGURATION, modelOverview, resource } from "./fixtures.js";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); visit(""); });
@@ -187,7 +187,8 @@ describe("what a live run has found so far", () => {
 describe("cancelling a working run from its header", () => {
   it("asks once more, keeps the run going on the safe choice, and asks afresh after the run stopped and went on", async () => {
     stubBrowser(); const stream = eventStream();
-    const calls = stubControlPlane(routes(discoveryProgress(), "DISCOVERY_RUNNING"));
+    let state = "DISCOVERY_RUNNING";
+    const calls = stubControlPlane({ ...routes(discoveryProgress(), state), "GET /runs/run-1": () => json(resource({ state, resumable: true, workflow: BALANCED_WORKFLOW })) });
     visit("?run=run-1");
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
@@ -199,8 +200,10 @@ describe("cancelling a working run from its header", () => {
     expect(calls).not.toContain("POST /runs/run-1/cancel");
     // Asked, then the run paused on its own and went on: the next Cancel asks again.
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    state = "SUSPENDED_RATE_LIMIT";
     stream.emit({ t: "run_transition", runId: "run-1", state: "SUSPENDED_RATE_LIMIT", reason: "ProviderUsageLimitError: usage limit", at: ago(1) });
     await waitFor(() => expect(screen.queryByRole("button", { name: "Confirm cancel" })).toBeNull());
+    state = "DISCOVERY_RUNNING";
     stream.emit({ t: "run_transition", runId: "run-1", state: "DISCOVERY_RUNNING", at: ago(0) });
     expect(await screen.findByRole("button", { name: "Cancel" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Confirm cancel" })).toBeNull();
