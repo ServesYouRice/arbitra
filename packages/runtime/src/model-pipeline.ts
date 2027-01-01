@@ -1239,7 +1239,9 @@ export class ModelAuditPipeline {
   async plan(issues: CanonicalIssueSet, signal: AbortSignal): Promise<PlanIR> {
     const accepted = this.#planned(issues);
     const unplanned = issues.issues.filter((issue) => isPlannable(issue) && !accepted.includes(issue));
-    if (unplanned.length > 0) await this.context.store.publish("plan-scope", { minimumSeverity: this.#planScope()?.minimumSeverity ?? null, planned: accepted.map(({ candidateId }) => candidateId), notPlanned: unplanned.map(({ candidateId, severity }) => ({ candidateId, severity })) });
+    // Exports use the minimum to select unsettled reports even when all accepted issues made the plan.
+    const minimumSeverity = this.#planScope()?.minimumSeverity ?? null;
+    if (minimumSeverity !== null || unplanned.length > 0) await this.context.store.publish("plan-scope", { minimumSeverity, planned: accepted.map(({ candidateId }) => candidateId), notPlanned: unplanned.map(({ candidateId, severity }) => ({ candidateId, severity })) });
     // A plan that carries single-auditor issues says so: no second auditor checked them.
     const planPremise = accepted.some(({ disposition }) => disposition === "verified_single_source") ? { ...premiseReport, limitations: [...premiseReport.limitations, SINGLE_SOURCE_PLANNED_LIMITATION] } : premiseReport;
     const acceptedSourceIds = new Set(accepted.flatMap(({ sourceFindingIds }) => sourceFindingIds));

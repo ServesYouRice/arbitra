@@ -1850,6 +1850,18 @@ describe("composed model audits", () => {
     expect((await core.artifacts(result.runId)).some(({ kind }) => kind === "verification-related-source")).toBe(false);
   });
 
+  it("records the minimum severity even when every accepted issue is planned", async () => {
+    const { create, config } = await fixture();
+    (config.workflow["modelExecution"] as { planScope?: { minimumSeverity: string } }).planScope = { minimumSeverity: "medium" };
+    const core = create();
+    const result = await core.run(config);
+    expect(result.state).toBe("COMPLETED");
+    const scope = (await core.artifacts(result.runId)).find(({ kind }) => kind === "plan-scope");
+    expect(scope).toBeDefined();
+    const record = await core.artifact(result.runId, scope?.artifactId ?? "") as { content: string };
+    expect(JSON.parse(record.content)).toEqual({ minimumSeverity: "medium", planned: [expect.any(String)], notPlanned: [] });
+  });
+
   it("plans only the accepted issues of the run's minimum severity, ranked, and lists the rest", async () => {
     const { create, config, criticIssueIds } = await fixture({ largePeerContext: true, severities: ["low", "high", "low", "critical"] });
     (config.workflow["modelExecution"] as { planScope?: { minimumSeverity: string } }).planScope = { minimumSeverity: "high" };

@@ -47,6 +47,30 @@ it("separates blocking decisions from defaults in a standalone task prompt", asy
   } finally { await rm(repository, { recursive: true, force: true }); }
 });
 
+it.each([true, false])("selects unsure checks with an empty excluded list or legacy absent scope (recorded: %s)", async recorded => {
+  const repository = await mkdtemp(join(tmpdir(), "arbitra-plan-export-"));
+  try {
+    const content = {
+      "plan-ir": { title: "Plan", tasks: [task("TASK-1", "frontier")], unresolvedQuestions: [] },
+      "canonical-issues": { issues: [
+        { candidateId: "C-1", severity: "high", disposition: "accepted", claim: { title: "A defect", description: "It breaks." } },
+        { candidateId: "C-2", severity: "low", disposition: "needs_verification", verificationOutcome: "STILL_NEEDS_VERIFICATION", claim: { title: "Below", description: "Low risk." } },
+        { candidateId: "C-3", severity: "medium", disposition: "needs_verification", verificationOutcome: null, claim: { title: "At minimum", description: "Medium risk." } },
+      ] },
+      ...(recorded ? { "plan-scope": { minimumSeverity: "medium", planned: ["C-1"], notPlanned: [] } } : {}),
+    };
+    const orchestrator = {
+      overview: async () => ({ repository, workflowId: "audit-deep" }), repositoryMatches: async () => true, modules: async () => [],
+      artifacts: async () => Object.keys(content).map((kind) => ({ kind, artifactId: kind })),
+      artifact: async (_runId: string, id: keyof typeof content) => ({ content: JSON.stringify(content[id]) }),
+    } as unknown as Orchestrator;
+    const { directory } = await exportPlan(orchestrator, "run-12345678-abcd");
+    const expected = recorded ? "C-3" : "C-2";
+    expect((await planOutline(orchestrator, "run-12345678-abcd")).checks.map(issue => issue.candidateId)).toEqual([expected]);
+    expect(await readdir(join(directory, "prompts", "4-unsure"))).toEqual([`01-${expected}.md`]);
+  } finally { await rm(repository, { recursive: true, force: true }); }
+});
+
 it("shows what the verifier said in an unsure check's prompt, and reads an issue set saved before it said anything", async () => {
   // Observed on the real-project runs (October 2026): a "cannot tell" outcome carried no reason, so checking one meant reading its tool trace.
   const repository = await mkdtemp(join(tmpdir(), "arbitra-plan-export-"));
