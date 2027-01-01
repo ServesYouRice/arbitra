@@ -163,21 +163,91 @@ export async function modelTestingAnalysis(store: RunStore, config: RunConfig, s
         ],
       };
     };
-    // Candidate identities, surfaces and reasons remain intact; partition rather than truncate.
+    const within = (request: ModelActivityRequest<unknown>) =>
+      harness.withinInputBudget(request.messages, maximum) && harness.estimateInitialTokens(request) <= maximum;
+    const reduced = new Map<string, { request: ModelActivityRequest<unknown>; limitation: string }>();
+    // Only after partitioning has reached one candidate may we shorten the repository-wide context.
+    // Keep the entire grounded surface and decide against the original candidates, never a shortened index.
+    const reduce = (original: ModelActivityRequest<unknown>, candidate: TestGap) => {
+      const report = input.report;
+      const paths = new Set(candidate.suggestedPaths);
+      const directory = (path: string) => path.slice(0, path.lastIndexOf("/") + 1);
+      const directories = new Set([...paths].map(directory));
+      const stems = new Set([...paths].map(path => path.slice(directory(path).length).split(".")[0]));
+      const rank = (path: string) => (directories.has(directory(path)) ? 2 : 0) + (stems.has(path.slice(directory(path).length).split(".")[0]) ? 1 : 0);
+      const near = (a: string, b: string) => rank(b) - rank(a);
+      const tests = [...report.testFiles].sort(near);
+      const reviewed = new Set(risk.reviewedTestPaths);
+      const surfaces = risk.surfaces.filter(surface => surface.id === candidate.surfaceId);
+      const surfaceIndex = risk.surfaces.map(({ id, paths, severity, categories }) => ({ id, paths, severity, categories }));
+      const candidateIndex = input.candidates.map(({ id, surfaceId, category, priority }) => ({ id, surfaceId, category, priority }));
+      const summaries = risk.summary.split("\n");
+      const build = (count: number) => {
+        // This order defines a deterministic prefix. Keep reviewed status with each retained test.
+        const take = <T,>(values: readonly T[]) => {
+          const kept = values.slice(0, count);
+          count -= kept.length;
+          return kept;
+        };
+        const testFiles = take(tests);
+        const reviewedTestPaths = testFiles.filter(path => reviewed.has(path));
+        const globalSurfaceIndex = take(surfaceIndex);
+        const globalCandidateIndex = take(candidateIndex);
+        const limitations = take(risk.limitations);
+        const summary = take(summaries);
+        const testDirectories = take(report.testDirectories);
+        const frameworkFiles = take(report.frameworkFiles);
+        const documentedBehaviourConflicts = take(risk.documentedBehaviourConflicts);
+        const sourceFiles = report.sourceFiles.filter(path => paths.has(path));
+        const reviewedSourcePaths = risk.reviewedSourcePaths.filter(path => paths.has(path));
+        const omitted = {
+          testFiles: tests.length - testFiles.length, reviewedTestPaths: reviewed.size - reviewedTestPaths.length,
+          sourceFiles: report.sourceFiles.length - sourceFiles.length, reviewedSourcePaths: risk.reviewedSourcePaths.length - reviewedSourcePaths.length,
+          globalSurfaceIndex: surfaceIndex.length - globalSurfaceIndex.length, globalCandidateIndex: candidateIndex.length - globalCandidateIndex.length,
+          limitations: risk.limitations.length - limitations.length, summaryLines: summaries.length - summary.length,
+          testDirectories: report.testDirectories.length - testDirectories.length, frameworkFiles: report.frameworkFiles.length - frameworkFiles.length,
+          documentedBehaviourConflicts: risk.documentedBehaviourConflicts.length - documentedBehaviourConflicts.length,
+        };
+        const payload = { ...input, candidates: [candidate], goal: settings.goal,
+          report: { ...report, sourceFiles, testFiles, testDirectories, frameworkFiles },
+          risk: { ...risk, surfaces, reviewedSourcePaths, reviewedTestPaths, limitations, summary: summary.join("\n"), documentedBehaviourConflicts },
+          selectionScope: { completeCandidateSet: input.candidates.length === 1, candidateIds: [candidate.id], globalSurfaceIndex, globalCandidateIndex, omitted,
+            instruction: "Context is partial. Decide only the supplied candidate. Omitted entries are not evidence of missing coverage." } };
+        const request = { ...original, messages: original.messages.map(message => message.role === "user" ? { ...message, content: JSON.stringify(payload) } : message) };
+        return { request, limitation: `selection_context_omitted:${candidate.id}:${JSON.stringify(omitted)}` };
+      };
+      let best = build(0);
+      if (!within(best.request)) return false;
+      let low = 0;
+      let high = tests.length + surfaceIndex.length + candidateIndex.length + risk.limitations.length + summaries.length
+        + report.testDirectories.length + report.frameworkFiles.length + risk.documentedBehaviourConflicts.length;
+      while (low < high) {
+        const mid = Math.ceil((low + high) / 2);
+        const attempt = build(mid);
+        if (within(attempt.request)) { best = attempt; low = mid; }
+        else high = mid - 1;
+      }
+      reduced.set(original.activityId, best);
+      return true;
+    };
     const fits = async (candidates: readonly TestGap[]) => {
       const request = selectionRequest(candidates);
-      return candidates.length <= maximumSelectionCandidates && !await harness.outputLimited(request.activityId) && harness.withinInputBudget(request.messages, maximum) && harness.estimateInitialTokens(request) <= maximum;
+      if (candidates.length > maximumSelectionCandidates || await harness.outputLimited(request.activityId)) return false;
+      if (within(request)) return true;
+      const only = candidates[0];
+      return candidates.length === 1 && only !== undefined && (reduced.has(request.activityId) || reduce(request, only));
     };
-    // Selection has no optional repository payload. Preserve every decision input and
-    // use the full repair headroom before asking the existing planner for smaller batches.
-    const select = (candidates: readonly TestGap[]) => {
-      const original = selectionRequest(candidates);
-      return harness.invoke({ ...original, schema: { parse: (value: unknown) => validateTestingSelection(value, candidates) },
+    const select = async (candidates: readonly TestGap[]) => {
+      const full = selectionRequest(candidates);
+      const partial = reduced.get(full.activityId);
+      const original = partial?.request ?? full;
+      const decision = await harness.invoke({ ...original, schema: { parse: (value: unknown) => validateTestingSelection(value, candidates) },
         refit: async (appended, activityId) => {
           const messages = [...original.messages, ...appended];
           if (harness.estimateInitialTokens({ ...original, activityId, messages }) > contextLimit) throw new Error("MODEL_REQUIRED_CONTEXT_LIMIT_EXCEEDED");
           return { messages, admittedAsRequired: false };
         } });
+      return partial ? { ...decision, limitations: [...decision.limitations, partial.limitation] } : decision;
     };
     const selection = await replanOnOutputLimit(async () => {
       if (await fits(input.candidates)) return await select(input.candidates);

@@ -25,6 +25,68 @@ function payload(request: HttpRequest): { system: string; input: Record<string, 
     input: JSON.parse(content.replaceAll("&quot;", '"').replaceAll("&apos;", "'").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&")) as Record<string, unknown> };
 }
 
+it.each(["small", "inventory", "multiple", "candidate"] as const)("bounds global selection context for a single %s", async scenario => {
+  const root = await mkdtemp(join(tmpdir(), "testing-global-")); roots.push(root);
+  const code = "export const app = false;";
+  const near = "app.unit.test.ts";
+  const distant = "aaa/tests/" + ("segment".repeat(26) + "/").repeat(4);
+  const tests = [near, ...Array.from({ length: scenario === "inventory" || scenario === "multiple" ? 96 : 0 }, (_, i) => `${distant}other-${i}.ts`)];
+  const snapshot = { root, files: ["app.ts", ...tests].map(path => {
+    const line = path === "app.ts" ? code : "test()";
+    return { path, lines: [line], byteLength: line.length, lineStartBytes: [0] };
+  }) };
+  const example = runConfigSchema.parse(JSON.parse(await readFile(new URL("../../../examples/audit-balanced.json", import.meta.url), "utf8")));
+  const profile = example.models["auditor-a"];
+  if (profile === undefined) throw new Error("FIXTURE_PROFILE_ABSENT");
+  const config = runConfigSchema.parse({ ...example, mode: "testing", scope: { kind: "repository" }, models: { analyst: { ...profile, capabilityTier: "frontier" } }, workflow: {
+    testing: { mode: "plan", goal: "Prevent production failures", roles: { analyst: "analyst", planner: "analyst" } },
+    modelExecution: { endpoints: [{ id: "primary", providerId: profile.provider, transport: profile.transport, endpoint: "https://fixture.example/v1", apiKeyEnvVar: "FIXTURE_KEY" }],
+      modelEndpoints: { analyst: "primary" }, maximumOutputTokens: 2000, maximumContextTokens: 36_000, maximumTokens: 10_000_000, maximumRetries: 0, timeoutMs: 30_000,
+      rateLimits: { [profile.provider]: { rpm: 1000, tpm: 10_000_000, maxConcurrent: 4 } } },
+  } });
+  const sent: Record<string, unknown>[] = [];
+  const options = { signal: new AbortController().signal, transport: { credential: () => "fixture", client: { async send(request: HttpRequest) {
+    const { system, input } = payload(request);
+    const respond = (output: unknown) => ({ status: 200, headers: {}, body: { output_text: JSON.stringify(output), usage: { input_tokens: 20, output_tokens: 30 } } });
+    if (system.startsWith("Select Testing gaps")) {
+      sent.push(input);
+      return respond({ selectedGapIds: (input["candidates"] as { id: string }[]).map(c => c.id), rejected: [], limitations: [] });
+    }
+    const inventory = input["inventory"] as { sourceFiles: string[]; testFiles: string[] };
+    return respond({ summary: "app risk", limitations: [], reviewedSourcePaths: inventory.sourceFiles, reviewedTestPaths: inventory.testFiles,
+      surfaces: inventory.sourceFiles.map(path => ({ id: "app", paths: [path], categories: scenario === "multiple" ? ["unit", "integration"] : ["unit"], severity: "high",
+        failureModes: [scenario === "candidate" ? "large failure ".repeat(20000) : "wrong state"],
+        evidence: [{ path, startLine: 1, endLine: 1, text: code }] })) });
+  } } } };
+  const analyse = () => modelTestingAnalysis(new RunStore(join(root, ".runs"), "run"), config, snapshot, options);
+  if (scenario === "candidate") {
+    await expect(analyse()).rejects.toThrow("TESTING_SELECTION_CANDIDATE_CONTEXT_EXCEEDED:GAP-app-1");
+    expect(sent).toHaveLength(0);
+    return;
+  }
+  const result = await analyse();
+  const expected = scenario === "multiple" ? ["GAP-app-1", "GAP-app-2"] : ["GAP-app-1"];
+  expect(result.gaps.map(g => g.id)).toEqual(expected);
+  expect(sent).toHaveLength(expected.length);
+  if (scenario === "small") {
+    expect(createHash("sha256").update(JSON.stringify(sent[0])).digest("hex")).toBe("4664f12e5573fb642ec6af1daf3b20d87249f0f58f49203c91c201f74d42b6b9");
+    expect(result.limitations).toEqual([]);
+  } else {
+    const report = sent[0]?.["report"] as { testFiles: string[] };
+    const risk = sent[0]?.["risk"] as { reviewedTestPaths: string[]; surfaces: unknown[] };
+    expect(report.testFiles).toContain(near);
+    expect(risk.surfaces).toEqual(result.risk.surfaces);
+    const omitted = tests.length - report.testFiles.length;
+    expect(omitted).toBeGreaterThan(0);
+    expect(sent[0]?.["selectionScope"]).toMatchObject({ omitted: { testFiles: omitted, reviewedTestPaths: result.risk.reviewedTestPaths.length - risk.reviewedTestPaths.length } });
+    expect(result.limitations.some(line => line.includes(`"testFiles":${omitted}`))).toBe(true);
+    expect(result.inventory.testFiles).toHaveLength(tests.length);
+    expect(await analyse()).toEqual(result);
+    expect(sent).toHaveLength(expected.length);
+    expect(result.limitations.filter(line => line.startsWith("selection_context_omitted:"))).toHaveLength(expected.length);
+  }
+}, 30000);
+
 it.each(["complete", "interrupted", "output-limited"] as const)("selects an oversized gap candidate set through bounded durable batches: %s", async (scenario) => {
   const root = await mkdtemp(join(tmpdir(), "testing-selection-")); roots.push(root);
   const surfaces = ["auth", "session", "billing", "export"];
