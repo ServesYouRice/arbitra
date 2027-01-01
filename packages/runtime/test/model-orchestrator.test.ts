@@ -32,7 +32,7 @@ const SUGGESTED_QUESTIONS = [
 ] as const;
 afterEach(async () => { await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
 
-async function fixture(options: { secondFile?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; planQuestion?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; singleVote?: "accept" | "reject"; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two" | "resolved"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" } = {}) {
+async function fixture(options: { secondFile?: boolean; supplements?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; planQuestion?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; singleVote?: "accept" | "reject"; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two" | "resolved"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "arbitra-model-run-")); directories.push(directory);
   const manyIssues = options.largePeerContext === true || options.largePlannerContext === true;
   // A cited line that names a function another file defines: the question is handed that definition.
@@ -82,7 +82,7 @@ async function fixture(options: { secondFile?: boolean; revision?: "resolved" | 
   const verificationInputs: { candidateId: string; unresolvedPeerOperations: { candidateIds: string[] }[]; sourcePaths: string[]; question?: string; findings?: Record<string, unknown>[]; request?: unknown; relatedSource?: { definitions: { at: string }[]; callers: { at: string }[] }; label?: string; keys?: string[] }[] = [];
   // By place: a question about more than one place is rejected, and of the places only the holding ones (the second
   // line unless set) hold.
-  const byPlace = (question: string) => { const places = question.match(/a\.ts:\d+/gu) ?? []; return places.length === 1 && (options.holdingPlaces ?? ["a.ts:2"]).includes(places[0] ?? "") ? "CONFIRMED" : "REJECTED"; };
+  const byPlace = (question: string) => { const places = question.match(/[ab]\.ts:\d+/gu) ?? []; return places.length === 1 && (options.holdingPlaces ?? ["a.ts:2"]).includes(places[0] ?? "") ? "CONFIRMED" : "REJECTED"; };
   const plannerContexts: { unresolvedPeerOperations: { candidateIds: string[] }[] }[] = [];
   // The constraints each planner call is given.
   const plannerConstraints: { stage: string; constraints: string[] }[] = [];
@@ -191,6 +191,15 @@ async function fixture(options: { secondFile?: boolean; revision?: "resolved" | 
       if (options.singleVote !== undefined) {
         const reply = output as { operations: { type: string }[] };
         reply.operations = request.url.includes("auditor-c") ? reply.operations.map((op) => ({ ...op, type: options.singleVote ?? op.type })) : [];
+      }
+      if (options.supplements === true && input.round === 1 && request.url.includes("auditor-a")) {
+        const reply = output as { operations: unknown[]; locations: unknown[] };
+        reply.locations.push({ id: "new:other", path: "b.ts", startLine: 1, endLine: 1 });
+        for (const type of ["add_evidence", "add_counter_evidence"]) {
+          const id = `new:quote-${type}`;
+          reply.operations.push({ type, candidateId: Object.keys(input.candidates)[0], authorId: "self", round: 1,
+            operationId: `new:op-${type}`, citedEvidenceIds: [id], evidence: { id, text: "export const other = 1;", locationIds: ["new:other"] } });
+        }
       }
       if (options.largePlannerContext === true && input.round === 1 && request.url.includes("auditor-a")) {
         (output as { operations: unknown[] }).operations.push(...Object.values(input.candidates).map(({ candidateId, sources }, index) => ({ operationId: `new:supplement-${index}`, candidateId, authorId: "self", round: 1, type: "supplement_remediation", citedEvidenceIds: sources.flatMap(({ evidence }) => evidence.map(({ id }) => id)), text: `Original detail ${candidateId}: ` + "Preserve guard. ".repeat(1200) })));
@@ -1972,6 +1981,33 @@ describe("composed model audits", () => {
     expect(result.state).toBe("COMPLETED");
     const artifacts = await core.artifacts(result.runId);
     expect(artifacts.filter(({ kind }) => kind.startsWith("verification-second-opinion-")).length).toBeGreaterThan(0);
+  });
+
+  it("publishes the polarity of peer supplements while keeping original findings unmarked", async () => {
+    const { create, config } = await fixture({ secondFile: true, supplements: true });
+    const core = create();
+    const result = await core.run(config);
+    expect(result.state).toBe("COMPLETED");
+    const artifact = (await core.artifacts(result.runId)).find(({ kind }) => kind === "source-findings");
+    const rows = JSON.parse((await core.artifact(result.runId, artifact?.artifactId ?? "") as { content: string }).content) as { supplement?: unknown }[];
+    expect(rows[0]).not.toHaveProperty("supplement");
+    expect(rows.flatMap(({ supplement }) => supplement ?? [])).toMatchObject(["supporting", "counter"].map(polarity => ({
+      polarity, authorId: "auditor-a", operationId: expect.any(String), sourceFindingIds: expect.arrayContaining(["auditor-a/1"]),
+    })));
+  });
+
+  it.each([false, true])("never rechecks a supplement as an independent claim (merge: %s)", async (merge) => {
+    const { create, config, verificationInputs } = await fixture({ secondFile: true, supplements: true, ambiguousClustering: merge, verificationByPlace: true, holdingPlaces: ["b.ts:1"] });
+    const core = create();
+    const result = await core.run({ ...config, verification: { ...config.verification, reaskMergedPlaces: "always" } });
+    expect(result.state).toBe("COMPLETED");
+    expect(verificationInputs).toHaveLength(merge ? 4 : 1);
+    for (const input of verificationInputs.slice(1)) {
+      expect(input.question).not.toContain("b.ts");
+      expect(input.findings?.filter(row => JSON.stringify(row).includes("export const other = 1;"))).toHaveLength(2);
+    }
+    const artifact = (await core.artifacts(result.runId)).find(({ kind }) => kind === "canonical-issues");
+    expect(JSON.parse((await core.artifact(result.runId, artifact?.artifactId ?? "") as { content: string }).content)).toMatchObject({ issues: [{ verificationOutcome: "REJECTED" }] });
   });
 
   it("asks about each place of a rejected merge on its own when told to, and keeps the place that holds", async () => {

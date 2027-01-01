@@ -851,26 +851,36 @@ export class ModelAuditPipeline {
     // confirmed, under the first one's title. One extra question per place, for rejected merges only.
     const held = new Map<string, readonly AuditFinding[]>();
     const separately = async (request: ModelVerificationRequest, rejected: ModelVerificationResponse): Promise<ModelVerificationResponse> => {
-      const places = findingsByPlace(candidateFindings[request.candidateId] ?? []);
+      const members = candidateFindings[request.candidateId] ?? [];
+      const claims = members.filter(member => member.supplement === undefined);
+      const places = findingsByPlace(claims);
       if (places.length < 2) return rejected;
       // Only across files unless the run says `verification.reaskMergedPlaces: "always"`. Observed (P20 pilot): the
       // re-asks were 10 to 16% of a panel's tokens and 7 of 50 confirmed, none of them a planted defect.
       if (this.config.verification["reaskMergedPlaces"] !== "always" && new Set(places.flatMap((findings) => findings.flatMap(({ locations }) => locations.map(({ path }) => path)))).size < 2) return rejected;
       const asked: { sourceFindingIds: readonly string[]; activityId: string; outcome: string | null }[] = [];
       const confirmed: { answer: ModelVerificationResponse; findings: readonly AuditFinding[] }[] = [];
-      for (const findings of places) {
+      const originals = new Set(claims.map(member => member.sourceFindingId));
+      for (const place of places) {
+        // Evidence follows the claims it was submitted against. If none survive, show it at every place.
+        const supplements = members.filter(({ supplement }) => {
+          if (supplement === undefined) return false;
+          const targets = supplement.sourceFindingIds.filter(id => originals.has(id));
+          return targets.length === 0 || place.some(member => targets.includes(member.sourceFindingId));
+        });
+        const findings = [...place, ...supplements];
         const evidenceIds = new Set(findings.flatMap(({ evidence }) => evidence.map(({ id }) => id)));
         const citedContext = request.context.citedContext.filter(({ evidenceId }) => evidenceIds.has(evidenceId));
         if (citedContext.length === 0) continue;
         const sourceFindingIds = findings.map(({ sourceFindingId }) => sourceFindingId);
-        const single = { ...request, question: verificationQuestion(findings), context: { ...request.context, citedContext } };
+        const single = { ...request, question: verificationQuestion(place), context: { ...request.context, citedContext } };
         const stage = question(single, findings, `verification/${request.candidateId}/place/${createHash("sha256").update(JSON.stringify(sourceFindingIds)).digest("hex").slice(0, 16)}`);
         if (!allowed(request.candidateId, stage.activityId)) continue;
         let answer: ModelVerificationResponse;
         try { answer = await askQuestion(single, findings, stage.activityId); }
         catch (error) { answer = await unanswered(single, stage.activityId, error); }
         asked.push({ sourceFindingIds, activityId: stage.activityId, outcome: answer.outcome });
-        if (answer.outcome === "CONFIRMED") confirmed.push({ answer, findings });
+        if (answer.outcome === "CONFIRMED") confirmed.push({ answer, findings: place });
       }
       await context.store.publish(`verification-places-${request.candidateId}`, { candidateId: request.candidateId, rejectedAs: rejected.activityId, asked });
       const [first] = confirmed;

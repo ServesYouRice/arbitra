@@ -7,6 +7,13 @@ export type Severity = "critical" | "high" | "medium" | "low" | "informational";
 /** Carries both the validation shape and the clustering shape for one finding. */
 export interface AuditFinding extends ValidatableFinding, ClusterableFinding {
   readonly sourceFindingId: string;
+  /** Only board-generated copies carry this. Older unmarked findings remain claims. */
+  readonly supplement?: {
+    readonly polarity: "supporting" | "counter";
+    readonly authorId: string;
+    readonly operationId: string;
+    readonly sourceFindingIds: readonly string[];
+  };
   readonly category: string;
   readonly title: string;
   readonly severity: Severity;

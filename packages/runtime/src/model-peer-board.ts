@@ -53,7 +53,12 @@ export class ModelPeerBoard {
         const first = projected.candidates[operation.candidateId]?.sourceFindingIds[0];
         const source = committed?.[operation.candidateId]?.[0] ?? (first === undefined ? undefined : pending.get(first));
         if (source === undefined) throw new Error("BOARD_SOURCE_FINDING_ABSENT");
-        const finding: AuditFinding = { ...source, sourceFindingId: `${operation.operationId}/evidence`, locations: batch.locations.filter(({ id }) => operation.evidence.locationIds.includes(id)), evidence: [operation.evidence] };
+        const sourceFindingIds = committed?.[operation.candidateId]?.filter(member => member.supplement === undefined).map(member => member.sourceFindingId)
+          ?? projected.candidates[operation.candidateId]?.sourceFindingIds ?? [];
+        const finding: AuditFinding = { ...source, supplement: {
+          polarity: operation.type === "add_evidence" ? "supporting" : "counter",
+          authorId: operation.authorId, operationId: operation.operationId, sourceFindingIds,
+        }, sourceFindingId: `${operation.operationId}/evidence`, locations: batch.locations.filter(({ id }) => operation.evidence.locationIds.includes(id)), evidence: [operation.evidence] };
         origins.set(finding.sourceFindingId, source.sourceFindingId);
         const entries = additions.get(operation.candidateId) ?? [...this.additions.get(operation.candidateId) ?? []];
         entries.push(finding); additions.set(operation.candidateId, entries);
