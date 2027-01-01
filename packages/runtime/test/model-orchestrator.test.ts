@@ -36,7 +36,7 @@ const SUGGESTED_QUESTIONS = [
 ] as const;
 afterEach(async () => { await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
 
-async function fixture(options: { secondFile?: boolean; supplements?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; planQuestion?: boolean; outlineOnly?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; limitGroup?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; singleVote?: "accept" | "reject"; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two" | "resolved"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" | "contradictory" } = {}) {
+async function fixture(options: { secondFile?: boolean; supplements?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; planQuestion?: boolean; outlineOnly?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; limitGroup?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; singleVote?: "accept" | "reject"; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two" | "resolved"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; answerLimit?: "fresh" | "recorded" | "singleton"; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" | "contradictory" } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "arbitra-model-run-")); directories.push(directory);
   const manyIssues = options.largePeerContext === true || options.largePlannerContext === true;
   // A cited line that names a function another file defines: the question is handed that definition.
@@ -52,6 +52,13 @@ async function fixture(options: { secondFile?: boolean; supplements?: boolean; r
   const template = example.models["auditor-a"];
   if (template === undefined) throw new Error("FIXTURE_PROFILE_ABSENT");
   const planTemplate = planIRSchema.parse(JSON.parse(await readFile(new URL("../../schemas/test/golden/plan-ir.valid.json", import.meta.url), "utf8")));
+  if (options.answerLimit !== undefined) {
+    const task = planTemplate.tasks[0]; const routing = planTemplate.routingRecommendations[0];
+    if (task === undefined || routing === undefined) throw new Error("FIXTURE_PLAN_ABSENT");
+    planTemplate.tasks = [1, 2, 3].map(index => ({ ...task, id: `TASK-00${index}`, scope: { ...task.scope, likelyFiles: [`part-${index}.ts`] },
+      implementationGuidance: [index === 3 ? "Keep this unchanged." : "Apply Q-null and Q-log."] }));
+    planTemplate.routingRecommendations = planTemplate.tasks.map(({ id }) => ({ ...routing, taskId: id }));
+  }
   if (options.largeCriticContext === true) {
     const task = planTemplate.tasks[0]; const routing = planTemplate.routingRecommendations[0];
     if (task === undefined || routing === undefined) throw new Error("FIXTURE_PLAN_ABSENT");
@@ -331,8 +338,18 @@ async function fixture(options: { secondFile?: boolean; supplements?: boolean; r
       if (options.suggestedQuestions !== true) expect(input.operatorAnswers).toEqual(options.revisionQuestion === true ? [{ questionId: "Q-revision", question: "Keep the old default for callers that pass no value?", answer: "Keep it." }]
         : options.revisionPatchOutputLimit === true ? expect.arrayContaining([expect.objectContaining({ questionId: expect.stringMatching(/\/not-revised\//u), answer: "Leave the task as it is." })])
         : [{ questionId: "Q-null", question: "Throw or default when the value is null?", answer: "Throw a typed error." }]);
+      if (options.answerLimit !== undefined) return { status: 200, headers: {}, body: { status: "incomplete", incomplete_details: { reason: "max_output_tokens" }, output_text: '{"resolutions":', usage: { input_tokens: 10, output_tokens: 2_000 } } };
       // The reply keeps the answered question; the runtime removes it.
       output = { ...input.plan, title: "Answered plan" };
+    } else if (system.startsWith("Apply the supplied operator answers")) {
+      requests.push({ stage: "answer-patch", url: request.url });
+      const input = JSON.parse(user) as { selectedTasks: ReturnType<typeof planIRSchema.parse>["tasks"]; operatorAnswers: { questionId: string; answer: string }[] };
+      expect(input.selectedTasks.some(task => task.id === "TASK-003")).toBe(false);
+      if (input.operatorAnswers.length > 1 || input.selectedTasks.length > 1 || options.answerLimit === "singleton" && input.operatorAnswers[0]?.questionId === "Q-log") return { status: 200, headers: {}, body: { status: "incomplete", incomplete_details: { reason: "max_output_tokens" }, output_text: '{"resolutions":', usage: { input_tokens: 10, output_tokens: 2_000 } } };
+      output = { resolutions: input.operatorAnswers.map(({ questionId, answer }) => ({ critiqueItemId: questionId, resolution: answer })),
+        tasks: input.selectedTasks.map(task => ({ ...task, acceptanceCriteria: [...task.acceptanceCriteria, ...input.operatorAnswers.map(entry => entry.answer)] })), retiredTaskIds: [],
+        lineage: input.selectedTasks.map(({ id }) => ({ previousTaskId: id, nextTaskIds: [id], rationale: "Applied decision" })),
+        addedQuestions: [], addedValidation: [], issueToValidation: [], requirementLinks: [], planAdditions: { implementationStrategy: [], dependencies: [], rolloutConcerns: [], migrationConcerns: [] } };
     } else if (system.startsWith("Revise the selected tasks")) {
       requests.push({ stage: "revision-patch", url: request.url });
       if (failRevisionPatch && requests.filter(({ stage }) => stage === "revision-patch").length === 2) return { status: 503, headers: {}, body: {} };
@@ -985,6 +1002,44 @@ describe("composed model audits", () => {
     const gate = await resumed.gate(result.runId);
     expect(gate.reasons).not.toContain("blocking_plan_questions");
     expect(gate.reasons).not.toContain("checkpoint_pending:plan-questions");
+  });
+
+  it.each(["fresh", "recorded", "singleton"] as const)("applies saved answers by question and task after a %s output limit", async answerLimit => {
+    const { create, config, directory, requests } = await fixture({ suggestedQuestions: true, answerLimit });
+    const core = create();
+    const { runId } = await core.run({ ...config, workflow: { ...config.workflow, checkpoints: { mode: "interactive" }, answerCheck: false } });
+    const pending = (await core.status(runId)).checkpoints.find(entry => entry.kind === "plan-questions");
+    if (pending?.kind !== "plan-questions") throw new Error("PLAN_QUESTIONS_CHECKPOINT_ABSENT");
+    const store = new RunStore(join(directory, ".runs", "runs"), runId);
+    const read = async () => {
+      const artifact = (await core.artifacts(runId)).find(entry => entry.kind === "plan-ir");
+      return planIRSchema.parse(JSON.parse((await core.artifact(runId, artifact?.artifactId ?? "") as { content: string }).content));
+    };
+    const before = await read();
+    await core.respondCheckpoint(runId, "plan-questions", { version: pending.version, answers: [{ questionId: "Q-null", answer: "Throw." }, { questionId: "Q-log", answer: "Use Log.ts." }] });
+    if (answerLimit === "recorded") {
+      const activityId = `planner/answers/${pending.version}`;
+      await store.publish(outputLimitKind(activityId), { activityId, turnActivityId: activityId, maximumOutputTokens: 16000 }, activityId);
+      expect((await core.artifacts(runId)).map(entry => entry.kind)).toContain(outputLimitKind(activityId));
+    }
+    const resumed = create(); await resumed.resume(runId);
+    expect((await resumed.wait(runId)).state).toBe(answerLimit === "singleton" ? "BLOCKED" : "COMPLETED");
+    expect(requests.filter(entry => entry.stage === "plan-answers")).toHaveLength(answerLimit === "recorded" ? 0 : 1);
+    const after = await read();
+    expect(after.tasks[2]).toEqual(before.tasks[2]);
+    for (const task of after.tasks.slice(0, 2)) {
+      expect(task.acceptanceCriteria).toContain("Throw.");
+      if (answerLimit !== "singleton") expect(task.acceptanceCriteria).toContain("Use Log.ts.");
+    }
+    expect(after.unresolvedQuestions.filter(q => !q.blocking)).toEqual(before.unresolvedQuestions.filter(q => !q.blocking));
+    const blocking = after.unresolvedQuestions.filter(q => q.blocking);
+    if (answerLimit === "singleton") expect(blocking).toMatchObject([{ id: "Q-log", blocking: true, question: expect.stringContaining("Use Log.ts.") }]);
+    else {
+      expect(blocking).toEqual([]);
+      const count = requests.length;
+      await expect(create().resume(runId)).rejects.toThrow("RUN_NOT_RESUMABLE");
+      expect(requests).toHaveLength(count);
+    }
   });
 
   it("suggests an answer to each question, has another vendor answer the blocking ones on its own, and takes together only those both answered alike", async () => {
