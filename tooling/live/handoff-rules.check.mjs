@@ -61,11 +61,18 @@ test("the handoff stops before executable discovery unless the exact preview is 
   write(entry, isolated);
   write("tooling/live/fixture-repo/a.js", "");
   write("tooling/live/stub.mjs", `
-    import { appendFileSync } from "node:fs";
-    export const execFileSync = program => program === "git" ? "" : ${JSON.stringify(JSON.stringify({ result: { artifacts: { implementation: { content } } } }))};
+    import { appendFileSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
+    export const execFileSync = program => program === "git" ? "" : readFileSync("export.json", "utf8");
     export function spawnSync(program, args, options) {
       appendFileSync("calls", JSON.stringify({ program, args, prompt: options?.input }) + "\\n");
-      return { status: 0, stdout: "{}" };
+      const path = (options ?? args).cwd + "/implementation/progress.jsonl";
+      const model = process.argv.at(-1);
+      if (program === "stub") {
+        const taskId = /TASK-[0-9]+/u.exec(options.input)[0];
+        if (model === "missing") unlinkSync(path);
+        else appendFileSync(path, JSON.stringify({ taskId, status: model === "blocked" ? "blocked" : "completed" }) + "\\n");
+      } else if (model === "blocked") writeFileSync(path, JSON.stringify({ taskId: "TASK-001", status: "completed" }));
+      return { status: program !== "stub" && model === "failed-check" ? 1 : 0, stdout: model === "unreadable" ? "{" : JSON.stringify({ is_error: model === "error" }) };
     }
   `);
   write("packages/providers/dist/src/transports/cli/discovery.js", 'export const resolveCliExecutable = () => ({ found: true, executable: { command: "stub", prefixArguments: [] } });');
@@ -73,10 +80,14 @@ test("the handoff stops before executable discovery unless the exact preview is 
     import { mkdirSync, writeFileSync } from "node:fs";
     export const renderImplementation = () => ({});
     export function writeImplementation(tree, path) {
-      mkdirSync(path);
+      mkdirSync(path, { recursive: true });
       writeFileSync(path + "/progress.jsonl", tree["progress.jsonl"]);
     }
   `);
+  const setTasks = tasks => write("export.json", JSON.stringify({ result: { artifacts: { implementation: {
+    content: JSON.stringify({ "manifest.json": JSON.stringify({ tasks }) }),
+  } } } }));
+  setTasks([task]);
   const approved = run("--approve", digest, "--model", "fixture");
   assert.equal(approved.status, 0, approved.stderr);
   const calls = readFileSync(join(root, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line));
@@ -86,6 +97,21 @@ test("the handoff stops before executable discovery unless the exact preview is 
   assert.equal(agent.args[agent.args.indexOf("--model") + 1], "fixture");
   assert.ok(agent.prompt.includes(JSON.stringify([command])));
   assert.ok(agent.args[agent.args.indexOf("--allowedTools") + 1].endsWith(`Bash(${command})`));
+  const summary = () => JSON.parse(readFileSync(join(root, ".runs/live/work/sample/handoff/result.json"), "utf8"));
+  for (const mode of ["blocked", "missing", "error", "unreadable", "failed-check"]) {
+    const refused = run("--approve", digest, "--model", mode);
+    assert.equal(refused.status, 1, mode);
+    assert.equal(summary().accepted, false);
+    assert.equal(summary().tasks[0].outcome, "refused");
+    assert.ok(existsSync(join(root, ".runs/live/work/sample/handoff/TASK-001.transcript.txt")));
+    assert.ok(existsSync(join(root, ".runs/live/work/sample/handoff/changes.diff")));
+  }
+  setTasks([{ ...task, verification: { commands: [], checks: ["Read the guide"] } }, { ...task, id: "TASK-002" }]);
+  const reviewDigest = JSON.parse(run().stdout).digest;
+  assert.equal(run("--approve", reviewDigest, "--model", "fixture").status, 1);
+  assert.deepEqual(summary().tasks.map(entry => entry.outcome), ["needs_review", "accepted"]);
+  assert.deepEqual(summary().needsReview, ["TASK-001"]);
+  assert.deepEqual(summary().tasks[0].unevaluatedChecks, ["Read the guide"]);
 });
 
 test("approval binds the run and every ordered grant field", async () => {
@@ -101,4 +127,24 @@ test("approval binds the run and every ordered grant field", async () => {
   }
   const other = { taskId: "other", write: [], commands: [] };
   assert.notEqual(approvalDigest("run", [grant, other]), approvalDigest("run", [other, grant]));
+});
+
+test("acceptance requires clean exit, valid new completion and successful verification", async () => {
+  const { taskOutcome } = await import("./handoff-rules.mjs");
+  const result = { taskId: task.id, agent: { exitCode: 0, isError: false }, contractPreserved: true, outsideGrant: [],
+    verification: [{ expectedExitCode: 1, exitCode: 1 }], unevaluatedChecks: ["Read the guide"] };
+  const line = (status, extra = {}) => JSON.stringify({ taskId: task.id, status, ...extra }) + "\n";
+  const previous = line("completed", { taskId: "TASK-000" });
+  const done = previous + line("in_progress") + line("completed");
+  assert.equal(taskOutcome(result, previous, done).outcome, "accepted");
+  assert.equal(taskOutcome({ ...result, verification: [] }, previous, done).outcome, "needs_review");
+  const refused = (changes, current) => {
+    const decision = taskOutcome({ ...result, ...changes }, previous, current);
+    assert.equal(decision.outcome, "refused");
+    assert.ok(decision.reasons.length);
+  };
+  for (const current of [null, "", previous, line("completed"), previous + previous, done + line("blocked"),
+    done + line("pending"), done + line("unknown"), done + "null", done + "[]", done + "{", done + line("completed", { issues: [{ result: "blocked" }] })]) refused({}, current);
+  for (const changes of [{ contractPreserved: false }, { outsideGrant: ["b.js"] }, { agent: { exitCode: 0, isError: true } },
+    { agent: { exitCode: 0, isError: null } }, { agent: { exitCode: 1, isError: false } }, { verification: [{ expectedExitCode: 0, exitCode: 1 }] }]) refused(changes, done);
 });

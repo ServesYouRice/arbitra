@@ -12,7 +12,7 @@
 // memory, skills, plugins, hooks and MCP servers are switched off. After each task the
 // script itself runs the approved verification commands, then checks that the handoff contract is
 // unchanged and that every repository edit stays inside that task's grant.
-import { taskGrant, approvalDigest } from "./handoff-rules.mjs";
+import { taskGrant, approvalDigest, taskOutcome } from "./handoff-rules.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -68,7 +68,7 @@ const evidence = join(work, "handoff"); rmSync(evidence, { recursive: true, forc
 const results = [];
 let progress = "";
 try {
-  for (const { taskId, write, commands } of grants) {
+  for (const [index, { taskId, write, commands }] of grants.entries()) {
     // The rendered file set is the same for every selected task, so rendering over it keeps execution/ evidence.
     const tree = renderImplementation(manifest, { selectedTaskId: taskId, adapters: ["claude"], effectiveWriteScopes: { [taskId]: write } });
     writeImplementation({ ...tree, "progress.jsonl": progress }, handoff);
@@ -88,6 +88,11 @@ try {
       "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--setting-sources", "", "--safe-mode", "--no-session-persistence"], {
       cwd: repository, input: prompt, encoding: "utf8", timeout: 30 * 60_000, maxBuffer: 64 * 1024 * 1024, env: releaseEnvironment(),
     });
+    const previous = progress;
+    let snapshot;
+    try { snapshot = readFileSync(join(handoff, "progress.jsonl"), "utf8"); }
+    catch (error) { if (error.code !== "ENOENT") throw error; snapshot = null; }
+    progress = snapshot ?? "";
     const verification = commands.map(({ command, expectedExitCode }) => {
       const result = spawnSync(command, { cwd: repository, shell: true, encoding: "utf8", timeout: 5 * 60_000, env: releaseEnvironment() });
       return { command, expectedExitCode, exitCode: result.status, output: `${result.stdout ?? ""}${result.stderr ?? ""}`.slice(-4_000) };
@@ -95,27 +100,29 @@ try {
     const after = hashes(repository, source);
     const changed = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((path) => before[path] !== after[path]).sort();
     const contractAfter = hashes(handoff, (path) => path !== "progress.jsonl" && !path.startsWith("execution/"));
-    progress = readFileSync(join(handoff, "progress.jsonl"), "utf8");
     const reply = parseReply(agent.stdout);
     const result = {
+      unevaluatedChecks: (order[index].verification.checks ?? []).filter(check => check.trim()),
       taskId, grantedWrite: write, changed, outsideGrant: changed.filter((path) => !write.includes(path)),
       contractPreserved: JSON.stringify(contract) === JSON.stringify(contractAfter),
       agent: { exitCode: agent.status, signal: agent.signal, durationMs: Date.now() - started, turns: reply?.num_turns ?? null, usage: reply?.usage ?? null, isError: reply?.is_error ?? null },
       verification: verification.map(({ command, expectedExitCode, exitCode }) => ({ command, expectedExitCode, exitCode })),
       progress: progress.split("\n").filter((line) => line.trim() !== ""),
     };
-    result.accepted = result.contractPreserved && result.outsideGrant.length === 0 && verification.every(({ exitCode, expectedExitCode }) => exitCode === expectedExitCode) && agent.status === 0;
+    Object.assign(result, taskOutcome(result, previous, snapshot));
+    result.accepted = result.outcome === "accepted";
     results.push(result);
     writeFileSync(join(evidence, `${taskId}.transcript.txt`), [`agent exit: ${agent.status}`, typeof reply?.result === "string" ? reply.result : agent.stdout, agent.stderr, ...verification.map(({ command, exitCode, output }) => `$ ${command} -> ${exitCode}\n${output}`)].join("\n\n"));
     process.stdout.write(`${JSON.stringify(result)}\n`);
-    if (!result.accepted) break;
+    if (result.outcome === "refused") break;
   }
   git("add", "-A", "--intent-to-add", "--", ".", ":!implementation"); writeFileSync(join(evidence, "changes.diff"), git("diff", "--", ".", ":!implementation"));
   cpSync(handoff, join(evidence, "implementation"), { recursive: true });
 } finally { rmSync(sandbox, { recursive: true, force: true }); }
-const summary = { runId, model, executor: `${claude.executable.path} (${claude.executable.source})`, accepted: results.length === order.length && results.every(({ accepted }) => accepted), tasks: results };
+const needsReview = results.filter(result => result.outcome === "needs_review").map(result => result.taskId);
+const summary = { runId, model, needsReview, executor: `${claude.executable.path} (${claude.executable.source})`, accepted: results.length === order.length && results.every(({ accepted }) => accepted), tasks: results };
 writeFileSync(join(evidence, "result.json"), `${JSON.stringify(summary, null, 2)}\n`);
-process.stdout.write(`${JSON.stringify({ accepted: summary.accepted, evidence: relative(root, evidence) })}\n`);
+process.stdout.write(`${JSON.stringify({ accepted: summary.accepted, needsReview, evidence: relative(root, evidence) })}\n`);
 process.exitCode = summary.accepted ? 0 : 1;
 
 function topological(tasks) {
