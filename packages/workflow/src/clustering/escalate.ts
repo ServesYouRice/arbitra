@@ -1,7 +1,8 @@
 import { clustersFrom, deterministicClusteringStrategy, find, isLikelyPair, mergeParent, parentFrom, SAME_ANSWER_SIGNAL } from "./deterministic.js";
 import type { AmbiguousPair, ClusterOperation, ClusteringMetrics, ClusteringResult, ClusteringStrategy, ClusterRelationship, ValidatedClusterInput } from "./types.js";
 
-export interface SemanticClusteringDecision { readonly relationship: ClusterRelationship; readonly inputTokens: number | null; readonly outputTokens: number | null; readonly cost: number | null }
+/** Null means no usable answer. It is neither a merge nor an instruction to keep separate. */
+export interface SemanticClusteringDecision { readonly relationship: ClusterRelationship | null; readonly inputTokens: number | null; readonly outputTokens: number | null; readonly cost: number | null }
 export interface SemanticClusteringPair { readonly left: ValidatedClusterInput; readonly right: ValidatedClusterInput; readonly signals: readonly string[] }
 export interface SemanticClusteringRuntime { readonly capability: "fast" | "balanced"; classify(pair: SemanticClusteringPair): Promise<SemanticClusteringDecision>;
   /** Optional: classifies several pairs in as few calls as the runtime can. Decisions come back in pair order, with the number of calls made. */
@@ -59,7 +60,10 @@ export async function cluster(findings: readonly ValidatedClusterInput[], option
   }
   let tokens: number | null = 0; let cost: number | null = 0;
   const byPair = new Map(selected.map((pair, index) => [pair, decisions[index]]));
-  const separate = selected.filter(pair => byPair.get(pair)?.relationship !== "same_root_cause");
+  const separate = selected.filter(pair => {
+    const relationship = byPair.get(pair)?.relationship;
+    return relationship != null && relationship !== "same_root_cause";
+  });
   // Read both roots again after every union. A later positive decision may bridge a negative pair indirectly.
   const canJoin = (left: string, right: string) => left !== right && !separate.some(pair => {
     const a = find(parent, pair.leftId);

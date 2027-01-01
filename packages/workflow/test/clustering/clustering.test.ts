@@ -270,6 +270,19 @@ describe("semantic decisions across components", () => {
     }
   });
 
+  it("leaves an undecided comparison neutral while two other decisions join its endpoints", async () => {
+    const result = await cluster(["A", "B", "C"].map(id => input(id)), {
+      strategy: ordered([["A"], ["B"], ["C"]], [["A", "B"], ["A", "C"], ["B", "C"]]), maximumEscalatedPairs: 3,
+      semantic: { capability: "fast", async classify({ left, right }) {
+        if (left.finding.sourceFindingId === "A" && right.finding.sourceFindingId === "C") return { relationship: null, inputTokens: null, outputTokens: null, cost: null };
+        return decision("same_root_cause");
+      } },
+    });
+    expect(result.clusters).toHaveLength(1);
+    expect(result.operations).toHaveLength(2);
+    expect(result.ambiguousPairs.map(pair => pair.relationship)).toEqual(["same_root_cause", null, "same_root_cause"]);
+  });
+
   it.each([false, true])("skips already joined pairs before the limit and preserves decision identity (batch %s)", async batch => {
     const seen: string[] = [];
     const groups = [["A", "B"], ["C"], ["D"]];

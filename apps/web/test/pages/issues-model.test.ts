@@ -60,6 +60,7 @@ describe("the Issues tab's reading of the records", () => {
   });
 
   it("describes what the audit could not see whichever producer recorded it, and an entry of an unknown shape as recorded", () => {
+    expect(describeUnexaminedSurface({ kind: "clustering_output_rejected", pairId: "pair-a", activityId: "semantic-clustering/pair-a", reason: "output limit" })).toBe("clustering undecided · pair-a · output limit");
     expect(describeUnexaminedSurface({ kind: "peer_review_output_rejected", round: 1, auditorId: "auditor-c", scopeId: null, reason: "operation must cite at least one evidence ID" })).toBe("peer review output rejected · round 1 · auditor-c · operation must cite at least one evidence ID");
     expect(describeUnexaminedSurface({ kind: "peer_operation_conflict", conflict: { candidateIds: ["C-1", "C-2"], reason: "contradictory_severity" } })).toBe("peer operations conflict · contradictory_severity · C-1, C-2");
     expect(describeUnexaminedSurface({ kind: "verification_check_incomplete_or_failed", candidateId: "C-3", checkId: "check-1", state: "completed", status: "exited", exitCode: 1 })).toBe("verification check not passed · C-3 · check-1 · completed · exited · exit 1");

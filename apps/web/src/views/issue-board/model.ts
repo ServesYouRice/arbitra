@@ -25,6 +25,7 @@ export function describeUnexaminedSurface(entry: PersistedCoverageEntry): string
     case "verification_check_deferred": return `verification check deferred · ${text(fields["candidateId"])} · ${text(fields["checkId"])}`;
     case "verification_check_incomplete_or_failed": return [`verification check not passed · ${text(fields["candidateId"])} · ${text(fields["checkId"])} · ${text(fields["state"])}`, ...(fields["status"] == null ? [] : [text(fields["status"])]), ...(fields["exitCode"] == null ? [] : [`exit ${text(fields["exitCode"])}`])].join(" · ");
     case "peer_operation_conflict": return conflict === null ? recorded(entry) : `peer operations conflict · ${text(conflict["reason"])} · ${strings(conflict["candidateIds"]).join(", ")}`;
+    case "clustering_output_rejected": return `clustering undecided · ${text(fields["pairId"])} · ${text(fields["reason"])}`;
     case "peer_review_output_rejected": return [`peer review output rejected · round ${text(fields["round"])} · ${text(fields["auditorId"])}`, ...(fields["scopeId"] == null ? [] : [text(fields["scopeId"])]), text(fields["reason"])].join(" · ");
     default: break;
   }

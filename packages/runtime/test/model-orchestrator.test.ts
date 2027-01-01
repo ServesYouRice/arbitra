@@ -36,7 +36,7 @@ const SUGGESTED_QUESTIONS = [
 ] as const;
 afterEach(async () => { await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
 
-async function fixture(options: { secondFile?: boolean; supplements?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; planQuestion?: boolean; outlineOnly?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; limitGroup?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; singleVote?: "accept" | "reject"; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two" | "resolved"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; answerLimit?: "fresh" | "recorded" | "singleton"; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" | "contradictory" } = {}) {
+async function fixture(options: { secondFile?: boolean; supplements?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; clusteringFault?: "refusal" | "invalid" | "limit" | "provider"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; planQuestion?: boolean; outlineOnly?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; limitGroup?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; singleVote?: "accept" | "reject"; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two" | "resolved"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; answerLimit?: "fresh" | "recorded" | "singleton"; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" | "contradictory" } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "arbitra-model-run-")); directories.push(directory);
   const manyIssues = options.largePeerContext === true || options.largePlannerContext === true;
   // A cited line that names a function another file defines: the question is handed that definition.
@@ -74,6 +74,7 @@ async function fixture(options: { secondFile?: boolean; supplements?: boolean; r
     workflow: { preset: "audit-deep", critic: true, modelExecution: {
       endpoints: ids.map((id, index) => ({ id, providerId: providers[index], transport: transports[index], endpoint: `https://${id}.example/v1`, apiKeyEnvVar: "FIXTURE_KEY" })),
       modelEndpoints: Object.fromEntries(ids.map((id) => [id, id])), roles: { planner: "auditor-a", verifier: "auditor-b", critic: "auditor-c",
+        ...(options.clusteringFault === undefined ? {} : { merger: "auditor-a" }),
         // Severe-rejection fixtures script a particular second model, including its fallback and quota.
         ...(options.severeRejection === undefined ? {} : { secondOpinion: "auditor-c" }) },
       maximumClusteringPairs: manyIssues ? 0 : 20, maximumOutputTokens: 2_000, maximumTokens: manyIssues || options.largeCriticContext === true && options.revision !== undefined ? 20_000_000 : 1_000_000, timeoutMs: 30_000, maximumRetries: 0,
@@ -122,6 +123,7 @@ async function fixture(options: { secondFile?: boolean; supplements?: boolean; r
   // A call this says is out of its account's allowance is refused as one: an API quota until the time it returns, or
   // with no time given when it returns "". It is handed the call's stage, endpoint and input.
   let quotaWhen: ((asked: { readonly stage: string; readonly url: string }, user: string) => string | null) | undefined;
+  let failedPair: string | undefined;
   let failExpansion = false;
   let failRevisionPatch = false;
   let blockDiscovery: (() => void) | undefined;
@@ -185,6 +187,13 @@ async function fixture(options: { secondFile?: boolean; supplements?: boolean; r
       expect(user).not.toMatch(/auditor-[abc]/u);
       // Several pairs arrive in one call; one pair keeps the single-decision reply.
       const pairs = (JSON.parse(user) as { pairs?: { pairId: string }[] }).pairs;
+      if (pairs === undefined) failedPair ??= user;
+      if (options.clusteringFault !== undefined && (pairs !== undefined || failedPair === user)) {
+        if (options.clusteringFault === "provider") return { status: 503, headers: {}, body: {} };
+        if (options.clusteringFault === "refusal") return { status: 200, headers: {}, body: { output: [{ type: "message", content: [{ type: "refusal", refusal: "cannot comply" }] }] } };
+        if (options.clusteringFault === "limit") return { status: 200, headers: {}, body: { status: "incomplete", incomplete_details: { reason: "max_output_tokens" }, output_text: '{"relationship":', usage: { input_tokens: 10, output_tokens: 2000 } } };
+        return { status: 200, headers: {}, body: { output_text: "{}", usage: { input_tokens: 10, output_tokens: 20 } } };
+      }
       output = pairs === undefined ? { relationship: "same_root_cause", rationale: "Fixture shared null source" } : { decisions: pairs.map(({ pairId }) => ({ pairId, relationship: "same_root_cause", rationale: "Fixture shared null source" })) };
     } else if (system.startsWith("Resolve the supplied")) {
       requests.push({ stage: "conflict", url: request.url });
@@ -1429,6 +1438,51 @@ describe("composed model audits", () => {
     // The two answers that came do not settle the conflict, so it stays open for verification and the plan.
     expect(await read("peer-operation-resolutions")).toEqual([]);
     expect(await read("peer-operation-conflicts")).toHaveLength(1);
+  });
+
+  for (const maximumClusteringPairs of [1, 3]) {
+    it.each(["refusal", "invalid", "limit"] as const)(`reports one clustering gap for %s with ${maximumClusteringPairs} comparisons`, async clusteringFault => {
+      const setup = await fixture({ ambiguousClustering: true, clusteringFault });
+      const config = runConfigSchema.parse({ ...setup.config, workflow: { ...setup.config.workflow, modelExecution: { ...(setup.config.workflow["modelExecution"] as object), maximumClusteringPairs, maximumOutputRepairs: 1 } } });
+      setup.failVerification(clusteringFault === "refusal");
+      const core = setup.create(); const { runId, state } = await core.run(config);
+      const artifacts = await core.artifacts(runId);
+      const gaps = artifacts.filter(entry => entry.kind.startsWith("clustering-rejected-"));
+      expect(gaps).toHaveLength(1);
+      expect(artifacts.filter(entry => entry.kind.startsWith("clustering-decision-"))).toHaveLength(maximumClusteringPairs - 1);
+      const read = async (kind: string) => {
+        const entry = (await core.artifacts(runId)).find(item => item.kind === kind);
+        return JSON.parse((await core.artifact(runId, entry?.artifactId ?? "") as { content: string }).content) as unknown;
+      };
+      const gap = await read(gaps[0]?.kind ?? "") as { pairId: string; activityId: string; reason: string };
+      expect(gap.pairId).toMatch(/^[a-f0-9]{64}$/u);
+      expect(gap.activityId).toBe(`semantic-clustering/${gap.pairId}`);
+      expect(gap.reason).toContain(clusteringFault === "refusal" ? "MODEL_ACTIVITY_REFUSED" : clusteringFault === "limit" ? "MODEL_OUTPUT_LIMIT_REACHED" : "Model output rejected");
+      expect(gap.reason.length).toBeLessThanOrEqual(1000);
+      const clustering = await read("clustering") as { ambiguousPairs: { relationship: string | null }[] };
+      expect(clustering.ambiguousPairs.filter(pair => pair.relationship !== null)).toHaveLength(maximumClusteringPairs - 1);
+      if (clusteringFault === "refusal") {
+        expect(state).toBe("FAILED");
+        const count = setup.requests.filter(entry => entry.stage === "clustering").length;
+        setup.failVerification(false);
+        const resumed = setup.create(); await resumed.resume(runId);
+        expect((await resumed.wait(runId)).state).toBe("COMPLETED");
+        expect(setup.requests.filter(entry => entry.stage === "clustering")).toHaveLength(count);
+        expect(await read("clustering")).toEqual(clustering);
+      } else expect(state).toBe("COMPLETED");
+      const issues = await read("canonical-issues") as { limitations: string[]; coverage: { complete: boolean; unexaminedSurfaces: unknown[] } };
+      expect(issues.limitations).toContain("clustering_output_rejected:1");
+      expect(issues.coverage.complete).toBe(false);
+      expect(issues.coverage.unexaminedSurfaces).toContainEqual({ kind: "clustering_output_rejected", ...gap });
+    });
+  }
+
+  it("propagates clustering provider errors without recording a model rejection", async () => {
+    const setup = await fixture({ ambiguousClustering: true, clusteringFault: "provider" });
+    const core = setup.create(); const result = await core.run(setup.config);
+    expect(result.state).toBe("FAILED");
+    expect(setup.requests.some(entry => entry.stage === "clustering")).toBe(true);
+    expect((await core.artifacts(result.runId)).some(entry => entry.kind.startsWith("clustering-rejected-"))).toBe(false);
   });
 
   it.each([0, 1, 3])("bounds durable semantic clustering to %i pairs", async (maximumClusteringPairs) => {

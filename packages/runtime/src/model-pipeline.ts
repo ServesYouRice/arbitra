@@ -295,12 +295,21 @@ export class ModelAuditPipeline {
     const classify = async (pair: SemanticClusteringPair): Promise<SemanticClusteringDecision> => {
       const { left, right, signals } = pair;
       const pairId = pairIdOf(pair);
-      const decision = await this.call({
-        activityId: `semantic-clustering/${pairId}`, modelProfileId: mergerProfile(this.#roles), signal,
-        protocol: "semantic-clustering", stage: "clustering", instruction: "Classify the relationship between two validated findings. Merge only when source evidence establishes the same root cause and remediation. Shared symptoms, files, or vocabulary are insufficient. Explain the decision; when uncertain keep the findings separate.",
-        input: { left: anonymous(left.finding, "left"), right: anonymous(right.finding, "right"), signals, repository: this.repository() }, sourceScope: "cited",
-        schema: modelClusteringResultSchema, jsonSchema: modelClusteringResultSchema.toJSONSchema(),
-      });
+      const activityId = `semantic-clustering/${pairId}`;
+      let decision: ReturnType<typeof modelClusteringResultSchema.parse>;
+      try {
+        decision = await this.call({
+          activityId, modelProfileId: mergerProfile(this.#roles), signal,
+          protocol: "semantic-clustering", stage: "clustering", instruction: "Classify the relationship between two validated findings. Merge only when source evidence establishes the same root cause and remediation. Shared symptoms, files, or vocabulary are insufficient. Explain the decision; when uncertain keep the findings separate.",
+          input: { left: anonymous(left.finding, "left"), right: anonymous(right.finding, "right"), signals, repository: this.repository() }, sourceScope: "cited",
+          schema: modelClusteringResultSchema, jsonSchema: modelClusteringResultSchema.toJSONSchema(),
+        });
+      } catch (error) {
+        if (!(error instanceof ModelRefusalError || error instanceof ModelOutputLimitError || isModelOutputRejection(error))) throw error;
+        const reason = error instanceof ModelRefusalError || error instanceof ModelOutputLimitError ? error.message.slice(0, 1000) : "Model output rejected after validation and repairs";
+        await context.store.publish(`clustering-rejected-${createHash("sha256").update(activityId).digest("hex").slice(0, 24)}`, { pairId, activityId, reason });
+        return { relationship: null, inputTokens: null, outputTokens: null, cost: null };
+      }
       await context.store.publish(`clustering-decision-${pairId}`, { leftId: left.finding.sourceFindingId, rightId: right.finding.sourceFindingId, ...decision });
       // Provider usage lives in durable turn traces; do not invent aggregate totals.
       return { relationship: decision.relationship, inputTokens: null, outputTokens: null, cost: null };
@@ -335,7 +344,7 @@ export class ModelAuditPipeline {
         if (!await this.sendable(question, false, true)) return halves();
         let result: ReturnType<typeof modelClusteringBatchResultSchema.parse>;
         try { result = await this.call(question); }
-        catch (error) { if (!isCapacityError(error)) throw error; return halves(); }
+        catch (error) { if (!isCapacityError(error) && !(error instanceof ModelRefusalError) && !isModelOutputRejection(error)) throw error; return halves(); }
         calls += 1;
         for (const [index, pair] of batch.entries()) {
           const decision = result.decisions.find(({ pairId }) => pairId === listedIds[index]);
@@ -605,6 +614,8 @@ export class ModelAuditPipeline {
       ...output.deferredCheckIds.map((checkId) => ({ kind: "verification_check_deferred", candidateId, checkId })),
       ...output.records.filter(({ state, result }) => state !== "completed" || result?.status !== "exited" || result.exitCode !== 0).map(({ checkId, state, result }) => ({ kind: "verification_check_incomplete_or_failed", candidateId, checkId, state, status: result?.status ?? null, exitCode: result?.exitCode ?? null })),
     ]);
+    const clusteringGaps = await Promise.all((await context.store.listArtifacts()).filter(({ kind }) => kind.startsWith("clustering-rejected-"))
+      .map(({ ref }) => context.store.artifacts.get<{ pairId: string; activityId: string; reason: string }>(ref)));
     const rejectedReviews = await Promise.all((await context.store.listArtifacts()).filter(({ kind }) => kind.startsWith("peer-review-rejected-"))
       .map(({ ref }) => context.store.artifacts.get<{ round: number; auditorId: string; scopeId: string | null; reason: string }>(ref)));
     const refusedOperations = (await Promise.all((await context.store.listArtifacts()).filter(({ kind }) => kind.startsWith("peer-review-refused-operations-"))
@@ -624,9 +635,10 @@ export class ModelAuditPipeline {
     await context.store.publish(INSTRUCTION_RISK_KIND, instruction.report);
     const issues = canonicaliseIssues({ candidates: Object.fromEntries(Object.entries(convergence.board.candidates).map(([id, candidate]) => [id, { ...candidate, severity: severityOf(candidate), counterEvidence: boardEvidenceSchema.array().parse(candidate.counterEvidence) }])), consensus: convergence.consensus }, verified, {
       securityCoverage: { degraded: true, reason: "source_snapshot_only_no_runtime_or_deployment_security_evidence" },
-      suppressionCandidates: instruction.candidates, unexaminedSurfaces: [...executionGaps, ...operationConflicts.map((conflict) => ({ kind: "peer_operation_conflict", conflict })), ...rejectedReviews.map(({ round, auditorId, scopeId, reason }) => ({ kind: "peer_review_output_rejected", round, auditorId, scopeId, reason })), ...verification.metrics.deferredItemIds, ...discoveryCoverage.flatMap(({ auditorId, unexaminedDueToBudget }) => unexaminedDueToBudget.map((surface) => ({ auditorId, surface })))],
+      suppressionCandidates: instruction.candidates, unexaminedSurfaces: [...executionGaps, ...clusteringGaps.map(gap => ({ kind: "clustering_output_rejected", ...gap })), ...operationConflicts.map((conflict) => ({ kind: "peer_operation_conflict", conflict })), ...rejectedReviews.map(({ round, auditorId, scopeId, reason }) => ({ kind: "peer_review_output_rejected", round, auditorId, scopeId, reason })), ...verification.metrics.deferredItemIds, ...discoveryCoverage.flatMap(({ auditorId, unexaminedDueToBudget }) => unexaminedDueToBudget.map((surface) => ({ auditorId, surface })))],
       limitations: ["auditor_kind:model_auditors", "model_verification_is_not_executed_test_evidence", "real_model_premise_unmeasured", `findings_rejected_on_validation:${convergence.rejectedCount}`,
         ...(operationConflicts.length === 0 ? [] : [`unresolved_peer_operation_conflicts:${operationConflicts.length}`]),
+        ...(clusteringGaps.length === 0 ? [] : [`clustering_output_rejected:${clusteringGaps.length}`]),
         ...(rejectedReviews.length === 0 ? [] : [`peer_review_output_rejected:${rejectedReviews.length}`]),
         ...(refusedOperations === 0 ? [] : [`peer_review_operations_refused:${refusedOperations}`]),
         ...(verification.metrics.contextLimitedItemIds.length === 0 ? [] : [`verification_question_exceeds_context:${verification.metrics.contextLimitedItemIds.length}`]),
