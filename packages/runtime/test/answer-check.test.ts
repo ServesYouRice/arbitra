@@ -71,6 +71,22 @@ describe("the answer check's request", () => {
     expect(request.citedPaths).toEqual([...new Set([...task.scope.likelyFiles, ...task.readFirst])]);
   });
 
+  it.each(["Return null", " RETURN   null. ", "B", "option B", "I choose option B."])("refuses contradictory answer text %s", async answer => {
+    const request = answerCheckRequest(await plan(), [question("Q-1")], []);
+    expect(() => request.parse({ answers: [{ questionId: "Q-1", option: "c", answer, reason: "Checked.", blastRadius: "low" }] }))
+      .toThrow(/ANSWER_CHECK_OPTION_CONFLICT.*Q-1.*C.*B/u);
+  });
+
+  it("prefers exact case and accepts normalized ties, paraphrases and an independent answer", async () => {
+    const request = answerCheckRequest(await plan(), [question("Q-1", { suggestion: { answer: "Allow", reason: "Policy", alternatives: ["allow"] } })], []);
+    const options = (request.input as { questions: { options: { label: string; answer: string }[] }[] }).questions[0]?.options;
+    const option = options?.find(entry => entry.answer === "Allow")?.label;
+    const parse = (answer: string, chosen = option) => request.parse({ answers: [{ questionId: "Q-1", option: chosen, answer, reason: "Checked.", blastRadius: "low" }] });
+    expect(() => parse("allow")).toThrow(/ANSWER_CHECK_OPTION_CONFLICT/u);
+    for (const text of ["Allow", "ALLOW!", "A permissive policy fits."]) expect(parse(text)[0]?.choice).toBe(0);
+    expect(parse("allow", "none")[0]).toMatchObject({ choice: null, answer: "allow" });
+  });
+
   it("maps a label back to the planner's choice, and keeps an answer of its own", async () => {
     const request = answerCheckRequest(await plan(), [question("Q-1"), question("Q-2")], []);
     expect(request.parse({ answers: [

@@ -82,6 +82,19 @@ function neutralOptions(question: UnresolvedQuestion): { readonly options: reado
   return { options: order.map(({ answer }, at) => ({ label: label(at), answer })), choiceOf: new Map(order.map(({ index }, at) => [label(at), index])) };
 }
 
+/** Compare only offered text and explicit labels. A paraphrase is not a vote for another option. */
+function conflictingOption(options: ReturnType<typeof neutralOptions>, selected: string, text: string): string | undefined {
+  const normalize = (value: string) => value.trim().toLowerCase().replace(/\s+/gu, " ").replace(/[.!?,;:…]+$/u, "").trimEnd();
+  const exact = options.options.find(entry => entry.answer === text.trim());
+  if (exact !== undefined) return exact.label === selected ? undefined : exact.label;
+  const answer = normalize(text);
+  const matches = options.options.filter(entry => normalize(entry.answer) === answer);
+  if (matches.length > 0) return matches.some(entry => entry.label === selected) ? undefined : matches[0]?.label;
+  const named = /^(?:option )?([a-z])$/u.exec(answer)?.[1] ?? /\boption\s+([a-z])\b/u.exec(answer)?.[1];
+  const other = named?.toUpperCase();
+  return other !== undefined && other !== selected && options.choiceOf.has(other) ? other : undefined;
+}
+
 /** The tasks that depend on a question: those that name it, and the task a question raised while it was written out belongs to. */
 function dependingTasks(plan: Pick<PlanIR, "tasks">, questionId: string): PlanIR["tasks"] {
   const named = new RegExp(`(?<![\\w-])${questionId.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}(?![\\w-])`, "u");
@@ -125,6 +138,13 @@ export function answerCheckRequest(plan: Pick<PlanIR, "tasks">, questions: reado
     }
     const missing = questions.filter(({ id }) => !seen.has(id)).map(({ id }) => id);
     if (missing.length > 0) throw new Error(`ANSWER_CHECK_INCOMPLETE: answer each supplied question exactly once; unanswered: ${missing.join(", ")}`);
+    for (const { questionId, option, answer } of reply.answers) {
+      const selected = option.trim().toUpperCase();
+      const options = neutral.get(questionId);
+      if (selected === "NONE" || options === undefined) continue;
+      const other = conflictingOption(options, selected, answer);
+      if (other !== undefined) throw new Error(`ANSWER_CHECK_OPTION_CONFLICT: ${questionId} selects ${selected} but the answer names ${other}. Make the label and answer agree.`);
+    }
     return reply.answers.map(({ questionId, option, answer, reason, blastRadius }) => ({ questionId, choice: neutral.get(questionId)?.choiceOf.get(option.trim().toUpperCase()) ?? null, answer: answer.trim(), reason: reason.trim(), blastRadius }));
   };
   return { input, citedPaths, parse };

@@ -36,7 +36,7 @@ const SUGGESTED_QUESTIONS = [
 ] as const;
 afterEach(async () => { await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
 
-async function fixture(options: { secondFile?: boolean; supplements?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; planQuestion?: boolean; outlineOnly?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; limitGroup?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; singleVote?: "accept" | "reject"; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two" | "resolved"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" } = {}) {
+async function fixture(options: { secondFile?: boolean; supplements?: boolean; revision?: "resolved" | "still_blocking" | "invalid_traceability" | "missing_resolution"; largePlannerContext?: boolean; largeCriticContext?: boolean; largePeerContext?: boolean; packedPeerContext?: boolean; mergeListedPair?: boolean; reviewOutputLimit?: true | "every"; lowRisk?: boolean; structuralReview?: boolean; conflictingReview?: boolean; soleFinder?: string; invalidReview?: boolean; voteFlip?: "repairs" | "persists"; conflictResolution?: "retain_original" | "proposal-1"; conflictFault?: "invalid" | "output_limit"; ambiguousClustering?: boolean; oversizedRepository?: boolean; packedReviewSource?: boolean; planQuestion?: boolean; outlineOnly?: boolean; verifierContextTokens?: number; invalidVerification?: boolean; verificationOutputLimit?: "first" | "always"; invalidGroupVerification?: boolean; limitGroup?: boolean; partialGroupVerification?: "missing" | "foreign_evidence" | "repeated"; unanimousReview?: boolean; singleVote?: "accept" | "reject"; verificationByPlace?: boolean; holdingPlaces?: readonly string[]; placeBesideMerge?: boolean; severities?: readonly string[]; critiqueVerdict?: "HOLDS" | "DOES_NOT_HOLD"; lowerSeverity?: "one" | "two" | "resolved"; severeRejection?: "REJECTED" | "CONFIRMED"; revisionQuestion?: boolean; revisionPatchOutputLimit?: boolean; depth?: "fast" | "balanced" | "deep"; finding?: { readonly severity?: string; readonly category?: string }; abstainAt?: string; confidenceByLine?: boolean; relatedSource?: boolean; largeCitedFile?: boolean; readsPastLimit?: boolean; suggestedQuestions?: boolean; answerCheck?: "answers" | "quota" | "contradictory" } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "arbitra-model-run-")); directories.push(directory);
   const manyIssues = options.largePeerContext === true || options.largePlannerContext === true;
   // A cited line that names a function another file defines: the question is handed that definition.
@@ -366,7 +366,7 @@ async function fixture(options: { secondFile?: boolean; supplements?: boolean; r
       // It takes the planner's suggestion for the null value, and answers the logging question its own way.
       const label = (questionId: string, answer: string) => input.questions.find((question) => question.questionId === questionId)?.options.find((option) => option.answer === answer)?.label ?? "none";
       output = { answers: input.questions.map(({ questionId }) => questionId === "Q-null"
-        ? { questionId, option: label(questionId, "Throw a typed error."), answer: "Throw a typed error.", reason: "Every caller already catches typed errors.", blastRadius: "low" }
+        ? { questionId, option: label(questionId, "Throw a typed error."), answer: options.answerCheck === "contradictory" ? "Default to zero." : "Throw a typed error.", reason: "Every caller already catches typed errors.", blastRadius: "low" }
         : { questionId, option: "none", answer: "Log at debug level.", reason: "Warn is too loud for a routine value.", blastRadius: "low" }) };
     } else if (system.startsWith("Critique the plan")) {
       requests.push({ stage: "critic", url: request.url });
@@ -1028,6 +1028,19 @@ describe("composed model audits", () => {
       { questionId: "Q-null", answer: "Throw a typed error.", how: "as_suggested", together: true, blastRadius: "medium", suggestion: { answer: "Throw a typed error." }, check: { agrees: true } },
       { questionId: "Q-log", answer: "Log at debug level.", how: "chosen_otherwise", blastRadius: "low", check: { agrees: false } }] }] });
     expect(await read("plan-ir")).toMatchObject({ unresolvedQuestions: [{ id: "Q-name", blocking: false, suggestion: { answer: "NullValueError" } }] });
+  });
+
+  it("skips a persistently contradictory answer check without making questions bulk acceptable", async () => {
+    const { create, config, requests } = await fixture({ suggestedQuestions: true, answerCheck: "contradictory" });
+    (config.workflow["modelExecution"] as { maximumOutputRepairs: number }).maximumOutputRepairs = 1;
+    const core = create();
+    const result = await core.run({ ...config, workflow: { ...config.workflow, checkpoints: { mode: "interactive" } } });
+    expect(result.state).toBe("BLOCKED");
+    const pending = (await core.status(result.runId)).checkpoints.find(checkpoint => checkpoint.kind === "plan-questions");
+    if (pending?.kind !== "plan-questions") throw new Error("PLAN_QUESTIONS_CHECKPOINT_ABSENT");
+    expect(pending.check).toMatchObject({ status: "skipped" });
+    expect(pending.questions.map(({ acceptable }) => acceptable)).toEqual([false, false]);
+    expect(requests.filter(({ stage }) => stage === "answer-check").length).toBeGreaterThan(1);
   });
 
   it.each([["the run switches the check off", "off"], ["the answer checker it names is of the planner's vendor", "no_other_vendor"]] as const)("asks no other model when %s, and takes no answer together", async (_, status) => {
