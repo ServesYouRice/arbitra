@@ -1724,6 +1724,20 @@ describe("composed model audits", () => {
     expect(value.issues.every(({ counterEvidence, verificationSupplements }) => counterEvidence.length === 1 && verificationSupplements.includes("Exercise both branches."))).toBe(true);
   });
 
+  it.each([false, true])("verifies after the sole eligible vote without repeating review (supplements %s)", async supplements => {
+    const { create, config, reviewInputs, verificationInputs } = await fixture({ soleFinder: "auditor-b", unanimousReview: true, supplements, secondFile: supplements });
+    const core = create();
+    const result = await core.run(runConfigSchema.parse({ ...config, maxConsensusRounds: 3, workflow: { ...config.workflow, preset: "audit-two-finders" } }));
+    expect(result.state).toBe("COMPLETED");
+    expect(reviewInputs.map(entry => entry.input.round)).toEqual([1]);
+    expect(verificationInputs.length).toBeGreaterThan(0);
+    const artifacts = await core.artifacts(result.runId);
+    expect(artifacts.filter(entry => entry.kind.startsWith("peer-review-round-")).map(entry => entry.kind)).toEqual(["peer-review-round-1"]);
+    const round = artifacts.find(entry => entry.kind === "peer-review-round-1");
+    const state = JSON.parse((await core.artifact(result.runId, round?.artifactId ?? "") as { content: string }).content) as unknown;
+    expect(state).toMatchObject({ consensus: { auditorCount: 2, candidates: [{ outcome: "needs_verification", reason: "Two-auditor material disagreement has no majority semantics." }] } });
+  });
+
   it("asks both other auditors about a low-risk sole finding", async () => {
     const { create, config, requests } = await fixture({ lowRisk: true, soleFinder: "auditor-a" });
     const core = create();

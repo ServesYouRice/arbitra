@@ -24,7 +24,7 @@ import { plannerCommandContext, PROJECT_COMMANDS_KIND, type ProjectCommand } fro
 import { instructionRisk, INSTRUCTION_RISK_KIND } from "./instruction-risk.js";
 import type { AuditFinding } from "./auditors.js";
 import { SeededRng } from "@arbitra/core/services/rng.js";
-import { peerReviewRound } from "@arbitra/workflow/nodes/peer-review/round.js";
+import { canStillSettle, peerReviewRound } from "@arbitra/workflow/nodes/peer-review/round.js";
 import { peerReviewView } from "./peer-review-view.js";
 import { peerOperationsResultSchema, peerReplyEnvelopeSchema, type PeerReplyEnvelope } from "@arbitra/schemas/peer-operations.js";
 import { changedVotesWithoutNewEvidence, EARLIER_VOTES_RULE, earlierPeerVotes, translateValidPeerOperations, type PeerOperationBatch } from "./model-peer-operations.js";
@@ -392,7 +392,7 @@ export class ModelAuditPipeline {
       // An incremental run whose peer-review identity matches its base presents the base's views, so they can be reused.
       const rng = new SeededRng(this.#peerReviewSeed ?? context.store.runId);
       const batchesByReviewer = new Map<string, readonly PeerOperationBatch[]>();
-      const review = await peerReviewRound({ candidates }, context.policy, round, { auditors: reviewers, rng, runtime: { review: async (request) => {
+      const review = await peerReviewRound({ candidates }, context.policy, round, { auditors: reviewers, runAuditors: context.auditors, rng, runtime: { review: async (request) => {
         const auditorId = request.reviewerId;
         const view = peerReviewView(request.candidates.map(({ candidateId }) => candidateId), candidateFindings, auditorId, rng.forActivity(`peer-view:${round}:${auditorId}`), candidates);
         const candidateIds = Object.keys(view.candidates);
@@ -501,7 +501,8 @@ export class ModelAuditPipeline {
       }));
       refreshConsensus(round);
       await context.store.publish(`peer-review-round-${round}`, { board: { candidates }, lineage: issueBoard.view().board, consensus, dispatches: review.dispatches, conflicts: issueBoard.conflicts, resolvedConflicts: issueBoard.resolvedConflicts });
-      if (consensus.candidates.every(({ outcome }) => outcome === "accepted" || outcome === "rejected")) break;
+      if (Object.values(candidates).every(candidate => candidate.status === "accepted" || candidate.status === "rejected"
+        || !canStillSettle(candidate, context.auditors))) break;
     }
     let discoveryRejections = 0;
     for (const { auditorId } of context.auditors) {

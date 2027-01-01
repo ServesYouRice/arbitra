@@ -9,7 +9,7 @@ export interface PeerReviewRuntime { review(request: PeerReviewRequest): Promise
 export interface RoundDispatchRecord { readonly round: number; readonly reviewerId: string; readonly candidateIds: readonly string[]; readonly reasons: Readonly<Record<string, string>>; readonly peerPresentation: Readonly<Record<string, readonly PresentedPeerSource[]>> }
 export interface PeerReviewRoundResult { readonly operations: readonly PeerIssueOperation[]; readonly dispatches: readonly RoundDispatchRecord[] }
 
-export async function peerReviewRound(board: ConsensusBoard, policy: ConsensusPolicy, round: number, dependencies: { readonly auditors: readonly ConsensusAuditor[]; readonly rng: ReviewRng; readonly runtime: PeerReviewRuntime }): Promise<PeerReviewRoundResult> {
+export async function peerReviewRound(board: ConsensusBoard, policy: ConsensusPolicy, round: number, dependencies: { readonly auditors: readonly ConsensusAuditor[]; readonly runAuditors?: readonly ConsensusAuditor[]; readonly rng: ReviewRng; readonly runtime: PeerReviewRuntime }): Promise<PeerReviewRoundResult> {
   if (!Number.isSafeInteger(round) || round < 1 || round > 3) throw new Error("PEER_REVIEW_ROUND_OUT_OF_RANGE");
   if (dependencies.auditors.length <= 1) return Object.freeze({ operations: Object.freeze([]), dispatches: Object.freeze([]) });
   const allCandidates = Object.values(board.candidates).filter(({ status }) => status !== "merged" && status !== "split").sort((a, b) => a.candidateId < b.candidateId ? -1 : a.candidateId > b.candidateId ? 1 : 0); const operations: PeerIssueOperation[] = []; const dispatches: RoundDispatchRecord[] = [];
@@ -18,6 +18,7 @@ export async function peerReviewRound(board: ConsensusBoard, policy: ConsensusPo
   const prepared = reviewerOrder.map((reviewer, reviewerIndex) => {
     const rng = dependencies.rng.forActivity(`peer-review:${round}:${reviewer.auditorId}`);
     const selected = allCandidates.flatMap(candidate => {
+      if (round > 1 && !canStillSettle(candidate, dependencies.runAuditors ?? dependencies.auditors)) return [];
       const reason = selectionReason(candidate, policy, round, reviewerIndex, reviewerOrder);
       return reason === null ? [] : [{ candidate, reason }];
     });
@@ -73,6 +74,14 @@ export async function runPeerReview(initialBoard: ConsensusBoard, dependencies: 
 
 export function canReview(candidate: ConsensusCandidate, reviewerId: string): boolean {
   return peerClaims(candidate, reviewerId).length > 0;
+}
+
+/** Two auditors must agree. Once the only eligible peer has voted, another vote by that
+ * same peer cannot settle the claim. Recompute on the current board after structural edits. */
+export function canStillSettle(candidate: ConsensusCandidate, auditors: readonly ConsensusAuditor[]): boolean {
+  if (auditors.length !== 2) return true;
+  const eligible = auditors.filter(({ auditorId }) => canReview(candidate, auditorId));
+  return eligible.length === 2 || eligible.some(({ auditorId }) => !candidate.votes.some(vote => vote.authorId === auditorId));
 }
 
 function selectionReason(candidate: ConsensusCandidate, policy: ConsensusPolicy, round: number, reviewerIndex: number, reviewerOrder: readonly ConsensusAuditor[]): string | null {

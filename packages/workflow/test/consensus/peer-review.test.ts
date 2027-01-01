@@ -127,6 +127,36 @@ describe("peer review rounds", () => {
     expect(requests.every(request => request.candidates.every(entry => entry.candidateId !== request.reviewerId && entry.peerSources.length > 0))).toBe(true);
   });
 
+  it("admits the new peer after a second claim joins, and keeps the original run size when a finder leaves", async () => {
+    const peers = auditors.slice(0, 2);
+    const dispatch = async (current: ConsensusCandidate, round: number, runAuditors = peers) => {
+      const requests: string[] = [];
+      await peerReviewRound(board(current), DEFAULT_CONSENSUS_POLICY, round, {
+        auditors: peers, runAuditors, rng: new FixtureRng("changed"),
+        runtime: { async review({ reviewerId }) { requests.push(reviewerId); return []; } },
+      });
+      return requests.sort();
+    };
+    const original = candidate({ sourceFindingIds: ["auditor-a/1"] });
+    expect(await dispatch(original, 1)).toEqual(["auditor-b"]);
+    const voted = { ...original, votes: [vote("auditor-b", "accept")], lastChangedRound: 1 };
+    expect(await dispatch(voted, 2)).toEqual([]);
+    expect(await dispatch(voted, 2, auditors)).toEqual(["auditor-b"]);
+    expect(await dispatch({ ...voted, sourceFindingIds: ["auditor-a/1", "auditor-b/2"] }, 2)).toEqual(["auditor-a", "auditor-b"]);
+  });
+
+  it.each([2, 3])("rechecks claim eligibility on the current board in round %i", async round => {
+    const only = candidate({ sourceFindingIds: ["auditor-a/1"], lastChangedRound: 1, votes: [vote("auditor-b", "accept")] });
+    const current = board(only, { ...only, candidateId: "extra", sourceFindingIds: ["auditor-a/1", "auditor-b/evidence"], claimFindingIds: ["auditor-a/1"] },
+      { ...only, candidateId: "merged-claim", sourceFindingIds: ["auditor-a/1", "auditor-b/2"] },
+      { ...only, candidateId: "still-missing", votes: [] });
+    const run = async (count: number) => (await peerReviewRound(current, DEFAULT_CONSENSUS_POLICY, round, {
+      auditors: auditors.slice(0, count), rng: new FixtureRng("current"), runtime: { async review() { return []; } },
+    })).dispatches.flatMap(entry => entry.candidateIds).sort();
+    expect(await run(2)).toEqual(["merged-claim", "merged-claim", "still-missing"]);
+    expect(await run(3)).toContain("C-1");
+  });
+
   it("implements full, risk-weighted, and minimal selection", async () => {
     const low = candidate({ candidateId: "C-low", severity: "low", blocker: false, category: "DOCUMENTATION", sourceFindingIds: ["auditor-a/LOW", "auditor-b/LOW"], lowConfidence: false });
     const counts = async (policy: ConsensusPolicy) => (await peerReviewRound(board(low), policy, 1, { auditors, rng: new FixtureRng(policy.name), runtime: { async review() { return []; } } })).dispatches.filter(({ candidateIds }) => candidateIds.length > 0).length;
