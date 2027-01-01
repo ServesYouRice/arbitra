@@ -1787,7 +1787,7 @@ function roleUses(roles: AuditRoles, auditorIds: readonly string[], models: Para
     { use: "merger", node: "consensus", profile: mergerProfile(roles) },
     { use: "verifier", node: "verification", profile: roles.verifier },
     { use: "mediumVerifier", node: "verification", profile: checkerProfile(roles, "medium") },
-    { use: "secondOpinion", node: "verification", profile: secondOpinionProfile(roles, auditorIds) },
+    { use: "secondOpinion", node: "verification", profile: secondOpinionProfile(roles, auditorIds).profile },
     { use: "planner", node: "planner", profile: roles.planner },
     { use: "critic", node: "planner", profile: roles.critic },
     { use: "critiqueChecker", node: "planner", profile: roles.critiqueChecker },

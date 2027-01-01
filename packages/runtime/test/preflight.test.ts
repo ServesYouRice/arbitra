@@ -151,6 +151,17 @@ describe("configuration preflight", () => {
     expect(configurationDiagnostics(config as unknown as RunConfig).filter(({ code }) => code.startsWith("MODEL_EFFORT"))).toEqual([]);
   });
 
+  it("warns about a missing second model only when severe rejection checks are enabled", async () => {
+    const config = mutable(await template("subscription-audit"));
+    const roles = execution(config)["roles"] as Record<string, string>;
+    roles["secondOpinion"] = roles["verifier"] ?? "";
+    const diagnostics = (secondOpinion: string) => configurationDiagnostics(runConfigSchema.parse({ ...config, verification: { ...config["verification"] as object, secondOpinion } }));
+    expect(diagnostics("off").some(({ code }) => code === "MODEL_SECOND_OPINION_UNAVAILABLE")).toBe(false);
+    const enabled = diagnostics("severe_rejections");
+    expect(codes(enabled)).toEqual([]);
+    expect(enabled.find(({ code }) => code === "MODEL_SECOND_OPINION_UNAVAILABLE")).toMatchObject({ severity: "warning", message: expect.stringContaining("verifier") });
+  });
+
   it("checks the answer checker's effort, and warns when no model of another vendor can answer the plan's questions", async () => {
     const config = mutable(await template("subscription-audit"));
     // The planner is Claude, and the critic (Codex) answers the plan's questions too, at the effort it is set.

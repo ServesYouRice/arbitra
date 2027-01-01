@@ -1982,6 +1982,22 @@ describe("composed model audits", () => {
     }
   });
 
+  it.each([
+    ["severe_rejections", "high", "STILL_NEEDS_VERIFICATION"], ["off", "high", "REJECTED"], ["severe_rejections", "medium", "REJECTED"],
+  ] as const)("handles a missing second model under %s at %s severity", async (secondOpinion, severity, expected) => {
+    const { create, config, requests } = await fixture({ severeRejection: "REJECTED", finding: { severity } });
+    const { roles } = config.workflow["modelExecution"] as { roles: { verifier: string; secondOpinion?: string } };
+    roles.secondOpinion = roles.verifier;
+    const core = create();
+    const result = await core.run({ ...config, verification: { ...config.verification, secondOpinion } });
+    expect(result.state).toBe("COMPLETED");
+    const artifact = (await core.artifacts(result.runId)).find(({ kind }) => kind === "canonical-issues");
+    const set = JSON.parse((await core.artifact(result.runId, artifact?.artifactId ?? "") as { content: string }).content) as { issues: { verificationReason: string }[] };
+    expect(requests.filter(({ stage }) => stage === "verification")).toHaveLength(1);
+    expect(set.issues).toMatchObject([{ severity, verificationOutcome: expected }]);
+    if (expected === "STILL_NEEDS_VERIFICATION") expect(set.issues[0]?.verificationReason).toMatch(/Second opinion unavailable: .*verifier/u);
+  });
+
   it.each([["CONFIRMED", "needs_verification"], ["REJECTED", "rejected"]] as const)("asks a second model before rejecting a severe issue a reviewer backed: second answer %s", async (second, disposition) => {
     // Observed live (a web app): 12 critical or high issues a reviewer backed were rejected by one question.
     const { create, config, requests } = await fixture({ severeRejection: second });

@@ -949,8 +949,8 @@ export class ModelAuditPipeline {
       if (secondOpinion === undefined || rejected.outcome !== "REJECTED" || candidate === undefined || !["critical", "high"].includes(severityOf(candidate))
         || candidate.votes.length > 0 && !candidate.votes.some(({ disposition }) => disposition !== "reject")) return rejected;
       // Without the second question the rejection is not confirmed, so the issue stays open.
-      if (!allowed(request.candidateId, `verification/${request.candidateId}/second-opinion`)) return { ...rejected, outcome: "STILL_NEEDS_VERIFICATION", reason: `The verifier rejected it: ${rejected.reason ?? "no reason given."} No second model was asked: the run's limit on verification questions was reached.` };
-      const second = await askSecondOpinion(request, rejected, secondOpinion);
+      if (secondOpinion.profile !== undefined && !allowed(request.candidateId, `verification/${request.candidateId}/second-opinion`)) return { ...rejected, outcome: "STILL_NEEDS_VERIFICATION", reason: `The verifier rejected it: ${rejected.reason ?? "no reason given."} No second model was asked: the run's limit on verification questions was reached.` };
+      const second = secondOpinion.profile === undefined ? secondOpinion : await askSecondOpinion(request, rejected, secondOpinion.profile);
       if ("unavailable" in second) return { ...rejected, outcome: "STILL_NEEDS_VERIFICATION", reason: `The verifier rejected it: ${rejected.reason ?? "no reason given."} Second opinion unavailable: ${second.unavailable}.` };
       const { answer } = second;
       return answer.outcome === "REJECTED" ? rejected : { outcome: "STILL_NEEDS_VERIFICATION", evidenceIds: [...new Set([...rejected.evidenceIds, ...answer.evidenceIds])], artifactRefs: [], activityId: answer.activityId, confidence: Math.min(rejected.confidence, answer.confidence),
@@ -1666,7 +1666,7 @@ export class ModelAuditPipeline {
     if (record.length > 0) await this.context.store.publish("severity-restored", { minimumSeverity: minimum, issues: record });
     return restored;
   }
-  #secondOpinionProfile(): string | undefined { return secondOpinionProfile(this.#roles, this.#reviewers().map(({ auditorId }) => auditorId)); }
+  #secondOpinionProfile() { return secondOpinionProfile(this.#roles, this.#reviewers().map(({ auditorId }) => auditorId)); }
   #answerCheckSetting() { return answerCheckSetting(this.config, this.#roles, this.#reviewers().map(({ auditorId }) => auditorId)); }
   /** The finders the run goes on with: all of them but those left out. */
   #reviewers(): readonly AuditContext["auditors"][number][] { return this.context.auditors.filter(({ auditorId }) => !this.#leftOut.has(auditorId)); }
