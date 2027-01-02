@@ -20,15 +20,20 @@ describe("real HTTP runtime integration", () => {
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         signal: AbortSignal.timeout(10_000),
       });
-      const savedResponse = await request("/configurations", { name: "Smoke", config: {
+      const checkedConfig = {
         schemaVersion: 1, mode: "audit", scope: { kind: "repository" }, auditDepth: "balanced",
         consensusPolicy: "risk_weighted", maxConsensusRounds: 2, verification: {}, models: {},
         harness: { mode: "canonical" }, workflow: { preset: "audit-balanced" }, budgets: {},
         security: {}, protocols: {}, promptOverrides: {}, contextPolicies: {},
-      } });
+      };
+      const savedResponse = await request("/configurations", { name: "Smoke", config: checkedConfig });
       expect(savedResponse.status).toBe(200);
       const saved = await savedResponse.json() as { id: string };
-      const startedResponse = await request("/runs", { configurationId: saved.id });
+      const refused = await request("/runs", { configurationId: saved.id, checkedConfig: { ...checkedConfig, maxConsensusRounds: 1 } });
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toMatchObject({ message: expect.stringContaining("CONFIGURATION_CHANGED") as unknown });
+      expect(await (await request("/runs")).json()).toEqual([]);
+      const startedResponse = await request("/runs", { configurationId: saved.id, checkedConfig });
       expect(startedResponse.status).toBe(200);
       const started = await startedResponse.json() as { runId: string };
       const stream = await request(`/runs/${started.runId}/events`);

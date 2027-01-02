@@ -44,7 +44,7 @@ const CARD_LINEUPS = new Set(["template:subscription-audit", "template:subscript
  */
 interface Loaded { readonly draft: Draft; readonly name: string; readonly saved: { readonly id: string; readonly draft: Draft } | null; readonly source: string; readonly repository?: string }
 /** A check of one lineup against one project; `key` is what it checked, so the page knows when to check again. */
-interface Checked { readonly result: PreflightResult; readonly key: string; readonly repository: string; readonly draft: Draft; readonly files: readonly ReadFile[] | null }
+interface Checked { readonly checkedConfig: Draft; readonly result: PreflightResult; readonly key: string; readonly repository: string; readonly draft: Draft; readonly files: readonly ReadFile[] | null }
 
 const excludeOf = (draft: Draft): readonly string[] => { const value = getIn(draft, ["scope", "exclude"]); return Array.isArray(value) ? value.map(String) : []; };
 const withExclude = (draft: Draft, exclude: readonly string[]): Draft => setIn(draft, ["scope", "exclude"], exclude.length === 0 ? undefined : [...exclude]);
@@ -262,7 +262,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
       const read = result.estimate?.read;
       const files = read === undefined ? null : read.complete ? read.files : knownFiles(listed.current?.repository === path ? listed.current.files : [], read.files, excludeOf(value));
       if (files !== null) listed.current = { repository: path, files };
-      const checked = { result, key: checkKey(next, path, read?.complete === true), repository: path, draft: next, files };
+      const checked = { checkedConfig: value, result, key: checkKey(next, path, read?.complete === true), repository: path, draft: next, files };
       setCheck(checked);
       return checked;
     } catch (cause) {
@@ -382,6 +382,11 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
       setFailure([`The files this run reads changed since the page last read the project: ${changes.slice(0, CHANGES_NAMED).join(", ")}${changes.length > CHANGES_NAMED ? ` and ${changes.length - CHANGES_NAMED} more` : ""}. The page now shows them. Press ${START[mode]} again to go on.`]);
       return;
     }
+    // Automatic sizing or exclusions can change the draft after preflight.
+    if (stableJson(checked.checkedConfig) !== stableJson(checked.draft)) {
+      setFailure([`The settings changed during the check. Press ${START[mode]} again to check them before starting.`]);
+      return;
+    }
     // A run starts from a saved lineup: the one loaded when what the page shows is what it holds, else this project's last
     // start. A check, or a change of project, may have changed the page without an edit by the person.
     const saved = loaded?.saved ?? null;
@@ -401,7 +406,7 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
     }
     setBusy("starting");
     try {
-      const run = await apis.runs.start(id, checked.repository, selection ?? undefined);
+      const run = await apis.runs.start(id, checked.repository, selection ?? undefined, checked.checkedConfig);
       if (!here()) return;
       if (edited()) {
         setNotice(<>The run started with the earlier choices. <Link to={{ page: "run", runId: run.runId, tab: null, item: null }}>Open started run</Link></>);
@@ -410,7 +415,16 @@ export function NewRunPage({ from, graph }: { readonly from: string | null; read
       rememberRepository(checked.repository);
       setGuard(null);
       navigate({ page: "run", runId: run.runId, tab: null, item: null });
-    } catch (cause) { if (here()) setFailure(message(cause).split("\n")); }
+    } catch (cause) {
+      if (!here()) return;
+      const detail = message(cause);
+      setFailure(detail.split("\n"));
+      if (detail.startsWith("CONFIGURATION_CHANGED:")) {
+        const [fresh] = await Promise.all([apis.configurations.load<Draft>(id).catch(() => null), reload()]);
+        if (here()) setLoaded((current) => current?.saved?.id === id
+          ? { ...current, saved: fresh === null ? null : { id, draft: fresh.config } } : current);
+      }
+    }
     finally { setBusy(null); }
   };
   // Not left to what had the focus before: WebKit gives a button none when it is clicked.

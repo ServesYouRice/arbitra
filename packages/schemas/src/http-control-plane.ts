@@ -43,7 +43,7 @@ const resumeBody = z.toJSONSchema(resumeRequestSchema.nullable(), { target: "dra
 const runBody = { type: "object", additionalProperties: false, required: ["configurationId"], properties: { configurationId: idParams.properties.id, repository: { type: "string", minLength: 1 }, incremental: z.toJSONSchema(incrementalAuditSchema, { target: "draft-7" }) } } as const;
 /** Start also takes the files the check showed, so a run never reads others (`Orchestrator.start`). */
 const selectedPaths = { type: "array", maxItems: 10_000, items: { type: "string", minLength: 1, maxLength: 4_096 } } as const;
-const startBody = { ...runBody, properties: { ...runBody.properties, selection: { type: "object", additionalProperties: false, required: ["files"], properties: { files: selectedPaths, instructions: selectedPaths } } } } as const;
+const startBody = { ...runBody, properties: { ...runBody.properties, checkedConfig: { type: "object" }, selection: { type: "object", additionalProperties: false, required: ["files"], properties: { files: selectedPaths, instructions: selectedPaths } } } } as const;
 const comparisonSide = { type: "object", additionalProperties: false, required: ["protocolIdentity"], properties: { protocolIdentity: { type: "string", minLength: 1, maxLength: 512 }, runIds: { type: "array", items: { type: "string", minLength: 1, maxLength: 128 } } } } as const;
 // HTTP query parameters arrive as text. The runtime performs bounded numeric parsing;
 // request body schemas deliberately do not coerce operator-supplied JSON types.

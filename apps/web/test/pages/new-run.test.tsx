@@ -775,9 +775,10 @@ describe("the new-run page", () => {
 
   it("starts the run from this project's last start, saved, and opens it", async () => {
     stubBrowser();
-    const calls = stubControlPlane({ ...BASE_ROUTES, "POST /preflight": READY,
+    let checked: unknown;
+    const calls = stubControlPlane({ ...BASE_ROUTES, "POST /preflight": ({ body }: { body: Body }) => { checked = body.config; return READY; },
       "POST /configurations": ({ body }: { body: { name: string; config: unknown } }) => { expect(body.name).toBe("last start · fixture"); return { id: "cfg-1", name: body.name, config: body.config }; },
-      "POST /runs": ({ body }: { body: unknown }) => { expect(body).toEqual({ configurationId: "cfg-1", repository: "/work/fixture", selection: { files: ["mobile/lib/app.dart", "mobile/lib/db.g.dart", "server/main.go"] } }); return resource({ runId: "run-new", state: "CREATED" }); },
+      "POST /runs": ({ body }: { body: unknown }) => { expect(body).toEqual({ configurationId: "cfg-1", checkedConfig: checked, repository: "/work/fixture", selection: { files: ["mobile/lib/app.dart", "mobile/lib/db.g.dart", "server/main.go"] } }); return resource({ runId: "run-new", state: "CREATED" }); },
       "GET /runs/run-new": resource({ runId: "run-new" }), "GET /runs/run-new/overview": overview({ runId: "run-new" }), ...artifactRoutes("run-new") });
     visit(FORM);
     render(<App />);
@@ -853,6 +854,33 @@ describe("the new-run page", () => {
 
   // Second check, December 21, 2026: a saved lineup that reads the ignored files too was still started by its ID after the
   // project changed, so the page showed that reading off while the lineup it started had it on, and the server refused it.
+  it("sends the checked configuration and reloads a changed saved lineup without replacing the draft", async () => {
+    stubBrowser();
+    let checked: unknown;
+    let sent: unknown;
+    let reads = 0;
+    const calls = stubControlPlane({ ...BASE_ROUTES,
+      "GET /configurations": [{ id: "cfg-7", name: "Nightly" }],
+      "GET /configurations/cfg-7": () => ({ id: "cfg-7", name: "Nightly", config: ++reads === 1 ? SCRIPTED_AUDIT : { ...SCRIPTED_AUDIT, maxConsensusRounds: 2 } }),
+      "POST /preflight": ({ body }: { body: Body }) => { checked = body.config; return READY; },
+      "POST /runs": ({ body }: { body: unknown }) => { sent = body; return json({ message: "CONFIGURATION_CHANGED: The saved configuration changed since the check." }, 409); },
+      "POST /configurations": { id: "cfg-9" },
+    });
+    visit("?page=new-run&from=config:cfg-7");
+    render(<App />);
+    await screen.findByText("Scripted detectors");
+    project("/work/fixture");
+    await screen.findByText(/^Ready to start/u, {}, AFTER_CHECK);
+    fireEvent.click(screen.getByRole("button", { name: "Start audit" }));
+    await screen.findByText(/saved configuration changed since the check/u);
+    expect(sent).toMatchObject({ configurationId: "cfg-7", checkedConfig: checked });
+    expect(address().get("run")).toBeNull();
+    await waitFor(() => expect(reads).toBe(2));
+    fireEvent.click(screen.getByRole("button", { name: "Start audit" }));
+    await waitFor(() => expect(calls).toContain("POST /configurations"));
+    expect(sent).toMatchObject({ configurationId: "cfg-9", checkedConfig: SCRIPTED_AUDIT });
+  });
+
   it("starts a saved lineup by its ID while the page shows what it holds, and else what the page shows", async () => {
     stubBrowser();
     const plain = { ...SCRIPTED_AUDIT, scope: { kind: "repository", plainFolder: true } };

@@ -169,7 +169,7 @@ export class RunApi {
   preflight(config: unknown, repository = ""): Promise<PreflightResult> { return this.request("/preflight", { method: "POST", body: JSON.stringify(repository.trim() === "" ? { config } : { config, repository }) }); }
   estimate(configurationId: string, repository = ""): Promise<EstimateResource> { return this.request("/estimate", { method: "POST", body: JSON.stringify(runBody(configurationId, repository)) }); }
   /** `selection` is what the check showed; the server refuses to start a run that would read other files. */
-  start(configurationId: string, repository = "", selection?: FileSelection): Promise<RunResource> { return this.request("/runs", { method: "POST", body: JSON.stringify({ ...runBody(configurationId, repository), ...(selection === undefined ? {} : { selection }) }) }); }
+  start(configurationId: string, repository = "", selection?: FileSelection, checkedConfig?: unknown): Promise<RunResource> { return this.request("/runs", { method: "POST", body: JSON.stringify({ ...runBody(configurationId, repository), checkedConfig, ...(selection === undefined ? {} : { selection }) }) }); }
   status(runId: string): Promise<RunResource> { return this.request(`/runs/${encodeURIComponent(runId)}`); }
   /** `maximumTokens` raises the run's token limit before it resumes (a run paused on its budget). */
   resume(runId: string, maximumTokens?: number): Promise<RunResource> { return this.request(`/runs/${encodeURIComponent(runId)}/resume`, { method: "POST", ...(maximumTokens === undefined ? {} : { body: JSON.stringify({ maximumTokens }) }) }); }

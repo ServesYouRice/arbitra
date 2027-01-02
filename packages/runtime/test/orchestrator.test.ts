@@ -241,6 +241,20 @@ describe("the CLI port", () => {
 });
 
 describe("the control-plane port", () => {
+  it("refuses changed settings for the same files before creating a run", async () => {
+    const core = controlPlaneCore(orchestrator());
+    const saved = await core.configurations.save({ name: "checked", config }) as { id: string };
+    const checked = await core.runs.preflight({ config });
+    expect(checked).toMatchObject({ ready: true });
+    const before = await core.runs.list();
+    await core.configurations.update(saved.id, { name: "checked", config: { ...config, maxConsensusRounds: 1 } });
+    const start = (checkedConfig: unknown) => core.runs.start({ configurationId: saved.id, checkedConfig });
+    await expect(start(config)).rejects.toMatchObject({ statusCode: 409, message: expect.stringContaining("CONFIGURATION_CHANGED") as unknown });
+    await expect(start({ invalid: true })).rejects.toMatchObject({ statusCode: 400 });
+    expect(await core.runs.list()).toEqual(before);
+    await expect(start(Object.fromEntries(Object.entries({ ...config, maxConsensusRounds: 1 }).reverse()))).resolves.toMatchObject({ runId: expect.any(String) as unknown });
+  });
+
   it("round-trips a configuration and starts a run from its id", async () => {
     const core = controlPlaneCore(orchestrator());
     const saved = await core.configurations.save({ name: "fixture", config }) as { id: string };

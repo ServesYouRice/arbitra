@@ -1,3 +1,4 @@
+import { canonicalJson } from "@arbitra/persistence/canonical-json.js";
 import { assertResumeBody } from "@arbitra/schemas/http-control-plane";
 import { queryActivityTraces } from "@arbitra/persistence/metrics/query.js";
 import { protocolIdentity } from "@arbitra/persistence/index-db/rebuild.js";
@@ -80,7 +81,18 @@ export function controlPlaneCore(orchestrator: Orchestrator) {
         }
       },
       // `selection` is what the page's check showed; a run that would read other files is refused before it exists.
-      start: async (body: unknown) => { const request = await configured(body); return orchestrator.start(request.config, request.repository, (body as { selection?: CheckedSelection }).selection); },
+      start: async (body: unknown) => {
+        // configured loads and validates once. Dispatch that exact object, even if the saved ID changes again.
+        const { config, repository } = await configured(body);
+        const { checkedConfig, selection } = body as { checkedConfig?: unknown; selection?: CheckedSelection };
+        if (checkedConfig !== undefined) {
+          let matches: boolean;
+          try { matches = canonicalJson(orchestrator.configurations.validate(checkedConfig)) === canonicalJson(config); }
+          catch { throw Object.assign(new Error("INVALID_CHECKED_CONFIGURATION"), { statusCode: 400 }); }
+          if (!matches) throw Object.assign(new Error("CONFIGURATION_CHANGED: The saved configuration changed since the check. Check the lineup again, then start."), { statusCode: 409 });
+        }
+        return orchestrator.start(config, repository, selection);
+      },
       status: (id: string) => orchestrator.status(id),
       // arbitra has no accounts: whoever changes a run's limits on a resume came through the control plane (web app or HTTP API).
       resume: (id: string, body?: unknown) => {
